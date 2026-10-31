@@ -1,0 +1,53 @@
+{
+  "arm_only": {
+    "release_time_s": 0.8080000000000006,
+    "release_pos_m": [
+      0.38631484354817663,
+      -0.16564250049413212,
+      1.5648419184256992
+    ],
+    "release_vel_m_s": [
+      1.3865647395682466,
+      -0.2851788037401223,
+      1.1055445963138106
+    ],
+    "release_speed_m_s": 1.7961396330896082,
+    "release_angle_deg": 37.989096056438065,
+    "spurious_impulse_m_s": 0.0,
+    "simulated_landing_xy_m": [
+      1.369261700819872,
+      -0.3316244430789597
+    ],
+    "simulated_flight_distance_m": 0.9968623422943288,
+    "simulated_origin_distance_m": 1.4088478897949057,
+    "robot_remained_standing": true
+  },
+  "full_body": {
+    "release_time_s": 0.8800000000000007,
+    "release_pos_m": [
+      0.37302121079710715,
+      -0.24340008357982862,
+      1.600991638111276
+    ],
+    "release_vel_m_s": [
+      1.9928558092915605,
+      0.48795725375506627,
+      1.088173514836676
+    ],
+    "release_speed_m_s": 2.322433671068199,
+    "release_angle_deg": 27.940137315092084,
+    "spurious_impulse_m_s": 0.0,
+    "simulated_landing_xy_m": [
+      1.7643622511685702,
+      0.1102629702435244
+    ],
+    "simulated_flight_distance_m": 1.4355860985192093,
+    "simulated_origin_distance_m": 1.7678043092931834,
+    "robot_remained_standing": true
+  },
+  "improvement_factors": {
+    "release_speed_gain_pct": 29.30139886024854,
+    "flight_distance_gain_pct": 44.01046539837543,
+    "origin_distance_gain_pct": 25.478720740429473
+  }
+}
