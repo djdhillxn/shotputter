@@ -33,6 +33,7 @@ ASSETS_DIR = PROJECT_ROOT / "assets" / "h1_2_description"
 DEFAULT_HANDLESS_XML = ASSETS_DIR / "h1_2_handless.xml"
 DEFAULT_FULL_XML = ASSETS_DIR / "h1_2.xml"
 DEFAULT_HANDLESS_URDF = ASSETS_DIR / "h1_2_handless.urdf"
+DEFAULT_FULL_URDF = ASSETS_DIR / "h1_2.urdf"
 
 
 def parse_urdf_joint_limits(urdf_path: Path) -> dict[str, dict[str, float]]:
@@ -382,7 +383,7 @@ def print_audit_report(report: dict[str, Any], compare_report: dict[str, Any] | 
     any_ctrl_limited = any(a["ctrllimited"] for a in report["actuators"])
     print(
         f"  1. Joint-Level Actuator Force Clamping (`jnt_actfrclimited`): "
-        f"{'ENABLED on all 27 joints' if all_act_frc_limited else 'PARTIAL/DISABLED'}"
+        f"{'ENABLED on all ' + str(report['nu']) + ' joints' if all_act_frc_limited else 'PARTIAL/DISABLED'}"
     )
     print(
         f"     -> Because `<compiler autolimits=\"true\"/>` is set and each `<joint>` defines "
@@ -439,14 +440,14 @@ def main() -> None:
     parser.add_argument(
         "--xml",
         type=Path,
-        default=DEFAULT_HANDLESS_XML,
-        help="Path to primary MJCF XML file (default: h1_2_handless.xml)",
+        default=DEFAULT_FULL_XML,
+        help="Path to primary MJCF XML file (default: h1_2.xml with full 51-DOF dexterous hands)",
     )
     parser.add_argument(
         "--urdf",
         type=Path,
-        default=DEFAULT_HANDLESS_URDF,
-        help="Path to URDF file for velocity limit cross-checking",
+        default=DEFAULT_FULL_URDF,
+        help="Path to URDF file for velocity limit cross-checking (default: h1_2.urdf)",
     )
     parser.add_argument(
         "--save-json",
@@ -457,29 +458,29 @@ def main() -> None:
     args = parser.parse_args()
 
     urdf_limits = parse_urdf_joint_limits(args.urdf)
-    handless_report = audit_mjcf_model(args.xml, urdf_limits)
+    primary_report = audit_mjcf_model(args.xml, urdf_limits)
 
-    full_report = None
-    if DEFAULT_FULL_XML.exists() and args.xml.resolve() != DEFAULT_FULL_XML.resolve():
-        full_report = audit_mjcf_model(DEFAULT_FULL_XML, urdf_limits)
+    handless_report = None
+    if DEFAULT_HANDLESS_XML.exists() and args.xml.resolve() != DEFAULT_HANDLESS_XML.resolve():
+        handless_report = audit_mjcf_model(DEFAULT_HANDLESS_XML, urdf_limits)
 
-    print_audit_report(handless_report, compare_report=full_report)
+    print_audit_report(primary_report, compare_report=handless_report)
 
     if args.save_json:
         args.save_json.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "primary_model": handless_report,
-            "full_hand_model_summary": (
+            "primary_model": primary_report,
+            "handless_model_summary": (
                 {
-                    "xml_file": full_report["xml_file"],
-                    "nq": full_report["nq"],
-                    "nv": full_report["nv"],
-                    "nu": full_report["nu"],
-                    "nbody": full_report["nbody"],
-                    "ngeom": full_report["ngeom"],
-                    "total_robot_mass_kg": full_report["total_robot_mass_kg"],
+                    "xml_file": handless_report["xml_file"],
+                    "nq": handless_report["nq"],
+                    "nv": handless_report["nv"],
+                    "nu": handless_report["nu"],
+                    "nbody": handless_report["nbody"],
+                    "ngeom": handless_report["ngeom"],
+                    "total_robot_mass_kg": handless_report["total_robot_mass_kg"],
                 }
-                if full_report is not None
+                if handless_report is not None
                 else None
             ),
         }

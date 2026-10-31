@@ -2,7 +2,8 @@
 kinematics_dynamics.py
 ----------------------
 Direct mathematical interface to MuJoCo's multibody kinematics and dynamics
-for the Unitree H1-2 humanoid and the 7.26 kg shot put:
+for the 51-DOF Unitree H1-2 humanoid (with full 24-DOF dexterous hands) and
+the 7.26 kg shot put:
 
   M(q) * qddot + C(q, qdot) = S^T * tau + J_c(q)^T * lambda_c + J_eq(q)^T * lambda_eq
 
@@ -10,8 +11,11 @@ Provides clean methods to extract:
 - Full generalized mass matrix M(q) via `mj_fullM`
 - Coriolis, centrifugal, and gravitational bias vector C(q, qdot) via `data.qfrc_bias`
 - End-effector / site spatial Jacobians J_p(q), J_r(q) via `mj_jacSite`
+- Actuator-to-joint index mappings (`act_qpos_adr`, `act_dof_adr`) for all 51 actuators
+  (27 body actuators + 12 left-hand finger actuators + 12 right-hand finger actuators)
 - Whole-body Center of Mass (CoM) and linear velocity (including or excluding the 7.26 kg shot)
 - Ground reaction forces (GRF) and Center of Pressure (CoP / ZMP) on left and right feet
+- Kinematic velocity decomposition (pelvis glide/drive vs. torso twist vs. arm extension)
 """
 
 from __future__ import annotations
@@ -28,8 +32,18 @@ class FootContactSummary:
     total_normal_force_n: float
     left_foot_normal_force_n: float
     right_foot_normal_force_n: float
-    cop_xy_m: np.ndarray           # Center of Pressure [x, y] on the floor (m)
-    support_center_xy_m: np.ndarray  # Midpoint of ankles projected on floor (m)
+    cop_xy_m: np.ndarray            # Center of Pressure [x, y] on the floor (m)
+    support_center_xy_m: np.ndarray # Midpoint of ankles projected on floor (m)
+
+
+@dataclass
+class VelocityDecomposition:
+    """Breakdown of `right_hand_site` linear velocity into physical kinematic contributors."""
+    total_vel_m_s: np.ndarray        # J_p(q) * qdot (3,)
+    base_linear_vel_m_s: np.ndarray  # Contribution from floating-base linear velocity qvel[0:3]
+    base_angular_vel_m_s: np.ndarray # Contribution from floating-base angular velocity qvel[3:6]
+    torso_yaw_vel_m_s: np.ndarray    # Contribution from torso_joint rotation
+    right_arm_vel_m_s: np.ndarray    # Contribution from right shoulder + elbow + wrist + fingers
 
 
 class H1KinematicsDynamics:
@@ -37,7 +51,6 @@ class H1KinematicsDynamics:
     Mathematical wrapper around `mujoco.MjModel` and `mujoco.MjData` for H1-2 shot put.
     """
 
-    ROBOT_MASS_KG: float = 66.984
     SHOT_MASS_KG: float = 7.26
 
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
@@ -56,6 +69,30 @@ class H1KinematicsDynamics:
         )
         self.shot_body_id = mujoco.mj_name2id(
             model, mujoco.mjtObj.mjOBJ_BODY, "shot_ball"
+        )
+        self.shot_joint_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_JOINT, "shot_free_joint"
+        )
+        self.shot_qpos_adr = (
+            int(model.jnt_qposadr[self.shot_joint_id]) if self.shot_joint_id >= 0 else 58
+        )
+        self.shot_dof_adr = (
+            int(model.jnt_dofadr[self.shot_joint_id]) if self.shot_joint_id >= 0 else 57
+        )
+
+        # Total robot mass (pelvis subtree mass: 67.3676 kg with full dexterous hands)
+        self.robot_mass_kg = float(model.body_subtreemass[self.pelvis_id])
+
+        # Build exact actuator -> joint qpos_adr and dof_adr lookup arrays for all nu actuators
+        self.nu = int(model.nu)
+        self.act_joint_ids = np.array(
+            [int(model.actuator_trnid[a, 0]) for a in range(self.nu)], dtype=int
+        )
+        self.act_qpos_adr = np.array(
+            [int(model.jnt_qposadr[jid]) for jid in self.act_joint_ids], dtype=int
+        )
+        self.act_dof_adr = np.array(
+            [int(model.jnt_dofadr[jid]) for jid in self.act_joint_ids], dtype=int
         )
 
         self.right_hand_site_id = mujoco.mj_name2id(
@@ -77,6 +114,17 @@ class H1KinematicsDynamics:
         self._jacp = np.zeros((3, model.nv))
         self._jacr = np.zeros((3, model.nv))
         self._full_M = np.zeros((model.nv, model.nv))
+
+    def get_actuated_q_dq(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return (q_act, dq_act) of shape (nu,) ordered by actuator index."""
+        return (
+            self.data.qpos[self.act_qpos_adr].copy(),
+            self.data.qvel[self.act_dof_adr].copy(),
+        )
+
+    def set_actuated_q(self, q_act: np.ndarray) -> None:
+        """Set `data.qpos` for all `nu` actuated joints ordered by actuator index."""
+        self.data.qpos[self.act_qpos_adr] = q_act
 
     def get_mass_matrix(self) -> np.ndarray:
         """Return dense nv x nv generalized inertia matrix M(q)."""
@@ -101,36 +149,68 @@ class H1KinematicsDynamics:
         vel = jacp @ self.data.qvel
         return pos, vel
 
+    def decompose_right_hand_velocity(self) -> VelocityDecomposition:
+        """
+        Decompose `v_hand = J_p(q) * qdot` into contributions from:
+        1) Floating-base linear translation (glide + leg extension): J_p[:, 0:3] * qvel[0:3]
+        2) Floating-base angular rotation (forward body pitch/yaw lean): J_p[:, 3:6] * qvel[3:6]
+        3) Torso yaw rotation (actuator 12): J_p[:, dof_torso] * qvel[dof_torso]
+        4) Right arm + wrist + fingers (actuators 20..26, 39..50)
+        """
+        jacp, _ = self.get_right_hand_jacobian()
+        qvel = self.data.qvel
+        total_v = jacp @ qvel
+        base_lin = jacp[:, 0:3] @ qvel[0:3]
+        base_ang = jacp[:, 3:6] @ qvel[3:6]
+        torso_dof = int(self.act_dof_adr[12])
+        torso_v = jacp[:, torso_dof] * float(qvel[torso_dof])
+
+        r_arm_act_indices = list(range(20, 27)) + list(range(39, self.nu))
+        r_arm_dofs = self.act_dof_adr[r_arm_act_indices]
+        r_arm_v = jacp[:, r_arm_dofs] @ qvel[r_arm_dofs]
+
+        return VelocityDecomposition(
+            total_vel_m_s=total_v,
+            base_linear_vel_m_s=base_lin,
+            base_angular_vel_m_s=base_ang,
+            torso_yaw_vel_m_s=torso_v,
+            right_arm_vel_m_s=r_arm_v,
+        )
+
     def get_shot_state(self) -> tuple[np.ndarray, np.ndarray]:
         """Return (pos_world, vel_world) of the 7.26 kg shot's center of mass."""
-        pos = self.data.qpos[34:37].copy()
-        vel = self.data.qvel[33:36].copy()
+        qadr = self.shot_qpos_adr
+        dadr = self.shot_dof_adr
+        pos = self.data.qpos[qadr : qadr + 3].copy()
+        vel = self.data.qvel[dadr : dadr + 3].copy()
         return pos, vel
 
     def get_whole_body_com(self, include_shot: bool = True) -> np.ndarray:
         """
         Compute the composite Center of Mass (CoM) in world coordinates.
-        Note: `data.subtree_com[pelvis_id]` gives the 66.984 kg robot subtree CoM.
+        Note: `data.subtree_com[pelvis_id]` gives the 67.368 kg robot subtree CoM.
         Because `shot_ball` is a separate free body in `worldbody` linked via a weld
         equality constraint, we explicitly include its 7.26 kg mass while held.
         """
         robot_com = self.data.subtree_com[self.pelvis_id].copy()
         if not include_shot or self.shot_body_id < 0:
             return robot_com
-        shot_pos = self.data.qpos[34:37]
-        total_m = self.ROBOT_MASS_KG + self.SHOT_MASS_KG
-        return (self.ROBOT_MASS_KG * robot_com + self.SHOT_MASS_KG * shot_pos) / total_m
+        qadr = self.shot_qpos_adr
+        shot_pos = self.data.qpos[qadr : qadr + 3]
+        total_m = self.robot_mass_kg + self.SHOT_MASS_KG
+        return (self.robot_mass_kg * robot_com + self.SHOT_MASS_KG * shot_pos) / total_m
 
     def compute_shot_gravity_joint_torques(self) -> np.ndarray:
         """
-        Compute the 27 actuated joint torques required to statically counteract
-        the gravity force F_g = [0, 0, -m_shot * g] of the 7.26 kg shot at `right_hand_site`:
-          tau_shot_comp = - (J_p(q)^T * F_g)[6:33]
+        Compute the `nu`-dimensional actuated joint torques required to statically
+        counteract the gravity force F_g = [0, 0, -m_shot * g] of the 7.26 kg shot
+        at `right_hand_site`, ordered by actuator index:
+          tau_shot_comp = - (J_p(q)^T * F_g)[act_dof_adr]
         """
         jacp, _ = self.get_right_hand_jacobian()
         f_grav = np.array([0.0, 0.0, -self.SHOT_MASS_KG * 9.81])
         tau_full = -jacp.T @ f_grav
-        return tau_full[6:33].copy()
+        return tau_full[self.act_dof_adr].copy()
 
     def get_foot_contact_summary(self) -> FootContactSummary:
         """
@@ -157,9 +237,6 @@ class H1KinematicsDynamics:
                 continue
 
             mujoco.mj_contactForce(self.model, self.data, i, c_force)
-            # Contact frame normal points from geom1 to geom2; con.frame[0:3] is normal in world
-            normal_world = con.frame[0:3]
-            # Force in world frame: frame rows are normal, tangent1, tangent2
             frame_mat = con.frame.reshape(3, 3)
             force_world = frame_mat.T @ c_force[0:3]
             fz = abs(float(force_world[2]))
