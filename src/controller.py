@@ -1,188 +1,130 @@
 """
 controller.py
 -------------
-Whole-body standing balance, coordinated squat throw, and Olympic Glide shot put
-controller for the 51-DOF Unitree H1-2 (with 24-DOF dexterous hands) in MuJoCo.
+Joint PD control, gravity/bias feedforward, and a CoM balance heuristic for H1-2.
+Read reset(), build_keyframe_postures(), step(), then run_rollout().
 
-Implements:
-1. Exact foot-on-floor initialization, circle positioning, and weld constraint
-   synchronization (`shot_hold_weld` in the cupped right palm/fingers and optional
-   `pelvis_support_weld`).
-2. Full 51-DOF PD + Inverse-Dynamics/Jacobian Gravity Compensation (`qfrc_bias` +
-   `-J_site^T F_shot`) with phase-aware Center-of-Mass (CoM) ankle/hip balance regulation.
-3. Dexterous Finger Control (24 finger DOFs across `L_hand` and `R_hand`):
-   - Right-hand fingers (`R_index`, `R_middle`, `R_ring`, `R_pinky`, `R_thumb`)
-     physically and visually cradle the 7.26 kg shot against the neck during the
-     tuck/glide phases and snap open at the release instant.
-4. Multi-Phase Olympic Glide Shot Put (`mode="glide"` and `mode="optimized_glide"`):
-   - Phase 0 (Single-Leg Tuck & Load): Robot stands near the rear/mid throwing circle
-     on its right support leg with the left leg lifted in the air and the 7.26 kg shot
-     tucked against the right neck/clavicle (reducing static elbow torque to < 3 Nm).
-   - Phase 1 (Forward Linear Glide): The right support leg drives the pelvis forward
-     across the circle while the left leg steps forward (+0.40 m stride) to plant near
-     the IAAF toe board into the staggered Power Position, building forward whole-body
-     linear momentum (x_dot_pelvis > 0).
-   - Phase 2 (Proximal-to-Distal Kinetic Chain Whip): Explosive bilateral leg extension,
-     high-torque torso yaw whip (`torso_joint`, 200 Nm), constructive 3D right arm
-     put (shoulder pitch/roll/yaw + elbow extension + wrist snap), and finger opening.
-   - Phase 3 (Zero-Impulse Weld Release & Recovery Crouch): Deactivates `shot_hold_weld`
-     (`data.eq_active[0] = 0`) at peak upward-forward velocity and transitions into a
-     low-CoM recovery crouch over the front blocking leg without fouling the toe board.
+The modes called "glide" are an early crouch/weight-shift baseline. Both legs
+receive symmetric pitch targets when glide_stagger_rad is zero. There is no
+explicit swing-foot trajectory, touchdown-driven state machine, or independent
+leg/torso/arm timing yet. The README describes how to develop those next.
+
+The shot is held by a wrist-to-ball weld, independently of finger contact. Finger
+opening is interpolated throughout the push; release occurs at a scheduled time
+by disabling that weld. This controller does not search for peak hand speed.
 """
 
-from __future__ import annotations
+from copy import deepcopy
 
-from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from .ballistics import BallisticPlanner, LandingPrediction, ReleaseState
-from .kinematics_dynamics import H1KinematicsDynamics, VelocityDecomposition
+from .configuration import load_config, load_defaults, merge_config, validate_config
+from .ballistics import BallisticPlanner, ReleaseState
+from .kinematics_dynamics import H1KinematicsDynamics
 
 
-@dataclass
 class ThrowTrajectoryParams:
-    """Parameters defining a standing balance, stationary throw, or Olympic Glide rollout."""
-    mode: str = "full_body"          # "balance", "pelvis_supported", "arm_only", "full_body", "glide", "optimized_glide"
-    initial_pelvis_x_m: float = 0.0  # Starting pelvis x in throwing circle (m)
-    settle_duration_s: float = 0.60  # Initial settling / single-leg load duration (s)
-    glide_duration_s: float = 0.36   # Forward glide step duration (used in glide modes) (s)
-    push_duration_s: float = 0.35    # Duration of explosive throwing push (s)
-    release_fraction: float = 0.80   # Fraction of push_duration_s at which weld detaches
+    """Plain experiment values loaded from configs/, with optional Python overrides.
 
-    # Lower-body & torso parameters (used across full_body and glide modes)
-    squat_knee_rad: float = 0.76
-    extend_knee_rad: float = 0.24
-    torso_cocked_rad: float = -0.50
-    torso_extend_rad: float = 0.40
+    The familiar scalar attributes stay available. settings holds controller,
+    optimizer, named posture, initial-base, and run settings for this experiment.
+    """
 
-    # Right throwing arm parameters
-    shoulder_pitch_cocked_rad: float = -0.55
-    shoulder_pitch_extend_rad: float = -1.75
-    shoulder_roll_cocked_rad: float = -0.20
-    shoulder_roll_extend_rad: float = 0.05
-    shoulder_yaw_cocked_rad: float = 0.25
-    shoulder_yaw_extend_rad: float = -0.35
-    elbow_cocked_rad: float = -0.92
-    elbow_extend_rad: float = 0.35
-    wrist_pitch_cocked_rad: float = 0.0
-    wrist_pitch_extend_rad: float = 0.42
-    wrist_yaw_cocked_rad: float = 0.10
-    wrist_yaw_extend_rad: float = -0.25
+    def __init__(self, mode=None, settings=None, **overrides):
+        config = load_defaults()
+        if settings is not None:
+            config = merge_config(config, settings)
+        if mode is not None:
+            config["parameters"]["mode"] = mode
+        config["parameters"].update(overrides)
+        self._assign_config(validate_config(config))
 
-    # Glide-specific lower-body & momentum parameters (bottom-up flat-foot glide kinematics)
-    glide_load_ankle_pitch_rad: float = -0.50   # Initial rear-loaded ankle pitch (rad)
-    glide_load_knee_rad: float = 0.88           # Initial rear-loaded knee bend (rad)
-    glide_load_hip_pitch_rad: float = -0.38     # Initial rear-loaded hip pitch (rad)
-    glide_shift_ankle_pitch_rad: float = -0.43  # Mid-glide forward-shifted ankle pitch (rad)
-    glide_shift_knee_rad: float = 0.86          # Mid-glide knee bend (rad)
-    glide_shift_hip_pitch_rad: float = -0.43    # Mid-glide hip pitch (rad)
-    glide_push_ankle_pitch_rad: float = -0.12   # Explosive release ankle pitch (rad)
-    glide_push_knee_rad: float = 0.18           # Explosive release knee extension (rad)
-    glide_push_hip_pitch_rad: float = -0.02     # Explosive release hip extension + chest lean (rad)
-    glide_stagger_rad: float = 0.0              # Stagger angle between front (L) and rear (R) legs (rad)
-    glide_forward_lean_offset_m: float = 0.045  # Forward CoM target lead during glide/push (m)
+    def _assign_config(self, config):
+        config = deepcopy(config)
+        self.__dict__.update(config.pop("parameters"))
+        self.settings = config
 
     @classmethod
-    def default_glide(cls) -> "ThrowTrajectoryParams":
-        """Heuristic (unoptimized) Olympic Glide baseline parameters."""
-        return cls(
-            mode="glide",
-            initial_pelvis_x_m=0.72,
-            settle_duration_s=0.35,
-            glide_duration_s=0.28,
-            push_duration_s=0.36,
-            release_fraction=0.80,
-            glide_load_hip_pitch_rad=-0.38,
-            glide_load_knee_rad=0.88,
-            glide_load_ankle_pitch_rad=-0.50,
-            glide_shift_hip_pitch_rad=-0.43,
-            glide_shift_knee_rad=0.86,
-            glide_shift_ankle_pitch_rad=-0.43,
-            glide_push_hip_pitch_rad=-0.02,
-            glide_push_knee_rad=0.18,
-            glide_push_ankle_pitch_rad=-0.12,
-            glide_stagger_rad=0.0,
-            glide_forward_lean_offset_m=0.045,
-            torso_cocked_rad=-0.55,
-            torso_extend_rad=0.45,
-            shoulder_pitch_cocked_rad=-0.55,
-            shoulder_pitch_extend_rad=-1.80,
-            shoulder_roll_cocked_rad=-0.20,
-            shoulder_roll_extend_rad=0.05,
-            shoulder_yaw_cocked_rad=0.25,
-            shoulder_yaw_extend_rad=-0.38,
-            elbow_cocked_rad=-0.92,
-            elbow_extend_rad=0.35,
-            wrist_pitch_cocked_rad=0.0,
-            wrist_pitch_extend_rad=0.42,
-            wrist_yaw_cocked_rad=0.10,
-            wrist_yaw_extend_rad=-0.25,
-        )
+    def from_config(cls, name_or_path):
+        instance = cls.__new__(cls)
+        instance._assign_config(load_config(name_or_path))
+        return instance
 
     @classmethod
-    def default_optimized_glide(cls) -> "ThrowTrajectoryParams":
-        """Trajectory-optimized Olympic Glide parameters (3.35 m origin distance, 3.01 m/s release)."""
-        return cls(
-            mode="optimized_glide",
-            initial_pelvis_x_m=0.84,
-            settle_duration_s=0.35,
-            glide_duration_s=0.28,
-            push_duration_s=0.35,
-            release_fraction=0.825,
-            glide_load_hip_pitch_rad=-0.35,
-            glide_load_knee_rad=0.88,
-            glide_load_ankle_pitch_rad=-0.57,
-            glide_shift_hip_pitch_rad=-0.41,
-            glide_shift_knee_rad=0.86,
-            glide_shift_ankle_pitch_rad=-0.45,
-            glide_push_hip_pitch_rad=-0.02,
-            glide_push_knee_rad=0.18,
-            glide_push_ankle_pitch_rad=-0.12,
-            glide_stagger_rad=0.0,
-            glide_forward_lean_offset_m=0.045,
-            torso_cocked_rad=-0.56,
-            torso_extend_rad=0.48,
-            shoulder_pitch_cocked_rad=-0.55,
-            shoulder_pitch_extend_rad=-1.91,
-            shoulder_roll_cocked_rad=-0.20,
-            shoulder_roll_extend_rad=0.05,
-            shoulder_yaw_cocked_rad=0.25,
-            shoulder_yaw_extend_rad=-0.38,
-            elbow_cocked_rad=-0.92,
-            elbow_extend_rad=0.53,
-            wrist_pitch_cocked_rad=0.0,
-            wrist_pitch_extend_rad=0.42,
-            wrist_yaw_cocked_rad=0.10,
-            wrist_yaw_extend_rad=-0.25,
-        )
+    def default_glide(cls):
+        return cls.from_config("glide")
+
+    @classmethod
+    def default_optimized_glide(cls):
+        return cls.from_config("optimized_glide")
+
+    @property
+    def holds_initial_pose(self):
+        run = self.settings["run"]
+        return self.mode == "balance" or run["hold_pose"] or run["preview"]
+
+    def to_config(self):
+        result = deepcopy(self.settings)
+        result["parameters"] = {name: deepcopy(value) for name, value in vars(self).items()
+                                if name != "settings"}
+        return result
+
+    def validate(self):
+        validate_config(self.to_config())
+        return self
 
 
-@dataclass
 class RolloutTelemetry:
     """Time-series telemetry and summary metrics from a simulation rollout."""
-    params: ThrowTrajectoryParams
-    time_s: np.ndarray
-    pelvis_pos_m: np.ndarray
-    com_pos_m: np.ndarray
-    cop_xy_m: np.ndarray
-    shot_pos_m: np.ndarray
-    shot_vel_m_s: np.ndarray
-    ctrl_torques_nm: np.ndarray
-    joint_pos_rad: np.ndarray
-    joint_vel_rad_s: np.ndarray
-    grf_normal_n: np.ndarray
-    left_grf_n: np.ndarray
-    right_grf_n: np.ndarray
-    release_state: ReleaseState | None
-    release_vel_decomposition: VelocityDecomposition | None
-    ballistic_prediction: LandingPrediction | None
-    simulated_landing_xy_m: np.ndarray | None
-    simulated_flight_distance_m: float | None
-    simulated_origin_distance_m: float | None
-    robot_remained_standing: bool
-    toeboard_foul: bool
-    max_torque_saturation_ratio: float
+
+    def __init__(
+        self,
+        params,
+        time_s,
+        pelvis_pos_m,
+        com_pos_m,
+        cop_xy_m,
+        shot_pos_m,
+        shot_vel_m_s,
+        ctrl_torques_nm,
+        joint_pos_rad,
+        joint_vel_rad_s,
+        grf_normal_n,
+        left_grf_n,
+        right_grf_n,
+        release_state,
+        release_vel_decomposition,
+        ballistic_prediction,
+        simulated_landing_xy_m,
+        simulated_flight_distance_m,
+        simulated_origin_distance_m,
+        robot_remained_standing,
+        toeboard_foul,
+        max_torque_saturation_ratio,
+    ):
+        self.params = params
+        self.time_s = time_s
+        self.pelvis_pos_m = pelvis_pos_m
+        self.com_pos_m = com_pos_m
+        self.cop_xy_m = cop_xy_m
+        self.shot_pos_m = shot_pos_m
+        self.shot_vel_m_s = shot_vel_m_s
+        self.ctrl_torques_nm = ctrl_torques_nm
+        self.joint_pos_rad = joint_pos_rad
+        self.joint_vel_rad_s = joint_vel_rad_s
+        self.grf_normal_n = grf_normal_n
+        self.left_grf_n = left_grf_n
+        self.right_grf_n = right_grf_n
+        self.release_state = release_state
+        self.release_vel_decomposition = release_vel_decomposition
+        self.ballistic_prediction = ballistic_prediction
+        self.simulated_landing_xy_m = simulated_landing_xy_m
+        self.simulated_flight_distance_m = simulated_flight_distance_m
+        self.simulated_origin_distance_m = simulated_origin_distance_m
+        self.robot_remained_standing = robot_remained_standing
+        self.toeboard_foul = toeboard_foul
+        self.max_torque_saturation_ratio = max_torque_saturation_ratio
 
 
 class WholeBodyShotPutController:
@@ -190,66 +132,66 @@ class WholeBodyShotPutController:
     Model-based 51-DOF whole-body controller for Unitree H1-2 shot put in MuJoCo.
     """
 
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    def __init__(self, model, data):
         self.model = model
         self.data = data
         self.kd_calc = H1KinematicsDynamics(model, data)
         self.planner = BallisticPlanner()
-        self.nu = self.kd_calc.nu  # 51 actuators
-
-        # 27 Body PD gains + 24 Dexterous Finger PD gains
-        body_kp = [
-            500, 500, 500, 600, 240, 160,  # Left leg (0..5)
-            500, 500, 500, 600, 240, 160,  # Right leg (6..11)
-            450,                           # Torso yaw (12)
-            100, 100, 60, 60, 40, 40, 40,  # Left arm (13..19)
-            280, 280, 160, 160, 65, 65, 65 # Right throwing arm (20..26)
-        ]
-        body_kd = [
-            28, 28, 28, 35, 18, 14,
-            28, 28, 28, 35, 18, 14,
-            25,
-            8, 8, 5, 5, 3, 3, 3,
-            10, 10, 6, 6, 3, 3, 3,
-        ]
-        finger_kp = [8.0] * (self.nu - 27)
-        finger_kd = [0.4] * (self.nu - 27)
-
-        self.kp = np.array(body_kp + finger_kp, dtype=float)
-        self.kd = np.array(body_kd + finger_kd, dtype=float)
-
+        self.nu = self.kd_calc.nu
+        self.joint_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(joint_id))
+                            for joint_id in self.kd_calc.act_joint_ids]
+        self.joint_indices = {name: i for i, name in enumerate(self.joint_names)}
+        self._configure_control(load_defaults()["controller"])
         self.q_cocked = np.zeros(self.nu)
         self.q_glide_power = np.zeros(self.nu)
         self.q_extend = np.zeros(self.nu)
+        self.q_recovery = np.zeros(self.nu)
         self.released = False
-        self.release_state: ReleaseState | None = None
-        self.release_vel_decomp: VelocityDecomposition | None = None
-        self.prev_wb_com: np.ndarray | None = None
+        self.release_state = None
+        self.release_vel_decomp = None
+        self.prev_wb_com = None
 
-    def _set_cupped_finger_angles(self, q_vec: np.ndarray, open_right_hand: bool = False) -> None:
-        """Set realistic dexterous finger postures on left (27..38) and right (39..50) hands."""
+    def _configure_control(self, settings):
+        self.control_settings = settings
+        gains = settings["joint_gains"]
+        unknown = set(gains) - set(self.joint_names)
+        missing = set(self.joint_names) - set(gains)
+        if unknown or missing:
+            raise ValueError(f"Controller gains: unknown joints {sorted(unknown)}, missing joints {sorted(missing)}")
+        self.kp = np.array([gains[name]["kp"] for name in self.joint_names], dtype=float)
+        self.kd = np.array([gains[name]["kd"] for name in self.joint_names], dtype=float)
+
+    def _apply_named_pose(self, q_vec, pose, label="posture", check_limits=False):
+        for name, angle in pose.items():
+            if name not in self.joint_indices:
+                raise ValueError(f"Unknown joint in {label}: {name}")
+            index = self.joint_indices[name]
+            joint_id = self.kd_calc.act_joint_ids[index]
+            if check_limits and self.model.jnt_limited[joint_id]:
+                low, high = self.model.jnt_range[joint_id]
+                if not low <= angle <= high:
+                    raise ValueError(f"{label}.{name}={angle} rad is outside joint limits [{low}, {high}]")
+            q_vec[index] = angle
+
+    def _set_cupped_finger_angles(self, q_vec, open_right_hand=False):
+        """Named visual finger targets from configs/controller/default.json."""
         if self.nu < 51:
             return
-        # Left hand fingers: relaxed athletic half-curl
-        q_vec[27:35] = 0.40  # L index, middle, ring, pinky
-        q_vec[35:39] = 0.30  # L thumb
+        postures = self.control_settings["posture_defaults"]
+        self._apply_named_pose(q_vec, postures["fingers_held"])
         if open_right_hand:
-            # Right hand fingers snap open at shot release!
-            q_vec[39:47] = 0.10
-            q_vec[47:51] = 0.08
-        else:
-            # Right hand fingers cupped around the 7.26 kg brass shot near the neck!
-            q_vec[39:47] = 0.72  # R index, middle, ring, pinky cradled around sphere
-            q_vec[47] = 0.55     # R thumb yaw opposition
-            q_vec[48:51] = 0.45  # R thumb pitch/intermediate/distal
+            self._apply_named_pose(q_vec, postures["right_fingers_open"])
 
     @staticmethod
     def solve_planar_leg_ik(
-        dx_foot_rel_pelvis: float, dz_foot_rel_hip: float
-    ) -> tuple[float, float, float]:
+        dx_foot_rel_pelvis, dz_foot_rel_hip
+    ):
         """
-        Exact analytical 2-link planar leg inverse kinematics for the H1-2 thigh (0.40 m)
-        and shank (0.40 m) with ankle offset (-0.02 m), keeping the foot sole flat on the floor:
+        Simplified side-view IK: thigh/shank lengths are both 0.40 m.
+        Target the ankle-roll/foot reference, 0.02 m below the ankle-pitch
+        joint when level. dz is relative to the hip, not the pelvis or floor.
+        The ankle angle keeps the foot level; sole height is handled separately.
+        Diagram and worked example: docs/planar_leg_ik.md (relative to project root).
           -0.4 * sin(hp) - 0.4 * sin(hp + kn) = dx_foot_rel_pelvis
           -0.4 * cos(hp) - 0.4 * cos(hp + kn) - 0.02 = dz_foot_rel_hip
           ap = -(hp + kn)
@@ -257,31 +199,38 @@ class WholeBodyShotPutController:
         """
         a = -dx_foot_rel_pelvis / 0.4
         b = -(dz_foot_rel_hip + 0.02) / 0.4
+        # Triangle geometry gives knee bend; equal link lengths then split
+        # that bend evenly around the hip-to-ankle direction.
         c_kn = float(np.clip((a * a + b * b - 2.0) / 2.0, -1.0, 1.0))
         kn = float(np.arccos(c_kn))
         hp = float(np.arctan2(a, b) - 0.5 * kn)
+        # Cancel accumulated hip + knee pitch so the foot frame is level.
         ap = -(hp + kn)
         return hp, kn, ap
 
     def build_keyframe_postures(
-        self, params: ThrowTrajectoryParams
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        self, params
+    ):
         """
         Construct the 51-DOF keyframe joint vectors:
-        - `q_cocked`: Initial posture (double-support squat for standing modes, or
-          rear-loaded glide tuck over the right foot for `glide` / `optimized_glide` modes)
-        - `q_glide_power`: Mid-glide shifted Power Position
-        - `q_extend`: Explosive release posture
+        - `q_cocked`: Initial joint-angle reference.
+        - `q_glide_power`: Weight-shift reference for the glide baseline.
+        - `q_extend`: End-of-push reference (release may happen before reaching it).
+
+        These are actuator-order arrays, not all of qpos. Left leg = 0..5,
+        right leg = 6..11, torso = 12, arms = 13..26, fingers = 27..50.
         """
+        self._configure_control(params.settings["controller"])
+        defaults = self.control_settings["posture_defaults"]
+        overrides = params.settings["postures"]
         q_cocked = np.zeros(self.nu)
         self._set_cupped_finger_angles(q_cocked, open_right_hand=False)
 
         is_glide = params.mode in ("glide", "optimized_glide")
 
         if is_glide:
-            # Phase 0 (Olympic Glide Rear-Loaded Tuck):
-            # Bottom-up flat-foot kinematics: pelvis crouched back (-0.08 m behind ankles),
-            # with staggered L/R leg load (`glide_stagger_rad`) and deep torso coil.
+            # Both legs use the same pitch targets unless stag is nonzero.
+            # This changes angles; it does not plan a lifted or stepping foot.
             stag = params.glide_stagger_rad
             q_cocked[7] = params.glide_load_hip_pitch_rad + 0.5 * stag
             q_cocked[9] = params.glide_load_knee_rad
@@ -300,27 +249,19 @@ class WholeBodyShotPutController:
             q_cocked[10] = -half_k
             q_cocked[12] = params.torso_cocked_rad
         else:
-            # Nominal athletic stance for balance / arm_only / pelvis_supported
-            q_cocked[1] = -0.24
-            q_cocked[3] = 0.48
-            q_cocked[4] = -0.24
-            q_cocked[7] = -0.24
-            q_cocked[9] = 0.48
-            q_cocked[10] = -0.24
-            q_cocked[12] = 0.0
+            self._apply_named_pose(q_cocked, defaults["nominal_initial"])
 
         # Left arm counter-balance pose
-        q_cocked[13] = 0.35
-        q_cocked[14] = 0.35
-        q_cocked[16] = -0.40
+        self._apply_named_pose(q_cocked, defaults["left_arm_initial"])
 
-        # Right arm cocked near neck/chin (reduces elbow gravity moment arm so |tau_elbow| <= 4.5 Nm < 18 Nm)
+        # Keep the shot near the shoulder to reduce its static elbow lever arm.
         q_cocked[20] = params.shoulder_pitch_cocked_rad
         q_cocked[21] = params.shoulder_roll_cocked_rad
         q_cocked[22] = params.shoulder_yaw_cocked_rad
         q_cocked[23] = params.elbow_cocked_rad
         q_cocked[25] = params.wrist_pitch_cocked_rad
         q_cocked[26] = params.wrist_yaw_cocked_rad
+        self._apply_named_pose(q_cocked, overrides["initial"], "postures.initial", check_limits=True)
 
         # Build q_glide_power (used by glide modes as the forward-shifted Power Position)
         q_glide_power = q_cocked.copy()
@@ -333,11 +274,13 @@ class WholeBodyShotPutController:
             q_glide_power[3] = params.glide_shift_knee_rad
             q_glide_power[4] = params.glide_shift_ankle_pitch_rad + 0.5 * stag
             q_glide_power[12] = params.torso_cocked_rad
+        self._apply_named_pose(q_glide_power, overrides["power"], "postures.power", check_limits=True)
 
         # Build q_extend (explosive release target)
         q_extend = q_glide_power.copy()
         if params.mode != "balance":
-            self._set_cupped_finger_angles(q_extend, open_right_hand=True)
+            self._set_cupped_finger_angles(q_extend,
+                                           open_right_hand=params.settings["run"]["release_shot"])
             if is_glide:
                 stag = 0.5 * params.glide_stagger_rad
                 q_extend[7] = params.glide_push_hip_pitch_rad + 0.5 * stag
@@ -347,20 +290,12 @@ class WholeBodyShotPutController:
                 q_extend[3] = params.glide_push_knee_rad
                 q_extend[4] = params.glide_push_ankle_pitch_rad + 0.5 * stag
                 q_extend[12] = params.torso_extend_rad
-                q_extend[13] = 0.65
-                q_extend[14] = 0.45
-                q_extend[16] = -0.85
+                self._apply_named_pose(q_extend, defaults["glide_release"])
             elif params.mode == "full_body":
-                q_extend[1] = -0.02
                 q_extend[3] = params.extend_knee_rad
-                q_extend[4] = -0.12
-                q_extend[7] = -0.02
                 q_extend[9] = params.extend_knee_rad
-                q_extend[10] = -0.12
                 q_extend[12] = params.torso_extend_rad
-                q_extend[13] = 0.60
-                q_extend[14] = 0.40
-                q_extend[16] = -0.80
+                self._apply_named_pose(q_extend, defaults["standing_release"])
 
             # Right throwing arm extension
             q_extend[20] = params.shoulder_pitch_extend_rad
@@ -369,32 +304,60 @@ class WholeBodyShotPutController:
             q_extend[23] = params.elbow_extend_rad
             q_extend[25] = params.wrist_pitch_extend_rad
             q_extend[26] = params.wrist_yaw_extend_rad
+        self._apply_named_pose(q_extend, overrides["release"], "postures.release", check_limits=True)
 
         return q_cocked, q_glide_power, q_extend
 
-    def reset(self, params: ThrowTrajectoryParams) -> None:
+    def _build_recovery_posture(self, params):
+        posture = self.q_extend.copy()
+        defaults = self.control_settings["posture_defaults"]
+        if params.mode in ("glide", "optimized_glide"):
+            self._apply_named_pose(posture, defaults["glide_recovery"])
+        elif params.mode == "full_body":
+            self._apply_named_pose(posture, defaults["standing_recovery"])
+        self._apply_named_pose(posture, params.settings["postures"]["recovery"],
+                               "postures.recovery", check_limits=True)
+        return posture
+
+    def _foot_minimum_z(self, geom_id):
+        mesh_id = int(self.model.geom_dataid[geom_id])
+        address = int(self.model.mesh_vertadr[mesh_id])
+        count = int(self.model.mesh_vertnum[mesh_id])
+        vertices = self.model.mesh_vert[address : address + count]
+        vertices_world = (vertices @ self.data.geom_xmat[geom_id].reshape(3, 3).T
+                          + self.data.geom_xpos[geom_id])
+        return float(vertices_world[:, 2].min())
+
+    def reset(self, params):
         """
         Reset simulation state to the initial posture with the supporting foot/feet
         resting flush on the floor (z = 0) and the 7.26 kg shot welded cleanly into
         the cupped right hand (`right_hand_site`).
         """
+        params.validate()
         mujoco.mj_resetData(self.model, self.data)
         self.q_cocked, self.q_glide_power, self.q_extend = self.build_keyframe_postures(params)
+        self.q_recovery = self._build_recovery_posture(params)
         self.kd_calc.set_actuated_q(self.q_cocked)
         is_glide = params.mode in ("glide", "optimized_glide")
         self.data.qpos[0] = params.initial_pelvis_x_m
+        base = params.settings["initial_base"]
+        self.data.qpos[1] = base["pelvis_y_m"]
+        if base["pelvis_yaw_rad"]:
+            half_yaw = 0.5 * base["pelvis_yaw_rad"]
+            self.data.qpos[3:7] = [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)]
         mujoco.mj_forward(self.model, self.data)
-        g_id = self.kd_calc.right_foot_geom_id if is_glide else self.kd_calc.left_foot_geom_id
-        m_id = int(self.model.geom_dataid[g_id])
-        adr = int(self.model.mesh_vertadr[m_id])
-        num = int(self.model.mesh_vertnum[m_id])
-        verts = self.model.mesh_vert[adr : adr + num]
-        verts_world = (
-            verts @ self.data.geom_xmat[g_id].reshape(3, 3).T
-            + self.data.geom_xpos[g_id]
-        )
-        min_z = float(verts_world[:, 2].min())
-        self.data.qpos[2] -= min_z
+        alignment = base["align_foot"]
+        if alignment == "auto":
+            alignment = "right" if is_glide else "left"
+        geoms = {"left": self.kd_calc.left_foot_geom_id,
+                 "right": self.kd_calc.right_foot_geom_id}
+        if alignment == "lowest":
+            min_z = min(self._foot_minimum_z(geom_id) for geom_id in geoms.values())
+            self.data.qpos[2] -= min_z
+        elif alignment != "none":
+            self.data.qpos[2] -= self._foot_minimum_z(geoms[alignment])
+        self.data.qpos[2] += base["height_offset_m"]
         mujoco.mj_forward(self.model, self.data)
 
         # Align shot_ball freejoint exactly with right_hand_site so weld has zero initial error
@@ -423,14 +386,14 @@ class WholeBodyShotPutController:
         self.prev_wb_com = self.kd_calc.get_whole_body_com(include_shot=True)
 
     @staticmethod
-    def _min_jerk(s: float, duration: float) -> tuple[float, float]:
+    def _min_jerk(s, duration):
         """Return (poly(s), dpoly/dt) for 5th-order minimum-jerk interpolation on s in [0, 1]."""
         s_c = float(np.clip(s, 0.0, 1.0))
         poly = 10.0 * (s_c**3) - 15.0 * (s_c**4) + 6.0 * (s_c**5)
         dpoly = (30.0 * (s_c**2) - 60.0 * (s_c**3) + 30.0 * (s_c**4)) / max(duration, 1e-4)
         return poly, dpoly
 
-    def step(self, params: ThrowTrajectoryParams) -> None:
+    def step(self, params):
         """
         Compute 51-DOF whole-body control torques `data.ctrl`, manage weld release at the
         planned instant, and advance physics by one timestep (`mj_step`).
@@ -439,24 +402,26 @@ class WholeBodyShotPutController:
         dt = float(self.model.opt.timestep)
         q, dq = self.kd_calc.get_actuated_q_dq()
 
-        is_glide = params.mode in ("glide", "optimized_glide")
+        is_glide = params.mode in ("glide", "optimized_glide") and not params.holds_initial_pose
         t_settle = params.settle_duration_s
         t_glide = params.glide_duration_s if is_glide else 0.0
         t_push_start = t_settle + t_glide
         t_push = params.push_duration_s
 
         # 1. Reference trajectory generation
-        if params.mode == "balance" or t < t_settle:
+        if params.holds_initial_pose or t < t_settle:
             q_des = self.q_cocked
             dq_des = np.zeros(self.nu)
         elif is_glide and t < t_push_start:
-            # Phase 1: Olympic Glide across the circle from single-leg load to staggered Power Position
+            # Weight-shift interval: interpolate joint angles. No foot-contact
+            # condition gates this transition yet; the clock alone selects it.
             s_g = (t - t_settle) / t_glide
             poly, dpoly = self._min_jerk(s_g, t_glide)
             q_des = self.q_cocked + poly * (self.q_glide_power - self.q_cocked)
             dq_des = dpoly * (self.q_glide_power - self.q_cocked)
         elif t <= t_push_start + t_push:
-            # Phase 2: Explosive Power-Position Whip (legs + torso + constructive 3D arm + wrist + fingers)
+            # Every joint shares poly and dpoly here, so there are no separate
+            # onset times for legs, hips, shoulders, elbow, or fingers yet.
             q_start_push = self.q_glide_power if is_glide else self.q_cocked
             s_p = (t - t_push_start) / t_push
             poly, dpoly = self._min_jerk(s_p, t_push)
@@ -464,37 +429,16 @@ class WholeBodyShotPutController:
             dq_des = dpoly * (self.q_extend - q_start_push)
         else:
             # Phase 3: Smooth follow-through & recovery crouch to absorb momentum after release
-            q_rec = self.q_extend.copy()
-            if is_glide:
-                # Absorb forward linear & rotational momentum in a balanced recovery crouch
-                q_rec[1] = -0.25
-                q_rec[3] = 0.55
-                q_rec[4] = -0.35
-                q_rec[7] = -0.25
-                q_rec[9] = 0.55
-                q_rec[10] = -0.35
-                q_rec[12] = 0.22  # Torso settle
-                q_rec[13] = 0.25  # Left arm counter-balance
-                q_rec[20] = -1.05 # Right arm follow-through
-                q_rec[21] = -0.10
-            elif params.mode == "full_body":
-                q_rec[1] = -0.22
-                q_rec[3] = 0.50
-                q_rec[4] = -0.32
-                q_rec[7] = -0.22
-                q_rec[9] = 0.50
-                q_rec[10] = -0.32
-                q_rec[12] = 0.25
-                q_rec[13] = 0.20
-                q_rec[20] = -1.10
-            s_rec = min(1.0, (t - (t_push_start + t_push)) / 0.35)
-            q_des = (1.0 - s_rec) * self.q_extend + s_rec * q_rec
+            s_rec = min(1.0, (t - (t_push_start + t_push)) / params.recovery_duration_s)
+            q_des = (1.0 - s_rec) * self.q_extend + s_rec * self.q_recovery
             dq_des = np.zeros(self.nu)
 
-        # 2. Check projectile release condition (weld deactivation via data.eq_active[0] = 0)
+        # 2. Timed release. No velocity is assigned to the ball: its current
+        # momentum carries into flight when the holding constraint is removed.
         just_released = False
         if (
-            params.mode != "balance"
+            not params.holds_initial_pose
+            and params.settings["run"]["release_shot"]
             and not self.released
             and t >= t_push_start + params.release_fraction * t_push
         ):
@@ -538,27 +482,33 @@ class WholeBodyShotPutController:
         tau_ff[9] = bias_all[9]
 
         # 4. Joint PD + Phase-Aware CoM ankle/hip balance regulator
+        # kp corrects angle error; kd corrects speed error; tau_ff offsets load.
+        # This is joint tracking plus a balance heuristic, not a contact-force QP.
         tau = self.kp * (q_des - q) + self.kd * (dq_des - dq) + tau_ff
 
         if params.mode != "pelvis_supported":
+            balance = self.control_settings["balance"]
             lf_pos = self.data.xpos[self.kd_calc.left_foot_body_id]
             rf_pos = self.data.xpos[self.kd_calc.right_foot_body_id]
 
             if is_glide and t < t_settle:
-                # Rear-loaded glide crouch: regulate CoM over rear (Right) support foot
-                ref_x = rf_pos[0] + 0.035
+                # Current hold uses right-foot x but still the two-foot y
+                # midpoint. Single-leg support needs a different lateral target.
+                ref_x = rf_pos[0] + balance["neutral_forward_offset_m"]
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1])
             elif is_glide and t <= t_push_start + t_push:
                 # During Glide and Explosive Throw: shift CoM target forward toward front (Left) foot
                 # and reduce ankle braking so whole-body forward velocity builds freely!
                 alpha_f = float(np.clip((t - t_settle) / max(t_glide + t_push, 1e-3), 0.0, 1.0))
-                support_x = (1.0 - alpha_f) * rf_pos[0] + alpha_f * (0.65 * lf_pos[0] + 0.35 * rf_pos[0])
+                support_x = (1.0 - alpha_f) * rf_pos[0] + alpha_f * (
+                    balance["glide_left_support_weight"] * lf_pos[0]
+                    + balance["glide_right_support_weight"] * rf_pos[0])
                 ref_x = support_x + params.glide_forward_lean_offset_m
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1])
             else:
                 ankle_mid_x = 0.5 * (lf_pos[0] + rf_pos[0])
                 ankle_mid_y = 0.5 * (lf_pos[1] + rf_pos[1])
-                ref_x = ankle_mid_x + 0.035
+                ref_x = ankle_mid_x + balance["neutral_forward_offset_m"]
                 ref_y = ankle_mid_y
 
             com_err_x = wb_com[0] - ref_x
@@ -566,13 +516,13 @@ class WholeBodyShotPutController:
 
             # During the explosive glide/push window, use lighter sagittal velocity damping so we don't brake the throw
             if is_glide and t_settle <= t <= t_push_start + t_push:
-                kp_ax, kd_ax = 200.0, 25.0
+                kp_ax, kd_ax = balance["glide_sagittal"]["kp"], balance["glide_sagittal"]["kd"]
             else:
-                kp_ax, kd_ax = 350.0, 80.0
+                kp_ax, kd_ax = balance["standing_sagittal"]["kp"], balance["standing_sagittal"]["kd"]
 
             tau_ankle_pitch = +kp_ax * com_err_x + kd_ax * wb_vel[0]
-            tau_ankle_roll = -250.0 * com_err_y - 60.0 * wb_vel[1]
-            tau_hip_roll = -150.0 * com_err_y - 30.0 * wb_vel[1]
+            tau_ankle_roll = -balance["ankle_roll"]["kp"] * com_err_y - balance["ankle_roll"]["kd"] * wb_vel[1]
+            tau_hip_roll = -balance["hip_roll"]["kp"] * com_err_y - balance["hip_roll"]["kd"] * wb_vel[1]
 
             tau[4] += tau_ankle_pitch
             tau[10] += tau_ankle_pitch
@@ -590,13 +540,16 @@ class WholeBodyShotPutController:
         mujoco.mj_step(self.model, self.data)
 
     def run_rollout(
-        self, params: ThrowTrajectoryParams, duration_s: float = 2.6
-    ) -> RolloutTelemetry:
+        self, params, duration_s=None
+    ):
         """
         Execute a complete physics rollout in MuJoCo and record all kinematic,
         dynamic, actuator, foot contact, and projectile flight telemetry.
         """
         self.reset(params)
+        if duration_s is None:
+            duration_s = params.settings["run"]["rollout_duration_s"]
+        diagnostics = self.control_settings["diagnostics"]
         n_steps = int(round(duration_s / self.model.opt.timestep))
 
         time_log = []
@@ -612,7 +565,7 @@ class WholeBodyShotPutController:
         l_grf_log = []
         r_grf_log = []
 
-        sim_landing_xy: np.ndarray | None = None
+        sim_landing_xy = None
         max_foot_x = -1e9
 
         for _ in range(n_steps):
@@ -626,7 +579,8 @@ class WholeBodyShotPutController:
 
             lf_x = float(self.data.xpos[self.kd_calc.left_foot_body_id][0])
             rf_x = float(self.data.xpos[self.kd_calc.right_foot_body_id][0])
-            max_foot_x = max(max_foot_x, lf_x + 0.174, rf_x + 0.174)
+            max_foot_x = max(max_foot_x, lf_x + diagnostics["foot_forward_extent_m"],
+                             rf_x + diagnostics["foot_forward_extent_m"])
 
             time_log.append(t)
             pelvis_log.append(self.data.qpos[0:3].copy())
@@ -645,13 +599,13 @@ class WholeBodyShotPutController:
             if (
                 self.released
                 and sim_landing_xy is None
-                and s_pos[2] <= self.planner.SHOT_RADIUS_M + 0.003
+                and s_pos[2] <= self.planner.SHOT_RADIUS_M + diagnostics["landing_height_tolerance_m"]
             ):
                 sim_landing_xy = s_pos[0:2].copy()
 
-        pred: LandingPrediction | None = None
-        sim_flight_dist: float | None = None
-        sim_origin_dist: float | None = None
+        pred = None
+        sim_flight_dist = None
+        sim_origin_dist = None
 
         if self.release_state is not None:
             pred = self.planner.predict_landing(
@@ -670,8 +624,10 @@ class WholeBodyShotPutController:
         ctrl_arr = np.array(ctrl_log)
         lims = self.model.actuator_ctrlrange[:, 1]
         max_sat = float(np.max(np.abs(ctrl_arr) / lims))
-        remained_standing = bool(np.min(pelvis_arr[:, 2]) > 0.72)
-        toeboard_foul = bool(max_foot_x > 1.0675)
+        # These are coarse diagnostics, not a full competition legality check.
+        # The foot bound ignores orientation and the rest of the circular rim.
+        remained_standing = bool(np.min(pelvis_arr[:, 2]) > diagnostics["minimum_pelvis_height_m"])
+        toeboard_foul = bool(max_foot_x > diagnostics["circle_radius_m"])
 
         return RolloutTelemetry(
             params=params,

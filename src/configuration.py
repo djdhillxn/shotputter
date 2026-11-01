@@ -1,0 +1,220 @@
+"""JSON experiment loading, inheritance, validation, and reproducible snapshots.
+
+Paths in extends/controller/optimizer are relative to the file declaring them.
+Objects merge recursively; lists and individual values replace their parents.
+"""
+
+from copy import deepcopy
+import json
+import math
+from pathlib import Path
+
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
+MODES = ("balance", "pelvis_supported", "arm_only", "full_body", "glide", "optimized_glide")
+POSTURES = ("initial", "power", "release", "recovery")
+
+
+def merge_config(parent, changes):
+    result = deepcopy(parent)
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = merge_config(result[key], value)
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _bad_constant(value):
+    raise ValueError(f"JSON numbers must be finite: {value}")
+
+
+def _read_json(path):
+    try:
+        data = json.loads(path.read_text(), object_pairs_hook=_unique_keys,
+                          parse_constant=_bad_constant)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot load config {path}: {error}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"Config {path} must contain a JSON object")
+    return data
+
+
+def _read_inherited(path, stack=()):
+    path = Path(path).resolve()
+    if path in stack:
+        raise ValueError("Config inheritance cycle: " + " → ".join(str(p) for p in (*stack, path)))
+    data = _read_json(path)
+    parent = data.pop("extends", None)
+    if parent is not None and not isinstance(parent, str):
+        raise ValueError(f"extends in {path} must be a relative or absolute file path")
+    # Resolve profiles here, before inheritance, so relative paths retain their
+    # original meaning even when a child lives in another directory.
+    for section in ("controller", "optimizer"):
+        if isinstance(data.get(section), str):
+            data[section] = _read_json(path.parent / data[section])
+    if parent is not None:
+        data = merge_config(_read_inherited(path.parent / parent, (*stack, path)), data)
+    return data
+
+
+def config_path(name_or_path):
+    candidate = Path(name_or_path)
+    if candidate.suffix or candidate.exists():
+        return candidate.resolve()
+    if name_or_path not in MODES:
+        raise ValueError(f"Unknown experiment preset: {name_or_path}")
+    return CONFIG_DIR / "experiments" / f"{name_or_path}.json"
+
+
+def _number(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+
+
+def _known_keys(data, allowed, label):
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} must be an object")
+    unknown = set(data) - set(allowed)
+    if unknown:
+        raise ValueError(f"Unknown {label} field(s): {', '.join(sorted(unknown))}")
+
+
+def _validate_tree(data, template, label):
+    """Catch misspelled fixed settings while allowing named joint-pose maps."""
+    _known_keys(data, template, label)
+    for key, value in data.items():
+        expected = template[key]
+        field = f"{label}.{key}"
+        if isinstance(expected, dict):
+            if label == "controller.posture_defaults" or field == "controller.joint_gains":
+                if not isinstance(value, dict):
+                    raise ValueError(f"{field} must be an object")
+                if field == "controller.joint_gains":
+                    for joint, gains in value.items():
+                        _validate_tree(gains, {"kp": 0, "kd": 0}, f"{field}.{joint}")
+                        if set(gains) != {"kp", "kd"} or any(v < 0 for v in gains.values()):
+                            raise ValueError(f"{field}.{joint} needs nonnegative kp and kd")
+                else:
+                    for joint, angle in value.items():
+                        _number(angle, f"{field}.{joint}")
+            else:
+                _validate_tree(value, expected, field)
+        elif isinstance(expected, bool):
+            if not isinstance(value, bool):
+                raise ValueError(f"{field} must be true or false")
+        elif isinstance(expected, (int, float)):
+            _number(value, field)
+        elif isinstance(expected, str) and not isinstance(value, str):
+            raise ValueError(f"{field} must be a string")
+
+
+def validate_config(config):
+    defaults = _read_inherited(CONFIG_DIR / "base.json")
+    _known_keys(config, defaults, "config")
+    if type(config["schema_version"]) is not int or config["schema_version"] != 1:
+        raise ValueError("schema_version must be 1")
+    parameters = config["parameters"]
+    _known_keys(parameters, defaults["parameters"], "parameters")
+    if parameters["mode"] not in MODES:
+        raise ValueError(f"parameters.mode must be one of {', '.join(MODES)}")
+    for key, value in parameters.items():
+        if key != "mode":
+            _number(value, f"parameters.{key}")
+    for key in ("glide_duration_s", "push_duration_s", "recovery_duration_s"):
+        if parameters[key] <= 0:
+            raise ValueError(f"parameters.{key} must be positive")
+    if parameters["settle_duration_s"] < 0 or not 0 <= parameters["release_fraction"] <= 1:
+        raise ValueError("settle_duration_s must be nonnegative and release_fraction must be in [0, 1]")
+    for section in ("controller", "run", "initial_base"):
+        _validate_tree(config[section], defaults[section], section)
+    base = config["initial_base"]
+    if base["align_foot"] not in ("auto", "left", "right", "lowest", "none"):
+        raise ValueError("initial_base.align_foot must be auto, left, right, lowest, or none")
+    run = config["run"]
+    for key in ("duration_s", "rollout_duration_s", "comparison_duration_s", "speed"):
+        if run[key] <= 0:
+            raise ValueError(f"run.{key} must be positive")
+    if not 0 <= run["start_time_s"] <= run["duration_s"]:
+        raise ValueError("run.start_time_s must be between zero and run.duration_s")
+    _known_keys(config["postures"], POSTURES, "postures")
+    for phase, pose in config["postures"].items():
+        if not isinstance(pose, dict):
+            raise ValueError(f"postures.{phase} must map joint names to angles in radians")
+        for joint, angle in pose.items():
+            _number(angle, f"postures.{phase}.{joint}")
+    _validate_optimizer(config["optimizer"], defaults["optimizer"], parameters)
+    return config
+
+
+def _validate_optimizer(search, template, parameters):
+    _known_keys(search, template, "optimizer")
+    for key in ("cli_max_evals", "api_max_evals"):
+        if type(search[key]) is not int or search[key] < 1:
+            raise ValueError(f"optimizer.{key} must be a positive integer")
+    for key in ("evaluation_duration_s", "verification_duration_s"):
+        _number(search[key], f"optimizer.{key}")
+        if search[key] <= 0:
+            raise ValueError(f"optimizer.{key} must be positive")
+    specs = search["parameters"]
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("optimizer.parameters must be a nonempty list")
+    names = []
+    for item in specs:
+        _known_keys(item, ("name", "bounds", "step"), "optimizer parameter")
+        if set(item) != {"name", "bounds", "step"}:
+            raise ValueError("Each optimizer parameter needs name, bounds, and step")
+        name = item["name"]
+        if not isinstance(name, str) or name not in parameters or name == "mode" or name in names:
+            raise ValueError(f"Unknown or repeated optimizer parameter: {name}")
+        names.append(name)
+        bounds = item["bounds"]
+        if not isinstance(bounds, list) or len(bounds) != 2:
+            raise ValueError(f"optimizer bounds for {name} need [lower, upper]")
+        for bound in bounds:
+            _number(bound, f"optimizer bounds for {name}")
+        _number(item["step"], f"optimizer step for {name}")
+        if bounds[0] >= bounds[1] or item["step"] <= 0:
+            raise ValueError(f"Invalid optimizer bounds or step for {name}")
+    if not isinstance(search["candidates"], list):
+        raise ValueError("optimizer.candidates must be a list")
+    for candidate in search["candidates"]:
+        _known_keys(candidate, names, "optimizer candidate")
+        if set(candidate) != set(names):
+            raise ValueError("Each optimizer candidate must give every searched parameter")
+        for name, value in candidate.items():
+            _number(value, f"optimizer candidate.{name}")
+    order = search["refinement_order"]
+    if (not isinstance(order, list) or any(not isinstance(name, str) or name not in names for name in order)
+            or len(set(order)) != len(order)):
+        raise ValueError("optimizer.refinement_order must list distinct searched parameter names")
+    _validate_tree(search["objective"], template["objective"], "optimizer.objective")
+
+
+def load_config(name_or_path):
+    """Load a built-in mode name or an arbitrary JSON experiment file."""
+    defaults = _read_inherited(CONFIG_DIR / "base.json")
+    resolved = merge_config(defaults, _read_inherited(config_path(name_or_path)))
+    return validate_config(resolved)
+
+
+def load_defaults():
+    return validate_config(_read_inherited(CONFIG_DIR / "base.json"))
+
+
+def save_resolved_config(params, output_dir, filename="resolved_config.json"):
+    """Write a self-contained config, including profiles and all inherited values."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / filename
+    path.write_text(json.dumps(params.to_config(), indent=2, allow_nan=False) + "\n")
+    return path

@@ -1,0 +1,18 @@
+{
+  "experiment": "configs/examples/pose_lab.json",
+  "python": "3.14.6",
+  "mujoco": "3.17.0",
+  "numpy": "2.5.3",
+  "sha256": {
+    "run_shotput.py": "119566255e4f0d1a06e06940a04e37236c5b8d1b7922b5327d1bf9a06448b202",
+    "src/__init__.py": "a0b0d2d15c922dec78aafe6c3d1011b5142d90ee1e5f3ef74abd9b10196faa41",
+    "src/ballistics.py": "8cd304889828d488139bbc6343597e24af867aff063015c4e92b029bd0d60c6c",
+    "src/configuration.py": "d4bfbb681dcd1831c1f68102cbcedb6135f9135e19b44106c700ccf83f6d7c18",
+    "src/controller.py": "d1c6510f4870ae506fc2488717dbeee570e0f7a4d1bf8992eff8545409a76f1a",
+    "src/experiments.py": "fd6ea716b67be409ec7a31314bb271131a691ba180c308a1c6630d2a0e71c5a3",
+    "src/kinematics_dynamics.py": "4ac1cdd5d36b75e46c8e81a0a48fcd5e9e79781d369c6e59492a2b5bc9f4b18d",
+    "src/trajectory_optimizer.py": "fcc0554ecddecd9565b7d4a35b11765372970c571c332a0e82b338839bfd3ecd",
+    "src/visualization.py": "bb3d364b7156fa710b10e7a198edb7a9dc11a4cb3f310b1ada3ee523b51b2b1a",
+    "assets/h1_2_shotput_scene.xml": "cf72fcc7838f41314b7b287740ead5850e5971e918248e6a16da43996e9a3454"
+  }
+}

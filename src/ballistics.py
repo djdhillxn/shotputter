@@ -14,50 +14,58 @@ Impact occurs when the bottom of the shot touches the floor:
   => t_flight = (vz + sqrt(vz^2 + 2 * g * (z0 - r_shot))) / g
 """
 
-from __future__ import annotations
-
-from dataclasses import dataclass
 import math
 import numpy as np
 
 
-@dataclass
 class ReleaseState:
     """State of the 7.26 kg shot at the instant of weld detachment."""
-    time_s: float
-    pos_m: np.ndarray          # [x0, y0, z0] in world frame (m)
-    vel_m_s: np.ndarray        # [vx, vy, vz] in world frame (m/s)
-    hand_jac_vel_m_s: np.ndarray  # J_site(q) * qdot before detachment (m/s)
-    spurious_impulse_m_s: float   # ||v_post - v_pre|| across weld deactivation
+
+    def __init__(self, time_s, pos_m, vel_m_s, hand_jac_vel_m_s, spurious_impulse_m_s,):
+        self.time_s = time_s
+        self.pos_m = pos_m  # [x0, y0, z0] in world frame (m)
+        self.vel_m_s = vel_m_s  # [vx, vy, vz] in world frame (m/s)
+        self.hand_jac_vel_m_s = hand_jac_vel_m_s  # J_site(q) * qdot before detachment (m/s)
+        self.spurious_impulse_m_s = spurious_impulse_m_s  # ||v_post - v_pre|| across weld deactivation
 
     @property
-    def speed_m_s(self) -> float:
+    def speed_m_s(self):
         return float(np.linalg.norm(self.vel_m_s))
 
     @property
-    def horizontal_speed_m_s(self) -> float:
+    def horizontal_speed_m_s(self):
         return float(math.hypot(self.vel_m_s[0], self.vel_m_s[1]))
 
     @property
-    def release_angle_deg(self) -> float:
+    def release_angle_deg(self):
         vh = self.horizontal_speed_m_s
         return float(math.degrees(math.atan2(self.vel_m_s[2], vh)))
 
     @property
-    def azimuth_deg(self) -> float:
+    def azimuth_deg(self):
         return float(math.degrees(math.atan2(self.vel_m_s[1], self.vel_m_s[0])))
 
 
-@dataclass
 class LandingPrediction:
     """Analytical ballistic prediction and comparison with simulated impact."""
-    flight_time_s: float
-    apex_height_m: float
-    predicted_landing_xy_m: np.ndarray
-    predicted_flight_distance_m: float
-    predicted_origin_distance_m: float
-    optimal_release_angle_deg: float
-    theoretical_max_distance_m: float
+
+    def __init__(
+        self,
+        flight_time_s,
+        apex_height_m,
+        predicted_landing_xy_m,
+        predicted_flight_distance_m,
+        predicted_origin_distance_m,
+        optimal_release_angle_deg,
+        theoretical_max_distance_m,
+    ):
+        self.flight_time_s = flight_time_s
+        self.apex_height_m = apex_height_m
+        self.predicted_landing_xy_m = predicted_landing_xy_m
+        self.predicted_flight_distance_m = predicted_flight_distance_m
+        self.predicted_origin_distance_m = predicted_origin_distance_m
+        self.optimal_release_angle_deg = optimal_release_angle_deg
+        self.theoretical_max_distance_m = theoretical_max_distance_m
 
 
 class BallisticPlanner:
@@ -65,17 +73,17 @@ class BallisticPlanner:
     Ballistic release planner and analyzer for the 7.26 kg shot put.
     """
 
-    SHOT_MASS_KG: float = 7.26
-    SHOT_RADIUS_M: float = 0.06
-    GRAVITY_M_S2: float = 9.81
-    IAAF_CIRCLE_RADIUS_M: float = 1.0675
-    IAAF_SECTOR_ANGLE_DEG: float = 34.92
+    SHOT_MASS_KG = 7.26
+    SHOT_RADIUS_M = 0.06
+    GRAVITY_M_S2 = 9.81
+    IAAF_CIRCLE_RADIUS_M = 1.0675
+    IAAF_SECTOR_ANGLE_DEG = 34.92
 
-    def __init__(self, gravity: float = 9.81, shot_radius: float = 0.06) -> None:
+    def __init__(self, gravity=9.81, shot_radius=0.06):
         self.g = gravity
         self.r_shot = shot_radius
 
-    def predict_landing(self, pos_m: np.ndarray, vel_m_s: np.ndarray) -> LandingPrediction:
+    def predict_landing(self, pos_m, vel_m_s):
         """
         Compute exact analytical flight time, apex height, and landing coordinates
         when the shot center reaches z = r_shot (0.06 m).
@@ -112,8 +120,8 @@ class BallisticPlanner:
         )
 
     def optimal_release_angle(
-        self, release_speed_m_s: float, release_height_above_ground_m: float
-    ) -> tuple[float, float]:
+        self, release_speed_m_s, release_height_above_ground_m
+    ):
         """
         For a given release speed v0 and effective release height h = z0 - r_shot,
         the range R(theta) = (v0 * cos(theta) / g) * (v0 * sin(theta) + sqrt(v0^2 sin^2(theta) + 2 g h))
@@ -129,7 +137,7 @@ class BallisticPlanner:
         max_range = (v0 * v0 / self.g) * math.sqrt(1.0 + (2.0 * self.g * h) / (v0 * v0))
         return math.degrees(theta_opt_rad), max_range
 
-    def is_in_legal_sector(self, landing_xy_m: np.ndarray) -> bool:
+    def is_in_legal_sector(self, landing_xy_m):
         """
         Check if landing point (x, y) is inside the official 34.92-degree sector
         centered along the +x throwing axis.

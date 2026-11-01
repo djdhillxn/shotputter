@@ -16,13 +16,10 @@ Extracts and verifies:
 - End-effector forward kinematics and spatial Jacobians at the nominal pose
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
 
 import mujoco
 import numpy as np
@@ -36,13 +33,13 @@ DEFAULT_HANDLESS_URDF = ASSETS_DIR / "h1_2_handless.urdf"
 DEFAULT_FULL_URDF = ASSETS_DIR / "h1_2.urdf"
 
 
-def parse_urdf_joint_limits(urdf_path: Path) -> dict[str, dict[str, float]]:
+def parse_urdf_joint_limits(urdf_path):
     """Parse joint effort, velocity, lower, and upper limits from the official URDF."""
     if not urdf_path.exists():
         return {}
     tree = ET.parse(urdf_path)
     root = tree.getroot()
-    limits: dict[str, dict[str, float]] = {}
+    limits = {}
     for joint in root.findall("joint"):
         name = joint.attrib.get("name", "")
         jtype = joint.attrib.get("type", "")
@@ -58,8 +55,8 @@ def parse_urdf_joint_limits(urdf_path: Path) -> dict[str, dict[str, float]]:
 
 
 def audit_mjcf_model(
-    xml_path: Path, urdf_limits: dict[str, dict[str, float]]
-) -> dict[str, Any]:
+    xml_path, urdf_limits
+):
     """Load an MJCF model in MuJoCo, step forward kinematics, and audit all properties."""
     model = mujoco.MjModel.from_xml_path(str(xml_path))
     data = mujoco.MjData(model)
@@ -67,7 +64,11 @@ def audit_mjcf_model(
 
     # 1. Summary counts
     total_mass = float(np.sum(model.body_mass[1:]))  # exclude worldbody (index 0)
-    subtree_mass_world = float(model.body_subtreemass[1])  # pelvis subtree mass
+    pelvis_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+    subtree_mass_world = float(model.body_subtreemass[pelvis_id])
+    shot_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "shot_ball")
+    shot_mass = float(model.body_subtreemass[shot_id]) if shot_id >= 0 else 0.0
+    free_joint_count = int(np.count_nonzero(model.jnt_type == mujoco.mjtJoint.mjJNT_FREE))
 
     # 2. Bodies audit
     bodies_info = []
@@ -257,9 +258,16 @@ def audit_mjcf_model(
         "nsensor": int(model.nsensor),
         "timestep_s": float(model.opt.timestep),
         "gravity_m_s2": model.opt.gravity.tolist(),
-        "total_robot_mass_kg": total_mass,
+        # A scene may already contain the shot as a separate free body. Do not
+        # call its combined mass "robot mass" and then add the shot a second time.
+        "total_robot_mass_kg": subtree_mass_world,
+        "total_system_mass_kg": total_mass,
+        "shot_mass_in_scene_kg": shot_mass,
+        "free_joint_count": free_joint_count,
+        "hinge_joint_count": int(np.count_nonzero(model.jnt_type == mujoco.mjtJoint.mjJNT_HINGE)),
+        "initial_pelvis_height_m": float(data.xpos[pelvis_id, 2]),
         "pelvis_subtree_mass_kg": subtree_mass_world,
-        "whole_body_com_world_m": data.subtree_com[1].tolist(),
+        "whole_body_com_world_m": data.subtree_com[0].tolist(),
         "initial_contacts_at_qpos0": int(data.ncon),
         "mass_matrix_shape": list(full_M.shape),
         "mass_matrix_condition_number": cond_M,
@@ -275,18 +283,18 @@ def audit_mjcf_model(
     }
 
 
-def print_audit_report(report: dict[str, Any], compare_report: dict[str, Any] | None = None) -> None:
+def print_audit_report(report, compare_report=None):
     """Print a clean, comprehensive engineering table of the H1-2 model audit."""
     print("=" * 100)
     print(f"UNITREE H1-2 MUJOCO MODEL AUDIT: {report['xml_file']}")
     print("=" * 100)
     print(
         f"  Generalized Positions (nq) : {report['nq']} "
-        f"(7 floating-base quat/pos + {report['nq'] - 7} revolute joints)"
+        f"({report['free_joint_count']} free joints, {report['hinge_joint_count']} hinges)"
     )
     print(
         f"  Generalized Velocities (nv): {report['nv']} "
-        f"(6 floating-base spatial twist + {report['nv'] - 6} joint velocities)"
+        f"(6 velocities per free joint, 1 per hinge)"
     )
     print(f"  Actuated DOFs (nu)         : {report['nu']}")
     print(f"  Rigid Bodies (nbody)       : {report['nbody']} (including worldbody)")
@@ -298,10 +306,10 @@ def print_audit_report(report: dict[str, Any], compare_report: dict[str, Any] | 
     print(f"  Default Timestep (dt)      : {report['timestep_s']:.4f} s ({1.0/report['timestep_s']:.0f} Hz)")
     print(f"  Gravity Vector             : {report['gravity_m_s2']} m/s^2")
     print(f"  Total Robot Mass           : {report['total_robot_mass_kg']:.4f} kg")
-    print(
-        f"  With 7.26 kg Shot Put      : {report['total_robot_mass_kg'] + 7.26:.4f} kg "
-        f"(+{7.26 / report['total_robot_mass_kg'] * 100:.1f}% mass increase)"
-    )
+    if report["shot_mass_in_scene_kg"]:
+        print(f"  Total Scene Mass          : {report['total_system_mass_kg']:.4f} kg (shot already included)")
+    else:
+        print(f"  Robot + hypothetical shot : {report['total_robot_mass_kg'] + 7.26:.4f} kg")
     com = report["whole_body_com_world_m"]
     print(f"  Whole-Body CoM (at qpos0)  : [{com[0]:+.4f}, {com[1]:+.4f}, {com[2]:+.4f}] m")
     rw = report["right_wrist_yaw_pos_world_m"]
@@ -423,17 +431,17 @@ def print_audit_report(report: dict[str, Any], compare_report: dict[str, Any] | 
             f"y in [{rf['world_min_m'][1]:+.3f}, {lf['world_max_m'][1]:+.3f}] m (stance width = {(lf['world_max_m'][1] - rf['world_min_m'][1])*100:.1f} cm)"
         )
         print(
-            f"     -> At initial pelvis z = 1.030 m (qpos0), foot sole minimum world z = "
+            f"     -> At initial pelvis z = {report['initial_pelvis_height_m']:.4f} m (qpos0), foot sole minimum world z = "
             f"{lf['sole_z_world_at_init_m']:+.4f} m ({lf['sole_z_world_at_init_m']*1000:.1f} mm above floor)."
         )
         print(
             f"     -> Exact standing pelvis height with straight legs (q=0) is z = "
-            f"{1.03 - lf['sole_z_world_at_init_m']:.4f} m."
+            f"{report['initial_pelvis_height_m'] - lf['sole_z_world_at_init_m']:.4f} m."
         )
     print("=" * 100)
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(
         description="Inspect and audit the Unitree H1-2 MJCF models in MuJoCo."
     )

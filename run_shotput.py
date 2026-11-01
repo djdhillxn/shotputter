@@ -5,39 +5,26 @@ run_shotput.py
 Main runner for the 51-DOF Unitree H1-2 (with Dexterous Hands) 7.26 kg Shot Put
 simulation and trajectory optimization suite in MuJoCo.
 
-Supports:
-1. Headless quantitative evaluation, trajectory optimization & figure generation (`--headless`):
-   - Runs all 6 experimental conditions:
-     1) `pelvis_supported` (Pelvis-welded upper-body baseline)
-     2) `balance`          (Free-base standing balance holding 7.26 kg shot)
-     3) `arm_only`         (Free-base stationary arm-only throw)
-     4) `full_body`        (Free-base stationary coordinated squat + torso + arm throw)
-     5) `glide`            (Multi-phase Olympic Glide throw across the 2.135 m circle)
-     6) `optimized_glide`  (Physics-in-the-loop Trajectory-Optimized Olympic Glide throw)
-   - Validates zero-impulse `<weld>` release, analytical vs. simulated ballistic flight,
-     and spatial Jacobian velocity decomposition (`v_hand = J_p(q) * qdot`).
-   - Renders diagnostic figures and multi-frame visual sequences (including close-up
-     renders of the 24-DOF dexterous fingers cradling and releasing the shot) to `docs/`.
-2. Interactive 3D MuJoCo Viewer on macOS (`mjpython run_shotput.py --mode optimized_glide`):
-   - Uses `mujoco.viewer.launch_passive(model, data)` so you can inspect the throw
-     interactively in real time.
+Choose an individual --mode to watch or measure it. --headless saves metrics,
+arrays, and plots; --render also saves body/hand snapshots. --mode compare runs
+the six-mode suite and a parameter search. The modes named glide are early
+weight-shift baselines; see README.md for the plan toward actual glide footwork.
 
 Usage Examples:
-  # Headless validation, optimization & experiment suite (works with regular .venv/bin/python):
-  ../.venv/bin/python run_shotput.py --headless --mode compare
+  # Headless validation, optimization & experiment suite (works with regular python):
+  python run_shotput.py --headless --mode compare
 
   # Interactive 3D viewer on macOS (MUST use mjpython for launch_passive on macOS):
-  ../.venv/bin/mjpython run_shotput.py --mode optimized_glide
+  mjpython run_shotput.py --mode optimized_glide
 """
 
-from __future__ import annotations
-
 import argparse
-from dataclasses import asdict
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
-import time
+import sys
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
@@ -48,15 +35,12 @@ import matplotlib.pyplot as plt
 import mujoco
 import numpy as np
 
-from src.controller import (
-    RolloutTelemetry,
-    ThrowTrajectoryParams,
-    WholeBodyShotPutController,
-)
-from src.trajectory_optimizer import (
-    OptimizationSummary,
-    ShotPutTrajectoryOptimizer,
-)
+from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
+from src.trajectory_optimizer import ShotPutTrajectoryOptimizer
+
+from src.configuration import MODES, save_resolved_config
+from src.experiments import inspect_state, params_for_mode, save_rollout
+from src.visualization import render_inspection_sequence, run_viewer
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -64,18 +48,19 @@ SCENE_XML = PROJECT_ROOT / "assets" / "h1_2_shotput_scene.xml"
 DOCS_DIR = PROJECT_ROOT / "docs"
 
 
-def print_rollout_summary(label: str, tel: RolloutTelemetry) -> None:
+def print_rollout_summary(label, tel):
     """Print detailed quantitative metrics for a simulation rollout."""
     print("=" * 98)
     print(f"ROLLOUT SUMMARY: {label} (mode={tel.params.mode})")
     print("=" * 98)
-    print(f"  Duration Simulated       : {tel.time_s[-1]:.3f} s ({len(tel.time_s)} steps @ 500 Hz)")
+    frequency = len(tel.time_s) / tel.time_s[-1]
+    print(f"  Duration Simulated       : {tel.time_s[-1]:.3f} s ({len(tel.time_s)} steps @ {frequency:.0f} Hz)")
     print(
-        f"  Robot Standing Stability : {'PASS (remained upright)' if tel.robot_remained_standing else 'FAIL (fell)'} "
+        f"  Pelvis-Height Check      : {'PASS' if tel.robot_remained_standing else 'FAIL (below threshold)'} "
         f"(min pelvis z = {tel.pelvis_pos_m[:, 2].min():.4f} m, final z = {tel.pelvis_pos_m[-1, 2]:.4f} m)"
     )
     print(
-        f"  IAAF Toe-Board Check     : {'PASS (legal inside circle)' if not tel.toeboard_foul else 'FOUL (crossed x=1.0675 m)'}"
+        f"  Approx. Front-Foot Check : {'PASS' if not tel.toeboard_foul else 'FOUL (crossed x=1.0675 m)'}"
     )
     print(f"  Peak GRF Normal Force    : {tel.grf_normal_n.max():.1f} N")
     print(f"  Max Actuator Sat. Ratio  : {tel.max_torque_saturation_ratio:.3f} (clamped at 1.000 of MJCF limits)")
@@ -106,7 +91,7 @@ def print_rollout_summary(label: str, tel: RolloutTelemetry) -> None:
                 f"RightArm=({vd.right_arm_vel_m_s[0]:+.2f},{vd.right_arm_vel_m_s[2]:+.2f}) m/s"
             )
         print(
-            f"    Spurious Weld Impulse ||dv||: {rs.spurious_impulse_m_s:.2e} m/s (Zero artificial impulse!)"
+            f"    Velocity jump at weld toggle: {rs.spurious_impulse_m_s:.2e} m/s"
         )
         print(
             f"    Release Speed & Launch Angle: {rs.speed_m_s:.3f} m/s @ {rs.release_angle_deg:.2f} deg elevation "
@@ -127,25 +112,20 @@ def print_rollout_summary(label: str, tel: RolloutTelemetry) -> None:
             print(
                 f"    Ballistic Prediction Error  : {land_err * 1000:.2f} mm (< 1 timestep discretization)"
             )
+            radius = tel.params.settings["controller"]["diagnostics"]["circle_radius_m"]
+            print(f"    Approx. distance from rim   : {tel.simulated_origin_distance_m - radius:.4f} m (center distance minus radius)")
     print("=" * 98)
 
 
-def generate_comparison_plots(
-    arm_tel: RolloutTelemetry,
-    full_tel: RolloutTelemetry,
-    glide_tel: RolloutTelemetry,
-    opt_tel: RolloutTelemetry,
-    bal_tel: RolloutTelemetry,
-    out_path: Path,
-) -> None:
+def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, out_path,):
     """Generate a 4-panel comparative engineering figure across all 4 throwing strategies."""
     fig, axes = plt.subplots(2, 2, figsize=(14, 9.5), dpi=160)
 
     throw_configs = [
         ("1. Arm-Only (Stationary)", arm_tel, "#1f77b4", ":"),
         ("2. Full-Body (Stationary)", full_tel, "#ff7f0e", "--"),
-        ("3. Olympic Glide (Baseline)", glide_tel, "#2ca02c", "-."),
-        ("4. Optimized Olympic Glide", opt_tel, "#d62728", "-"),
+        ("3. Glide Baseline (Baseline)", glide_tel, "#2ca02c", "-."),
+        ("4. Optimized Glide Baseline", opt_tel, "#d62728", "-"),
     ]
 
     # Panel A: Projectile Trajectory in Sagittal Plane (x vs z)
@@ -239,7 +219,7 @@ def generate_comparison_plots(
     ax.legend(fontsize=8, loc="lower right")
 
     fig.suptitle(
-        "51-DOF Unitree H1-2 (with Dexterous Hands) 7.26 kg Shot Put: Stationary vs. Olympic Glide Progression",
+        "51-DOF Unitree H1-2 (with Dexterous Hands) 7.26 kg Shot Put: Stationary vs. Glide Baseline Progression",
         fontsize=13,
         fontweight="bold",
     )
@@ -250,20 +230,13 @@ def generate_comparison_plots(
     print(f"Saved 4-mode comparison figure to: {out_path}")
 
 
-def generate_optimization_and_decomposition_plot(
-    arm_tel: RolloutTelemetry,
-    full_tel: RolloutTelemetry,
-    glide_tel: RolloutTelemetry,
-    opt_tel: RolloutTelemetry,
-    opt_summary: OptimizationSummary,
-    out_path: Path,
-) -> None:
+def generate_optimization_and_decomposition_plot(arm_tel, full_tel, glide_tel, opt_tel, opt_summary, out_path,):
     """
     Generate a 4-panel deep-dive figure illustrating:
     - Panel A: Trajectory Optimizer convergence across MuJoCo physics rollouts
     - Panel B: Spatial Jacobian Release Velocity Decomposition (`v_hand = J_p(q) * qdot`)
     - Panel C: Top-Down IAAF Circle (R=1.0675 m) & 34.92-deg Landing Sector Map
-    - Panel D: Ground Reaction Forces (Left vs Right Foot) during the Olympic Glide & Power Whip
+    - Panel D: Ground Reaction Forces (Left vs Right Foot) during the Glide Baseline & Power Whip
     """
     fig, axes = plt.subplots(2, 2, figsize=(14, 9.5), dpi=160)
 
@@ -293,7 +266,7 @@ def generate_optimization_and_decomposition_plot(
     modes_labels = [
         f"Arm-Only\n({arm_tel.simulated_origin_distance_m:.2f} m)",
         f"Full-Body\n({full_tel.simulated_origin_distance_m:.2f} m)",
-        f"Olympic Glide\n({glide_tel.simulated_origin_distance_m:.2f} m)",
+        f"Glide Baseline\n({glide_tel.simulated_origin_distance_m:.2f} m)",
         f"Optimized Glide\n({opt_tel.simulated_origin_distance_m:.2f} m)",
     ]
     tels = [arm_tel, full_tel, glide_tel, opt_tel]
@@ -334,7 +307,7 @@ def generate_optimization_and_decomposition_plot(
     for label, tel, color, marker in [
         (f"Arm-Only ({arm_tel.simulated_origin_distance_m:.2f} m)", arm_tel, "#1f77b4", "^"),
         (f"Full-Body ({full_tel.simulated_origin_distance_m:.2f} m)", full_tel, "#ff7f0e", "s"),
-        (f"Olympic Glide ({glide_tel.simulated_origin_distance_m:.2f} m)", glide_tel, "#2ca02c", "o"),
+        (f"Glide Baseline ({glide_tel.simulated_origin_distance_m:.2f} m)", glide_tel, "#2ca02c", "o"),
         (f"Optimized Glide ({opt_tel.simulated_origin_distance_m:.2f} m)", opt_tel, "#d62728", "*"),
     ]:
         if tel.simulated_landing_xy_m is not None and tel.release_state is not None:
@@ -371,7 +344,7 @@ def generate_optimization_and_decomposition_plot(
     ax.legend(fontsize=8, loc="upper right")
 
     fig.suptitle(
-        "Unitree H1-2 Olympic Glide Shot Put: Trajectory Optimization, Jacobian Decomposition & Top-Down Sector Analysis",
+        "Unitree H1-2 Glide Baseline Shot Put: Trajectory Optimization, Jacobian Decomposition & Top-Down Sector Analysis",
         fontsize=12.5,
         fontweight="bold",
     )
@@ -382,18 +355,10 @@ def generate_optimization_and_decomposition_plot(
     print(f"Saved optimization & velocity decomposition figure to: {out_path}")
 
 
-def render_keyframe_strip(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    ctrl: WholeBodyShotPutController,
-    params: ThrowTrajectoryParams,
-    out_path: Path,
-    close_up_out_path: Path | None = None,
-) -> None:
+def render_keyframe_strip(model, data, ctrl, params, out_path, close_up_out_path=None,):
     """
-    Render a 5-frame visual sequence of the 51-DOF H1-2 performing the Olympic Glide
-    shot put throw, plus a high-resolution sequence highlighting the dexterous fingers
-    cradling the shot at the neck and snapping open at release.
+    Legacy five-frame figure helper. The CLI uses render_inspection_sequence()
+    for configurable times, t=0 inspection, and matching JSON measurements.
     """
     renderer = mujoco.Renderer(model, height=520, width=520)
 
@@ -413,21 +378,22 @@ def render_keyframe_strip(
     cam_hand.elevation = -12.0
 
     t_settle = params.settle_duration_s
-    t_glide_end = t_settle + params.glide_duration_s
+    glide_duration = params.glide_duration_s if params.mode in ("glide", "optimized_glide") else 0.0
+    t_glide_end = t_settle + glide_duration
     t_rel = t_glide_end + params.release_fraction * params.push_duration_s
 
     target_times = [
         t_settle * 0.85,
-        t_settle + 0.55 * params.glide_duration_s,
+        t_settle + 0.55 * glide_duration,
         t_glide_end + 0.45 * params.release_fraction * params.push_duration_s,
         t_rel + 0.01,
         t_rel + 0.48,
     ]
     target_labels = [
-        f"1. Rear Glide Tuck\n(t = {target_times[0]:.2f} s)",
-        f"2. Forward Glide Shift\n(t = {target_times[1]:.2f} s)",
-        f"3. Power Whip & Block\n(t = {target_times[2]:.2f} s)",
-        f"4. Finger Snap Release!\n(t = {target_times[3]:.2f} s)",
+        f"1. Initial Held Posture\n(t = {target_times[0]:.2f} s)",
+        f"2. Reference Shift\n(t = {target_times[1]:.2f} s)",
+        f"3. Push\n(t = {target_times[2]:.2f} s)",
+        f"4. After Weld Release\n(t = {target_times[3]:.2f} s)",
         f"5. Flight & Follow-Through\n(t = {target_times[4]:.2f} s)",
     ]
 
@@ -462,7 +428,7 @@ def render_keyframe_strip(
         ax.set_title(title, fontsize=10, fontweight="bold")
         ax.axis("off")
     fig.suptitle(
-        "51-DOF Unitree H1-2 Trajectory-Optimized Olympic Glide Shot Put Sequence (3.35 m Throw)",
+        f"Unitree H1-2 Shot Put Sequence ({params.mode})",
         fontsize=12.5,
         fontweight="bold",
     )
@@ -487,7 +453,7 @@ def render_keyframe_strip(
             axes2[1, idx].axis("off")
 
         fig2.suptitle(
-            "Unitree H1-2 Olympic Glide Shot Put: Whole-Body Sequence (Top) & 24-DOF Dexterous Fingers Close-Up (Bottom)",
+            "Unitree H1-2 Glide Baseline Shot Put: Whole-Body Sequence (Top) & 24-DOF Dexterous Fingers Close-Up (Bottom)",
             fontsize=12.5,
             fontweight="bold",
         )
@@ -498,7 +464,7 @@ def render_keyframe_strip(
         print(f"Saved composite glide + dexterous hand close-up sequence to: {close_up_out_path}")
 
 
-def serialize_rollout_metrics(tel: RolloutTelemetry) -> dict:
+def serialize_rollout_metrics(tel):
     """Extract JSON-serializable summary metrics from a `RolloutTelemetry` instance."""
     vd = tel.release_vel_decomposition
     return {
@@ -519,198 +485,235 @@ def serialize_rollout_metrics(tel: RolloutTelemetry) -> dict:
         "simulated_landing_xy_m": tel.simulated_landing_xy_m.tolist() if tel.simulated_landing_xy_m is not None else None,
         "simulated_flight_distance_m": tel.simulated_flight_distance_m,
         "simulated_origin_distance_m": tel.simulated_origin_distance_m,
+        "approx_circle_edge_distance_m": (
+            tel.simulated_origin_distance_m - tel.params.settings["controller"]["diagnostics"]["circle_radius_m"]
+            if tel.simulated_origin_distance_m is not None else None
+        ),
         "peak_grf_normal_n": float(tel.grf_normal_n.max()),
         "robot_remained_standing": tel.robot_remained_standing,
         "toeboard_foul": tel.toeboard_foul,
     }
 
 
-def run_interactive_viewer(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    ctrl: WholeBodyShotPutController,
-    params: ThrowTrajectoryParams,
-) -> None:
+def run_interactive_viewer(model, data, ctrl, params, **playback_options,):
     """
     Launch MuJoCo's interactive passive viewer (`mujoco.viewer.launch_passive`).
-    Note: On macOS, launch this script using `mjpython` (e.g. `../.venv/bin/mjpython run_shotput.py`).
+    Note: On macOS, launch this script using `mjpython` (e.g. `mjpython run_shotput.py`).
     """
-    import mujoco.viewer
-
-    ctrl.reset(params)
-    print("\nLaunching interactive MuJoCo viewer (press ESC or close window to exit)...")
-    print("Note: The throw sequence loops automatically every 3.0 seconds.")
-    with mujoco.viewer.launch_passive(model, data) as viewer:
-        viewer.cam.lookat[:] = [1.1, 0.0, 1.0]
-        viewer.cam.distance = 3.1
-        viewer.cam.azimuth = -125.0
-        viewer.cam.elevation = -15.0
-
-        while viewer.is_running():
-            step_start = time.perf_counter()
-            if data.time >= 3.0:
-                ctrl.reset(params)
-            ctrl.step(params)
-            viewer.sync()
-            elapsed = time.perf_counter() - step_start
-            sleep_time = model.opt.timestep - elapsed
-            if sleep_time > 0:
-                time.sleep(sleep_time)
+    run_viewer(model, data, ctrl, params, **playback_options)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="51-DOF Unitree H1-2 (with Dexterous Hands) 7.26 kg Shot Put Simulation in MuJoCo"
+def run_comparison(model, data, ctrl, output_dir, max_evals, render=False):
+    """Run the preserved suite using the same JSON presets as individual runs."""
+    telemetry = {}
+    for mode in ("pelvis_supported", "balance", "arm_only", "full_body", "glide"):
+        params = params_for_mode(mode)
+        tel = ctrl.run_rollout(params, params.settings["run"]["comparison_duration_s"])
+        telemetry[mode] = tel
+        print_rollout_summary(mode, tel)
+        save_rollout(tel, model, output_dir / "experiments" / mode, serialize_rollout_metrics(tel))
+    sup_tel, bal_tel, arm_tel, full_tel, glide_tel = (
+        telemetry[mode] for mode in ("pelvis_supported", "balance", "arm_only", "full_body", "glide"))
+    optimizer = ShotPutTrajectoryOptimizer(model, data, params=glide_tel.params)
+    opt_params, opt_summary = optimizer.optimize(max_evals=max_evals,
+                                                save_json_path=output_dir / "optimization_results.json")
+    opt_tel = ctrl.run_rollout(opt_params, opt_params.settings["optimizer"]["verification_duration_s"])
+    print_rollout_summary("optimized_glide", opt_tel)
+    save_rollout(opt_tel, model, output_dir / "experiments" / "optimized_glide", serialize_rollout_metrics(opt_tel))
+    # Generate diagnostic plots and multi-frame visual sequences
+    generate_comparison_plots(
+        arm_tel, full_tel, glide_tel, opt_tel, bal_tel,
+        output_dir / "shotput_baseline_comparison.png",
     )
-    parser.add_argument(
-        "--mode",
-        choices=[
-            "compare",
-            "optimized_glide",
-            "glide",
-            "full_body",
-            "arm_only",
-            "balance",
-            "pelvis_supported",
-        ],
-        default="compare",
-        help="Simulation mode to execute (default: compare)",
+    generate_optimization_and_decomposition_plot(
+        arm_tel, full_tel, glide_tel, opt_tel, opt_summary,
+        output_dir / "glide_optimization_analysis.png",
     )
-    parser.add_argument(
-        "--headless",
-        action="store_true",
-        help="Run headless without opening interactive GUI viewer and save plots/JSON",
+    if render:
+        render_inspection_sequence(ctrl, opt_params, output_dir / "phases")
+
+    summary_json = {
+        "model_info": {
+            "mjcf_scene": str(SCENE_XML.name),
+            "nq": int(model.nq),
+            "nv": int(model.nv),
+            "nu": int(model.nu),
+            "body_actuators": 27,
+            "dexterous_finger_actuators": 24,
+            "robot_mass_kg": 67.3676,
+            "shot_mass_kg": 7.26,
+        },
+        "pelvis_supported": serialize_rollout_metrics(sup_tel),
+        "balance": serialize_rollout_metrics(bal_tel),
+        "arm_only": serialize_rollout_metrics(arm_tel),
+        "full_body": serialize_rollout_metrics(full_tel),
+        "glide": serialize_rollout_metrics(glide_tel),
+        "optimized_glide": serialize_rollout_metrics(opt_tel),
+        "improvement_factors": {
+            "full_body_vs_arm_only_origin_gain_pct": (
+                (full_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
+            ),
+            "glide_vs_full_body_origin_gain_pct": (
+                (glide_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
+            ),
+            "optimized_glide_vs_full_body_origin_gain_pct": (
+                (opt_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
+            ),
+            "optimized_glide_vs_arm_only_origin_gain_pct": (
+                (opt_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
+            ),
+            "optimized_glide_vs_arm_only_flight_gain_pct": (
+                (opt_tel.simulated_flight_distance_m / arm_tel.simulated_flight_distance_m - 1.0) * 100.0
+            ),
+            "optimized_glide_vs_arm_only_speed_gain_pct": (
+                (opt_tel.release_state.speed_m_s / arm_tel.release_state.speed_m_s - 1.0) * 100.0
+            ),
+        },
+    }
+    (output_dir / "baseline_experiments.json").write_text(
+        json.dumps(summary_json, indent=2)
     )
+    print(f"Saved experiment metrics to: {output_dir / 'baseline_experiments.json'}")
+
+def prepare_output_dir(requested, name, overwrite=False):
+    if requested is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path = DOCS_DIR / "runs" / f"{name}_{stamp}"
+    else:
+        path = requested
+    artifacts = ("resolved_config.json", "metrics.json", "baseline_experiments.json",
+                 "optimization_results.json", "phases", "pose_targets.json")
+    if not overwrite and any((path / item).exists() for item in artifacts):
+        raise ValueError(f"Results already exist in {path}; choose a new --output-dir or pass --overwrite")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_pose_targets(ctrl, params, output_dir):
+    """Export the actual generated keyframes, using joint names instead of indices."""
+    poses = {"initial": ctrl.q_cocked, "power": ctrl.q_glide_power,
+             "release": ctrl.q_extend, "recovery": ctrl.q_recovery}
+    targets = {phase: dict(zip(ctrl.joint_names, map(float, angles)))
+               for phase, angles in poses.items()}
+    _, targets["initial_state"] = inspect_state(ctrl, params)
+    (output_dir / "pose_targets.json").write_text(json.dumps(targets, indent=2) + "\n")
+
+
+def save_run_info(output_dir, experiment):
+    sources = [PROJECT_ROOT / "run_shotput.py", *sorted((PROJECT_ROOT / "src").glob("*.py")), SCENE_XML]
+    info = {"experiment": str(experiment), "python": sys.version.split()[0],
+            "mujoco": mujoco.__version__, "numpy": np.__version__,
+            "sha256": {str(path.relative_to(PROJECT_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                       for path in sources}}
+    (output_dir / "run_info.json").write_text(json.dumps(info, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Config-driven H1-2 shot-put experiments and pose previews")
+    parser.add_argument("--config", type=Path, help="Experiment JSON, including saved resolved_config.json")
+    parser.add_argument("--mode", choices=["compare", *MODES],
+                        help="Built-in experiment (default: compare without --config)")
+    parser.add_argument("--headless", action="store_true", help="Save results without opening the viewer")
+    parser.add_argument("--preview", action="store_true", help="Inspect only the initial pose; headless saves t=0 images")
+    parser.add_argument("--hold", action="store_true", help="Hold the initial reference under physics without throwing")
+    parser.add_argument("--paused", action="store_true", default=None, help="Open the viewer paused (P to play)")
+    parser.add_argument("--speed", type=float, help="Override configured viewer speed")
+    parser.add_argument("--start-time", type=float, help="Override configured viewer start time")
+    parser.add_argument("--duration", type=float, help="Override configured single-run duration")
+    parser.add_argument("--render", action="store_true", help="Save body/hand phase images")
+    parser.add_argument("--snapshot-times", type=float, nargs="+", help="Custom physics times for phase images")
+    parser.add_argument("--output-dir", type=Path, help="Output folder (default: a new folder under docs/runs/)")
+    parser.add_argument("--overwrite", action="store_true", help="Allow replacing files in an existing output folder")
+    parser.add_argument("--optimize", action="store_true", help="Search from the selected glide config")
+    parser.add_argument("--max-evals", type=int, help="Override the configured search evaluation budget")
+    parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                        help="Override a numeric trajectory parameter after loading the config")
     args = parser.parse_args()
+    mode = args.mode or (None if args.config else "compare")
+    if mode == "compare":
+        if args.config or args.set or args.snapshot_times is not None or args.preview or args.hold:
+            parser.error("Choose one experiment for --config, --set, --snapshot-times, --preview, or --hold")
+        params = params_for_mode("glide")
+        name = "compare"
+    else:
+        try:
+            params = ThrowTrajectoryParams.from_config(args.config) if args.config else params_for_mode(mode)
+        except ValueError as error:
+            parser.error(str(error))
+        if mode is not None and mode != params.mode:
+            parser.error(f"--mode {mode} conflicts with config mode {params.mode}; omit --mode")
+        mode = params.mode
+        name = args.config.stem if args.config else mode
+    try:
+        for override in args.set:
+            key, raw = override.split("=", 1)
+            if key in ("mode", "settings") or key not in vars(params):
+                raise ValueError(f"Unknown numeric parameter: {key}")
+            setattr(params, key, float(raw))
+        run = params.settings["run"]
+        for argument, setting in ((args.duration, "duration_s"), (args.speed, "speed"),
+                                  (args.start_time, "start_time_s"), (args.paused, "paused")):
+            if argument is not None:
+                run[setting] = argument
+        if args.hold:
+            run["hold_pose"] = True
+        if args.preview:
+            run["preview"] = True
+        if run["preview"]:
+            run.update(hold_pose=True, paused=True, start_time_s=0.0)
+            if args.snapshot_times is not None and any(t != 0 for t in args.snapshot_times):
+                raise ValueError("--preview shows t=0; use --hold for later physics snapshots")
+        if args.max_evals is not None:
+            params.settings["optimizer"]["cli_max_evals"] = args.max_evals
+        params.validate()
+        if args.snapshot_times is not None and any(not np.isfinite(t) or t < 0 for t in args.snapshot_times):
+            raise ValueError("--snapshot-times must be finite and nonnegative")
+        if args.optimize and (mode not in ("glide", "optimized_glide") or params.holds_initial_pose
+                              or not run["release_shot"]):
+            raise ValueError("--optimize requires a glide config with preview/hold disabled and release_shot enabled")
+    except (ValueError, TypeError) as error:
+        parser.error(str(error))
 
     model = mujoco.MjModel.from_xml_path(str(SCENE_XML))
+    if run["duration_s"] < model.opt.timestep:
+        parser.error(f"duration_s must be at least one physics timestep ({model.opt.timestep} s)")
     data = mujoco.MjData(model)
     ctrl = WholeBodyShotPutController(model, data)
-
-    if args.headless or args.mode == "compare":
-        # 1. Pelvis-supported posture holding test
-        sup_params = ThrowTrajectoryParams(mode="pelvis_supported")
-        sup_tel = ctrl.run_rollout(sup_params, duration_s=2.0)
-        print_rollout_summary("1. Pelvis-Supported Nominal Posture Test (51-DOF)", sup_tel)
-
-        # 2. Free-base standing balance holding 7.26 kg shot
-        bal_params = ThrowTrajectoryParams(mode="balance")
-        bal_tel = ctrl.run_rollout(bal_params, duration_s=2.6)
-        print_rollout_summary("2. Free-Base Standing Balance with 7.26 kg Shot (51-DOF)", bal_tel)
-
-        # 3. Arm-Only Throw (free-base standing, no leg/torso drive)
-        arm_params = ThrowTrajectoryParams(
-            mode="arm_only",
-            settle_duration_s=0.60,
-            push_duration_s=0.32,
-            release_fraction=0.65,
-        )
-        arm_tel = ctrl.run_rollout(arm_params, duration_s=2.6)
-        print_rollout_summary("3. Arm-Only Shot Put Throw (Free Base, Stationary)", arm_tel)
-
-        # 4. Full-Body Coordinated Throw (stationary squat + torso twist + arm push)
-        full_params = ThrowTrajectoryParams(
-            mode="full_body",
-            settle_duration_s=0.60,
-            push_duration_s=0.35,
-            release_fraction=0.80,
-        )
-        full_tel = ctrl.run_rollout(full_params, duration_s=2.6)
-        print_rollout_summary("4. Full-Body Coordinated Shot Put Throw (Free Base, Stationary)", full_tel)
-
-        # 5. Heuristic Olympic Glide Throw
-        glide_params = ThrowTrajectoryParams.default_glide()
-        glide_tel = ctrl.run_rollout(glide_params, duration_s=2.6)
-        print_rollout_summary("5. Olympic Glide Whole-Body Shot Put Throw (Baseline Glide)", glide_tel)
-
-        # 6. Physics-in-the-Loop Trajectory-Optimized Olympic Glide Throw
-        optimizer = ShotPutTrajectoryOptimizer(model, data)
-        opt_params, opt_summary = optimizer.optimize(
-            max_evals=35,
-            save_json_path=DOCS_DIR / "optimization_results.json",
-        )
-        opt_tel = ctrl.run_rollout(opt_params, duration_s=2.6)
-        print_rollout_summary("6. Trajectory-Optimized Olympic Glide Shot Put Throw", opt_tel)
-
-        # Generate diagnostic plots and multi-frame visual sequences
-        generate_comparison_plots(
-            arm_tel,
-            full_tel,
-            glide_tel,
-            opt_tel,
-            bal_tel,
-            DOCS_DIR / "shotput_baseline_comparison.png",
-        )
-        generate_optimization_and_decomposition_plot(
-            arm_tel,
-            full_tel,
-            glide_tel,
-            opt_tel,
-            opt_summary,
-            DOCS_DIR / "glide_optimization_analysis.png",
-        )
-        render_keyframe_strip(
-            model,
-            data,
-            ctrl,
-            opt_params,
-            DOCS_DIR / "shotput_sequence_keyframes.png",
-            close_up_out_path=DOCS_DIR / "glide_sequence_keyframes.png",
-        )
-
-        summary_json = {
-            "model_info": {
-                "mjcf_scene": str(SCENE_XML.name),
-                "nq": int(model.nq),
-                "nv": int(model.nv),
-                "nu": int(model.nu),
-                "body_actuators": 27,
-                "dexterous_finger_actuators": 24,
-                "robot_mass_kg": 67.3676,
-                "shot_mass_kg": 7.26,
-            },
-            "arm_only": serialize_rollout_metrics(arm_tel),
-            "full_body": serialize_rollout_metrics(full_tel),
-            "glide": serialize_rollout_metrics(glide_tel),
-            "optimized_glide": serialize_rollout_metrics(opt_tel),
-            "improvement_factors": {
-                "full_body_vs_arm_only_origin_gain_pct": (
-                    (full_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
-                ),
-                "glide_vs_full_body_origin_gain_pct": (
-                    (glide_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
-                ),
-                "optimized_glide_vs_full_body_origin_gain_pct": (
-                    (opt_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
-                ),
-                "optimized_glide_vs_arm_only_origin_gain_pct": (
-                    (opt_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
-                ),
-                "optimized_glide_vs_arm_only_flight_gain_pct": (
-                    (opt_tel.simulated_flight_distance_m / arm_tel.simulated_flight_distance_m - 1.0) * 100.0
-                ),
-                "optimized_glide_vs_arm_only_speed_gain_pct": (
-                    (opt_tel.release_state.speed_m_s / arm_tel.release_state.speed_m_s - 1.0) * 100.0
-                ),
-            },
-        }
-        (DOCS_DIR / "baseline_experiments.json").write_text(
-            json.dumps(summary_json, indent=2)
-        )
-        print(f"Saved quantitative 6-mode experiment metrics to: {DOCS_DIR / 'baseline_experiments.json'}")
-
-        if not args.headless and args.mode != "compare":
-            run_interactive_viewer(model, data, ctrl, opt_params)
-    else:
-        if args.mode == "optimized_glide":
-            params = ThrowTrajectoryParams.default_optimized_glide()
-        elif args.mode == "glide":
-            params = ThrowTrajectoryParams.default_glide()
-        elif args.mode == "arm_only":
-            params = ThrowTrajectoryParams(mode="arm_only", push_duration_s=0.32, release_fraction=0.65)
-        else:
-            params = ThrowTrajectoryParams(mode=args.mode)
-        run_interactive_viewer(model, data, ctrl, params)
+    try:
+        # Validate named joints and configured limits before making output files.
+        ctrl.reset(params)
+        output_dir = prepare_output_dir(args.output_dir, name, args.overwrite)
+    except ValueError as error:
+        parser.error(str(error))
+    print(f"Results: {output_dir}")
+    save_run_info(output_dir, args.config or mode)
+    if mode == "compare":
+        run_comparison(model, data, ctrl, output_dir,
+                       params.settings["optimizer"]["cli_max_evals"], args.render)
+        return
+    if args.optimize:
+        save_resolved_config(params, output_dir, "initial_config.json")
+        optimizer = ShotPutTrajectoryOptimizer(model, data, params=params)
+        try:
+            params, _ = optimizer.optimize(max_evals=params.settings["optimizer"]["cli_max_evals"],
+                                            save_json_path=output_dir / "optimization_results.json")
+        except ValueError as error:
+            parser.error(str(error))
+        ctrl.reset(params)
+        run = params.settings["run"]
+    save_resolved_config(params, output_dir)
+    save_pose_targets(ctrl, params, output_dir)
+    preview = run["preview"]
+    if args.headless and not preview:
+        tel = ctrl.run_rollout(params, duration_s=run["duration_s"])
+        print_rollout_summary(params.mode, tel)
+        save_rollout(tel, model, output_dir, serialize_rollout_metrics(tel))
+    if args.render or args.snapshot_times is not None or (args.headless and preview):
+        times = [0.0] if preview else args.snapshot_times
+        render_inspection_sequence(ctrl, params, output_dir / "phases", times)
+    if not args.headless:
+        run_interactive_viewer(model, data, ctrl, params, paused=run["paused"], speed=run["speed"],
+                               start_time=run["start_time_s"], duration_s=run["duration_s"])
 
 
 if __name__ == "__main__":

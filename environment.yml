@@ -1,0 +1,9 @@
+name: shotputter
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.14.6
+  - pip
+  - pip:
+      - -r requirements.txt
