@@ -51,6 +51,7 @@
     "release": {},
     "recovery": {}
   },
+  "waypoints": [],
   "run": {
     "duration_s": 3.0,
     "rollout_duration_s": 2.6,

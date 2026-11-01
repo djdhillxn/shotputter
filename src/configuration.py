@@ -152,6 +152,20 @@ def validate_config(config):
             raise ValueError(f"postures.{phase} must map joint names to angles in radians")
         for joint, angle in pose.items():
             _number(angle, f"postures.{phase}.{joint}")
+    waypoints = config.get("waypoints", [])
+    if not isinstance(waypoints, list):
+        raise ValueError("waypoints must be a list")
+    for i, wp in enumerate(waypoints):
+        if not isinstance(wp, dict):
+            raise ValueError(f"waypoint[{i}] must be an object")
+        _known_keys(wp, ("name", "time_s", "duration_s", "hold_duration_s", "transition_duration_s",
+                         "posture", "velocity", "acceleration"), f"waypoint[{i}]")
+        for section in ("posture", "velocity", "acceleration"):
+            if section in wp:
+                if not isinstance(wp[section], dict):
+                    raise ValueError(f"waypoint[{i}].{section} must map joint names to values")
+                for joint, val in wp[section].items():
+                    _number(val, f"waypoint[{i}].{section}.{joint}")
     _validate_optimizer(config["optimizer"], defaults["optimizer"], parameters)
     return config
 

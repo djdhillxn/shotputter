@@ -19,13 +19,26 @@ def phase_checkpoints(params, timestep=0.002):
     """Named inspection times in seconds; these describe the current timed controller."""
     if params.holds_initial_pose:
         return [("Initial hold", 0.0), ("Settled hold", params.settle_duration_s)]
+    raw_waypoints = params.settings.get("waypoints")
+    if raw_waypoints:
+        checkpoints = [("Initial hold", 0.0)]
+        t = 0.0
+        for i, wp in enumerate(raw_waypoints):
+            dur = wp.get("duration_s", wp.get("hold_duration_s", wp.get("transition_duration_s", 1.0)))
+            t += float(dur)
+            name = wp.get("name", f"Waypoint {i+1}")
+            checkpoints.append((name, t))
+        return checkpoints
     settle = params.settle_duration_s
-    glide = params.glide_duration_s if params.mode in ("glide", "optimized_glide") else 0.0
+    has_power = params.mode in ("glide", "optimized_glide") or bool(params.settings["postures"].get("power"))
+    glide = params.glide_duration_s if has_power else 0.0
     push = settle + glide
     release = push + params.release_fraction * params.push_duration_s
     checkpoints = [("Initial hold", 0.0), ("Settling ends", settle)]
     if glide:
-        checkpoints.extend([("Weight shift midpoint", settle + 0.5 * glide), ("Push starts", push)])
+        mid_label = "Weight shift midpoint" if params.mode in ("glide", "optimized_glide") else "Transition midpoint"
+        power_label = "Push starts" if params.mode in ("glide", "optimized_glide") else "Power position"
+        checkpoints.extend([(mid_label, settle + 0.5 * glide), (power_label, push)])
     checkpoints.extend([
         ("Push midpoint", push + 0.5 * params.release_fraction * params.push_duration_s),
         # The release test runs BEFORE mj_step. One extra step makes detachment
@@ -40,12 +53,22 @@ def phase_checkpoints(params, timestep=0.002):
 def phase_name(params, time_s):
     if params.holds_initial_pose:
         return "Hold"
+    raw_waypoints = params.settings.get("waypoints")
+    if raw_waypoints:
+        t = 0.0
+        for i, wp in enumerate(raw_waypoints):
+            dur = wp.get("duration_s", wp.get("hold_duration_s", wp.get("transition_duration_s", 1.0)))
+            t += float(dur)
+            if time_s <= t:
+                return wp.get("name", f"Waypoint {i+1}")
+        return raw_waypoints[-1].get("name", "Final hold")
     settle = params.settle_duration_s
-    push = settle + (params.glide_duration_s if params.mode in ("glide", "optimized_glide") else 0.0)
+    has_power = params.mode in ("glide", "optimized_glide") or bool(params.settings["postures"].get("power"))
+    push = settle + (params.glide_duration_s if has_power else 0.0)
     if time_s < settle:
         return "Settle / hold"
     if time_s < push:
-        return "Weight shift"
+        return "Weight shift" if params.mode in ("glide", "optimized_glide") else "Turn to power position"
     if time_s <= push + params.push_duration_s:
         return "Push"
     return "Recovery"

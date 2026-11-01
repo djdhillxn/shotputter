@@ -10,24 +10,27 @@ This technique, the standing technique, will be our baseline.
 It is a sideway stance with the humanoid's right hand holding the shot against its neck
 and the left hand stretching as far as it can, parallel to the ground, which is also 
 how the right hand's upper arm link does. We write this in 
-[examples/standing_sideways.json](examples/standing_sideways.json). We run this 
-using the following command.
-
-
-
-<!-- For the basic two-foot, sideways stance with the shot beside the neck and -->
-<!-- both arms roughly level, use [examples/standing_sideways.json](examples/standing_sideways.json): -->
+[experiments/the_standing_technique.json](experiments/the_standing_technique.json). We run this 
+using the following command:
 
 ```bash
-mjpython run_shotput.py --config configs/examples/standing_sideways.json --preview
+mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --paused
 ```
+Let us look at how the throwing arena looks like.
 
-The body faces world −y, sideways to the +x sector, with an untwisted torso.
+<img src="./../docs/shotput_arena_layout.svg" alt="Alt Text" width=""/>
+
+ <!-- height="100" /> -->
+
+In our standing technique, we can see that the
+body initially faces world −y, sideways to the +x sector, with an untwisted torso.
 The right elbow is raised and the left arm reaches toward the sector.
-It opens paused so you can adjust the named joint angles before testing the
-hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png).
 
-## Start with your own pose file
+<!-- It opens paused so you can adjust the named joint angles before testing the
+hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png). -->
+
+<!-- ## Start with your own pose file -->
+## BYOP: Bring your own pose
 
 Copy the editable example into the same directory, so its relative parent path still works:
 
@@ -112,12 +115,12 @@ configs/
 │   ├── pelvis_supported.json      original supported baseline
 │   ├── arm_only.json              original stationary arm experiment
 │   ├── full_body.json             original standing whole-body experiment
+│   ├── the_standing_technique.json independent standing delivery technique
 │   ├── glide.json                 original glide-inspired baseline
 │   └── optimized_glide.json       preserved optimized preset
 ├── controller/default.json        named joint gains, fixed poses, balance tuning, diagnostics
 ├── optimizer/glide_search.json    bounds, seeds, steps, order, objective, search durations
 └── examples/
-    ├── standing_sideways.json     basic two-foot shot-at-neck stance
     ├── pose_lab.json              starting-pose exploration
     └── slow_transition.json       four-pose motion with ball release disabled
 ```
@@ -255,3 +258,104 @@ Validation reports unknown fields/joints, duplicate JSON keys, inheritance cycle
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## Complete experiments catalog and runner guide
+
+Below is the complete reference table of every configuration file available in `configs/`, including the core baselines, the diagnostic controls, the motion templates, and the interactive pose laboratories.
+
+Run these commands from `580/shotputter` with the `shotputter` conda environment active.
+On macOS:
+- Use **`mjpython`** for interactive viewer playback (`P` to play/pause, `N` for single step, `G` for checkpoint, `R` to reset).
+- Use **`python`** for `--headless` physics rollouts, quantitative metrics, and saved telemetry plots.
+
+### Experiment matrix
+
+| Preset / Name | Config file | Physical condition & mechanics | Key metric / Focus | Primary interactive viewer command |
+| :--- | :--- | :--- | :--- | :--- |
+| **Balance Hold** | [`experiments/balance.json`](experiments/balance.json) | Stationary 2-foot standing hold at $x=0.0$; shot welded at right neck; release disabled | Static balance stability, CoP location, gravity torque compensation | `mjpython run_shotput.py --config configs/experiments/balance.json --paused` |
+| **Pelvis Supported** | [`experiments/pelvis_supported.json`](experiments/pelvis_supported.json) | Floating base fixed to world origin via weld equality constraint; arms and legs drive free | Upper-body thrust and release mechanics without balance constraints | `mjpython run_shotput.py --config configs/experiments/pelvis_supported.json --paused` |
+| **Arm-Only Throw** | [`experiments/arm_only.json`](experiments/arm_only.json) | Lower body locked in crouch; torso yaw and right arm extend (`push_duration_s: 0.32`, `release_fraction: 0.65`) | Arm and torso velocity contribution in isolation ($\approx 2.04\text{ m/s}$, $1.12\text{ m}$ flight) | `mjpython run_shotput.py --config configs/experiments/arm_only.json --paused --speed 0.5` |
+| **Full-Body Standing** | [`experiments/full_body.json`](experiments/full_body.json) | Standing throw starting at front of circle ($x=0.72\text{ m}$); legs extend synchronously with torso and arm | Full-body standing throw without approach ($\approx 2.53\text{ m/s}$, $1.52\text{ m}$ flight) | `mjpython run_shotput.py --config configs/experiments/full_body.json --paused --speed 0.25` |
+| **Glide Baseline** | [`experiments/glide.json`](experiments/glide.json) | Unoptimized approach: settle ($0.35\text{ s}$) $\rightarrow$ crouch shift ($0.28\text{ s}$) $\rightarrow$ push ($0.36\text{ s}$) $\rightarrow$ release $\rightarrow$ recovery | Benchmark approach baseline ($\approx 2.77\text{ m/s}$, $1.75\text{ m}$ flight, $2.95\text{ m}$ from center) | `mjpython run_shotput.py --config configs/experiments/glide.json --paused --speed 0.25` |
+| **Optimized Glide** | [`experiments/optimized_glide.json`](experiments/optimized_glide.json) | Preserved 12-parameter optimized preset starting at $x=0.84\text{ m}$, deeper ankle/hip bend, timed release at fraction $0.825$ | Peak performance baseline ($\approx 3.01\text{ m/s}$, $1.89\text{ m}$ flight, $3.35\text{ m}$ from center) | `mjpython run_shotput.py --config configs/experiments/optimized_glide.json --paused --speed 0.25` |
+| **The Standing Technique** | [`experiments/the_standing_technique.json`](experiments/the_standing_technique.json) | Two-foot sideways stance facing $-y$ transitioning to turned power position facing $+x$ | Athletic delivery turn (hip yaw, knee drive, torso yaw $+45^\circ$, arm transition) | `mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --paused` |
+| **Pose Laboratory** | [`examples/pose_lab.json`](examples/pose_lab.json) | Interactive sandbox with symmetric knee flexion ($0.64\text{ rad}$) and upright torso; opens paused at $t=0$ | Test and preview custom initial joint angles and base placements | `mjpython run_shotput.py --config configs/examples/pose_lab.json --preview` |
+| **Slow 4-Pose Motion** | [`examples/slow_transition.json`](examples/slow_transition.json) | 4-second motion through 4 keyframes (initial $\rightarrow$ power $\rightarrow$ release $\rightarrow$ recovery); shot weld kept active | Watch full-body trajectory transitions and CoM shift under physics | `mjpython run_shotput.py --config configs/examples/slow_transition.json` |
+
+---
+
+### Command quick-reference by task
+
+#### 1. Inspecting starting poses (Interactive preview)
+Open paused at $t=0$ with the shot welded in hand. Use the mouse to rotate, pan, and inspect joint angles:
+```bash
+# The standing technique setup (facing -y)
+mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --preview
+
+# Editable pose sandbox
+mjpython run_shotput.py --config configs/examples/pose_lab.json --preview
+```
+
+#### 2. Testing static balance under physics (5-second hold)
+Let gravity and joint feedback act without releasing the shot to see if the pose balances or falls:
+```bash
+# Interactive viewer hold (press P to unpause and watch)
+mjpython run_shotput.py --config configs/experiments/balance.json --paused
+
+# Headless hold evaluation with saved telemetry and GRF diagnostics
+python run_shotput.py --config configs/experiments/the_standing_technique.json \
+  --hold --headless --duration 5.0 --output-dir docs/runs/standing_hold_001
+```
+
+#### 3. Observing movement sequences with shot held (Safe motion)
+Run a smooth multi-phase transition across 4 keyframe postures without detaching the shot:
+```bash
+# Slow motion playback (0.25x speed)
+mjpython run_shotput.py --config configs/examples/slow_transition.json
+
+# Step directly to checkpoints by pressing 'G' in the viewer
+```
+
+#### 4. Executing the throwing baselines
+Simulate the full shot put release and free flight down the sector:
+```bash
+# Watch the standing put at 0.25x speed
+mjpython run_shotput.py --config configs/experiments/full_body.json --paused --speed 0.25
+
+# Watch the unoptimized glide baseline
+mjpython run_shotput.py --config configs/experiments/glide.json --paused --speed 0.25
+
+# Skip directly to delivery push start (t = 0.63 s)
+mjpython run_shotput.py --config configs/experiments/glide.json --start-time 0.63 --paused
+
+# Watch the saved optimized preset
+mjpython run_shotput.py --config configs/experiments/optimized_glide.json --paused --speed 0.25
+```
+
+#### 5. Measuring performance and exporting diagnostic figures (Headless)
+Run reproducible rollouts that save `metrics.json`, `telemetry.npz`, and `motion_diagnostics.png`:
+```bash
+# Measure unoptimized glide and save body/hand snapshots
+python run_shotput.py --config configs/experiments/glide.json \
+  --headless --render --output-dir docs/runs/glide_walkthrough_001
+
+# Run a fresh 35-evaluation parameter search starting from glide.json
+python run_shotput.py --config configs/experiments/glide.json \
+  --headless --optimize --max-evals 35 --output-dir docs/runs/search_001
+
+# Full 6-mode comparison suite with figures and JSON summary
+python run_shotput.py --headless --mode compare --max-evals 35 --render \
+  --output-dir docs/runs/comparison_suite_001
+```
+
+#### 6. Handy viewer shortcuts (While inside `mjpython`)
+
+| Key | Action |
+| :--- | :--- |
+| **`P`** | Play / Pause physics simulation |
+| **`N`** | Advance physics by one timestep ($0.002\text{ s}$) |
+| **`F`** | Advance physics by approximately $0.05\text{ s}$ |
+| **`G`** | Jump to next inspection phase checkpoint |
+| **`R`** | Reset simulation to $t=0$ initial posture and pause |
+| **`Esc`** | Exit viewer |
+

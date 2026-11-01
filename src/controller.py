@@ -329,6 +329,9 @@ class WholeBodyShotPutController:
         mujoco.mj_resetData(self.model, self.data)
         self.q_cocked, self.q_glide_power, self.q_extend = self.build_keyframe_postures(params)
         self.q_recovery = self._build_recovery_posture(params)
+        self.trajectory_waypoints = self._build_waypoints(params)
+        if self.trajectory_waypoints:
+            self.q_cocked = self.trajectory_waypoints[0]["q"].copy()
         self.kinematics.set_actuated_q(self.q_cocked)
         is_glide = params.mode in ("glide", "optimized_glide")
         self.data.qpos[0] = params.initial_pelvis_x_m
@@ -376,6 +379,55 @@ class WholeBodyShotPutController:
         self.release_vel_decomp = None
         self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
 
+    def _build_waypoints(self, params):
+        raw_waypoints = params.settings.get("waypoints")
+        if not raw_waypoints:
+            return None
+        waypoints = []
+        q_current = self.q_cocked.copy()
+        current_time = 0.0
+        for i, wp in enumerate(raw_waypoints):
+            name = wp.get("name", f"waypoint_{i}")
+            dur = wp.get("duration_s", wp.get("hold_duration_s", wp.get("transition_duration_s", 1.0)))
+            current_time += float(dur)
+            q_target = q_current.copy()
+            if "posture" in wp:
+                self._apply_named_pose(q_target, wp["posture"], f"waypoints[{i}].posture", check_limits=True)
+            v_target = np.zeros(self.nu)
+            if "velocity" in wp:
+                for jname, spd in wp["velocity"].items():
+                    if jname in self.joint_indices:
+                        v_target[self.joint_indices[jname]] = float(spd)
+            a_target = np.zeros(self.nu)
+            if "acceleration" in wp:
+                for jname, acc in wp["acceleration"].items():
+                    if jname in self.joint_indices:
+                        a_target[self.joint_indices[jname]] = float(acc)
+            waypoints.append({
+                "name": name,
+                "time_s": current_time,
+                "q": q_target,
+                "v": v_target,
+                "a": a_target
+            })
+            q_current = q_target
+        return waypoints
+
+    @staticmethod
+    def _eval_quintic(q0, v0, a0, q1, v1, a1, duration, t):
+        t_c = float(np.clip(t, 0.0, duration))
+        T = max(float(duration), 1e-4)
+        dq = q1 - q0
+        c0 = q0
+        c1 = v0
+        c2 = 0.5 * a0
+        c3 = (10.0 * dq - (6.0 * v0 + 4.0 * v1) * T - (1.5 * a0 - 0.5 * a1) * (T**2)) / (T**3)
+        c4 = (-15.0 * dq + (8.0 * v0 + 7.0 * v1) * T + (1.5 * a0 - a1) * (T**2)) / (T**4)
+        c5 = (6.0 * dq - 3.0 * (v0 + v1) * T - (0.5 * a0 - 0.5 * a1) * (T**2)) / (T**5)
+        pos = c0 + c1 * t_c + c2 * (t_c**2) + c3 * (t_c**3) + c4 * (t_c**4) + c5 * (t_c**5)
+        vel = c1 + 2.0 * c2 * t_c + 3.0 * c3 * (t_c**2) + 4.0 * c4 * (t_c**3) + 5.0 * c5 * (t_c**4)
+        return pos, vel
+
     @staticmethod
     def _min_jerk(s, duration):
         """Return (poly(s), dpoly/dt) for 5th-order minimum-jerk interpolation on s in [0, 1]."""
@@ -393,19 +445,44 @@ class WholeBodyShotPutController:
         dt = float(self.model.opt.timestep)
         q, dq = self.kinematics.get_actuated_q_dq()
 
+        has_power_phase = (params.mode in ("glide", "optimized_glide") or bool(params.settings["postures"].get("power"))) and not params.holds_initial_pose
         is_glide = params.mode in ("glide", "optimized_glide") and not params.holds_initial_pose
         t_settle = params.settle_duration_s
-        t_glide = params.glide_duration_s if is_glide else 0.0
+        t_glide = params.glide_duration_s if has_power_phase else 0.0
         t_push_start = t_settle + t_glide
         t_push = params.push_duration_s
 
         # 1. Reference trajectory generation
-        if params.holds_initial_pose or t < t_settle:
+        if params.holds_initial_pose:
             q_des = self.q_cocked
             dq_des = np.zeros(self.nu)
-        elif is_glide and t < t_push_start:
-            # Weight-shift interval: interpolate joint angles. No foot-contact
-            # condition gates this transition yet; the clock alone selects it.
+        elif self.trajectory_waypoints:
+            wps = self.trajectory_waypoints
+            if t <= wps[0]["time_s"]:
+                q_des = self.q_cocked
+                dq_des = np.zeros(self.nu)
+            elif t >= wps[-1]["time_s"]:
+                q_des = wps[-1]["q"]
+                dq_des = wps[-1]["v"]
+            else:
+                q_des = wps[-1]["q"]
+                dq_des = wps[-1]["v"]
+                for i in range(len(wps) - 1):
+                    w0, w1 = wps[i], wps[i + 1]
+                    if w0["time_s"] <= t <= w1["time_s"]:
+                        duration = w1["time_s"] - w0["time_s"]
+                        elapsed = t - w0["time_s"]
+                        q_des, dq_des = self._eval_quintic(
+                            w0["q"], w0["v"], w0["a"],
+                            w1["q"], w1["v"], w1["a"],
+                            duration, elapsed
+                        )
+                        break
+        elif t < t_settle:
+            q_des = self.q_cocked
+            dq_des = np.zeros(self.nu)
+        elif has_power_phase and t < t_push_start:
+            # Power / Weight-shift interval: interpolate joint angles using minimum jerk.
             s_g = (t - t_settle) / t_glide
             poly, dpoly = self._min_jerk(s_g, t_glide)
             q_des = self.q_cocked + poly * (self.q_glide_power - self.q_cocked)
@@ -413,7 +490,7 @@ class WholeBodyShotPutController:
         elif t <= t_push_start + t_push:
             # Every joint shares poly and dpoly here, so there are no separate
             # onset times for legs, hips, shoulders, elbow, or fingers yet.
-            q_start_push = self.q_glide_power if is_glide else self.q_cocked
+            q_start_push = self.q_glide_power if has_power_phase else self.q_cocked
             s_p = (t - t_push_start) / t_push
             poly, dpoly = self._min_jerk(s_p, t_push)
             q_des = q_start_push + poly * (self.q_extend - q_start_push)
@@ -426,13 +503,17 @@ class WholeBodyShotPutController:
 
         # 2. Timed release. No velocity is assigned to the ball: its current
         # momentum carries into flight when the holding constraint is removed.
+        release_scheduled = False
+        if not params.holds_initial_pose and params.settings["run"]["release_shot"] and not self.released:
+            if "release_time_s" in params.settings["run"]:
+                release_scheduled = (t >= params.settings["run"]["release_time_s"])
+            elif self.trajectory_waypoints:
+                release_scheduled = (t >= self.trajectory_waypoints[-1]["time_s"])
+            else:
+                release_scheduled = (t >= t_push_start + params.release_fraction * t_push)
+
         just_released = False
-        if (
-            not params.holds_initial_pose
-            and params.settings["run"]["release_shot"]
-            and not self.released
-            and t >= t_push_start + params.release_fraction * t_push
-        ):
+        if release_scheduled:
             _, hand_jac_vel = self.kinematics.get_right_hand_state()
             vel_decomp = self.kinematics.decompose_right_hand_velocity()
             pos_pre, vel_pre = self.kinematics.get_shot_state()
@@ -482,11 +563,19 @@ class WholeBodyShotPutController:
             lf_pos = self.data.xpos[self.kinematics.left_foot_body_id]
             rf_pos = self.data.xpos[self.kinematics.right_foot_body_id]
 
+            yaw = params.settings["initial_base"]["pelvis_yaw_rad"]
+            if not yaw:
+                cos_y = 1.0
+                sin_y = 0.0
+            else:
+                cos_y = float(np.cos(yaw))
+                sin_y = float(np.sin(yaw))
+
             if is_glide and t < t_settle:
                 # Current hold uses right-foot x but still the two-foot y
                 # midpoint. Single-leg support needs a different lateral target.
-                ref_x = rf_pos[0] + balance["neutral_forward_offset_m"]
-                ref_y = 0.5 * (lf_pos[1] + rf_pos[1])
+                ref_x = rf_pos[0] + balance["neutral_forward_offset_m"] * cos_y
+                ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + balance["neutral_forward_offset_m"] * sin_y
             elif is_glide and t <= t_push_start + t_push:
                 # During Glide and Explosive Throw: shift CoM target forward toward front (Left) foot
                 # and reduce ankle braking so whole-body forward velocity builds freely!
@@ -494,16 +583,22 @@ class WholeBodyShotPutController:
                 support_x = (1.0 - alpha_f) * rf_pos[0] + alpha_f * (
                     balance["glide_left_support_weight"] * lf_pos[0]
                     + balance["glide_right_support_weight"] * rf_pos[0])
-                ref_x = support_x + params.glide_forward_lean_offset_m
-                ref_y = 0.5 * (lf_pos[1] + rf_pos[1])
+                ref_x = support_x + params.glide_forward_lean_offset_m * cos_y
+                ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + params.glide_forward_lean_offset_m * sin_y
             else:
                 ankle_mid_x = 0.5 * (lf_pos[0] + rf_pos[0])
                 ankle_mid_y = 0.5 * (lf_pos[1] + rf_pos[1])
-                ref_x = ankle_mid_x + balance["neutral_forward_offset_m"]
-                ref_y = ankle_mid_y
+                ref_x = ankle_mid_x + balance["neutral_forward_offset_m"] * cos_y
+                ref_y = ankle_mid_y + balance["neutral_forward_offset_m"] * sin_y
 
             com_err_x = wb_com[0] - ref_x
             com_err_y = wb_com[1] - ref_y
+
+            # Project world errors and velocities into the robot body frame (sagittal = pitch, coronal = roll)
+            err_sagittal = com_err_x * cos_y + com_err_y * sin_y
+            err_coronal = -com_err_x * sin_y + com_err_y * cos_y
+            vel_sagittal = wb_vel[0] * cos_y + wb_vel[1] * sin_y
+            vel_coronal = -wb_vel[0] * sin_y + wb_vel[1] * cos_y
 
             # During the explosive glide/push window, use lighter sagittal velocity damping so we don't brake the throw
             if is_glide and t_settle <= t <= t_push_start + t_push:
@@ -511,9 +606,9 @@ class WholeBodyShotPutController:
             else:
                 kp_ax, kd_ax = balance["standing_sagittal"]["kp"], balance["standing_sagittal"]["kd"]
 
-            tau_ankle_pitch = +kp_ax * com_err_x + kd_ax * wb_vel[0]
-            tau_ankle_roll = -balance["ankle_roll"]["kp"] * com_err_y - balance["ankle_roll"]["kd"] * wb_vel[1]
-            tau_hip_roll = -balance["hip_roll"]["kp"] * com_err_y - balance["hip_roll"]["kd"] * wb_vel[1]
+            tau_ankle_pitch = +kp_ax * err_sagittal + kd_ax * vel_sagittal
+            tau_ankle_roll = -balance["ankle_roll"]["kp"] * err_coronal - balance["ankle_roll"]["kd"] * vel_coronal
+            tau_hip_roll = -balance["hip_roll"]["kp"] * err_coronal - balance["hip_roll"]["kd"] * vel_coronal
 
             tau[4] += tau_ankle_pitch
             tau[10] += tau_ankle_pitch
