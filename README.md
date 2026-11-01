@@ -203,7 +203,8 @@ These are experiments, not recommended winning values. `glide_stagger_rad` offse
 | `build_keyframe_postures()` | Initial, weight-shift, extended joint targets | Add asymmetric power stance or more posture references |
 | `step()` | Phases, interpolation, PD/bias/balance torques, release, `mj_step` | Add foot paths, state transitions, separate joint-group timing |
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
-| [kinematics_dynamics.py](src/kinematics_dynamics.py) | Joint addresses, Jacobians, CoM, contacts, velocity contributions | Implement IK or inspect support and hand velocity |
+| [kinematics.py](src/kinematics.py) | Joint addresses, Jacobians, CoM, velocity contributions, leg IK | Implement IK or inspect hand/shot velocity |
+| [dynamics.py](src/dynamics.py) | Mass matrix M(q), bias forces C(q, qdot), gravity torques, contacts/GRF/CoP | Inspect ground reaction forces or full equations of motion |
 | [ballistics.py](src/ballistics.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
 | [experiments.py](src/experiments.py) | Mode presets, inspection times, saved diagnostics | Add measurements or plots |
 | [visualization.py](src/visualization.py) | Playback and body/hand snapshots | Add cameras, overlays, checkpoints |
@@ -329,7 +330,7 @@ Build a **separate asymmetric power stance**, left foot forward and right behind
 
 ### Phase B — Build foot placement and support control without releasing
 
-Use foot sites and Jacobians from `kinematics_dynamics.py`. Add target foot position **and orientation** trajectories; use IK to obtain joint references. The existing planar IK helps intuition, but the glide needs lateral balance, yaw, and stance-foot constraints. Reject unreachable targets instead of silently clipping IK.
+Use foot sites and Jacobians from `kinematics.py`. Add target foot position **and orientation** trajectories; use IK to obtain joint references. The existing planar IK helps intuition, but the glide needs lateral balance, yaw, and stance-foot constraints. Reject unreachable targets instead of silently clipping IK.
 
 Practice right-support balance, then a slow left-leg reach and plant, shot still welded. Move the CoM toward the support foot before unloading the other leg. The current lateral regulator targets the foot midpoint and needs phase-specific support targets. Preserve the planted foot's pose rather than commanding both legs independently against the floor.
 

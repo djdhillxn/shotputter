@@ -12,7 +12,8 @@ from .controller import (
     ThrowTrajectoryParams,
     WholeBodyShotPutController,
 )
-from .kinematics_dynamics import H1KinematicsDynamics, VelocityDecomposition
+from .kinematics import H1Kinematics, VelocityDecomposition, solve_planar_leg_ik
+from .dynamics import H1Dynamics, FootContactSummary
 from .trajectory_optimizer import (
     OptimizationIterationRecord,
     OptimizationSummary,
@@ -26,8 +27,11 @@ __all__ = [
     "WholeBodyShotPutController",
     "ThrowTrajectoryParams",
     "RolloutTelemetry",
-    "H1KinematicsDynamics",
+    "H1Kinematics",
+    "H1Dynamics",
     "VelocityDecomposition",
+    "FootContactSummary",
+    "solve_planar_leg_ik",
     "ShotPutTrajectoryOptimizer",
     "OptimizationSummary",
     "OptimizationIterationRecord",

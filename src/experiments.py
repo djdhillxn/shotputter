@@ -64,21 +64,23 @@ def inspect_state(ctrl, params):
     data = mujoco.MjData(ctrl.model)
     mujoco.mj_copyData(data, ctrl.model, ctrl.data)
     mujoco.mj_forward(ctrl.model, data)
-    from .kinematics_dynamics import H1KinematicsDynamics
+    from .kinematics import H1Kinematics
+    from .dynamics import H1Dynamics
 
-    kd = H1KinematicsDynamics(ctrl.model, data)
-    feet = kd.get_foot_contact_summary()
-    shot_pos, shot_vel = kd.get_shot_state()
+    kin = H1Kinematics(ctrl.model, data)
+    dyn = H1Dynamics(ctrl.model, data, kin)
+    feet = dyn.get_foot_contact_summary()
+    shot_pos, shot_vel = kin.get_shot_state()
     return data, {
         "time_s": float(data.time),
         "phase": phase_name(params, data.time),
         "shot_held_by_weld": bool(data.eq_active[0]),
         "pelvis_pos_m": data.qpos[:3].tolist(),
-        "left_foot_pos_m": data.xpos[kd.left_foot_body_id].tolist(),
-        "right_foot_pos_m": data.xpos[kd.right_foot_body_id].tolist(),
+        "left_foot_pos_m": data.xpos[kin.left_foot_body_id].tolist(),
+        "right_foot_pos_m": data.xpos[kin.right_foot_body_id].tolist(),
         "left_foot_grf_n": feet.left_foot_normal_force_n,
         "right_foot_grf_n": feet.right_foot_normal_force_n,
-        "com_pos_m": kd.get_whole_body_com(include_shot=not ctrl.released).tolist(),
+        "com_pos_m": kin.get_whole_body_com(include_shot=not ctrl.released).tolist(),
         "shot_pos_m": shot_pos.tolist(),
         "shot_speed_m_s": float(np.linalg.norm(shot_vel)),
     }

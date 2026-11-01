@@ -412,8 +412,8 @@ def render_keyframe_strip(model, data, ctrl, params, out_path, close_up_out_path
             full_frames.append((target_labels[cap_idx], renderer.render().copy()))
 
             # Dexterous hand + shot close-up frame centered on right hand / shoulder
-            hand_pos = data.site_xpos[ctrl.kd_calc.right_hand_site_id].copy()
-            pelvis_pos = data.xpos[ctrl.kd_calc.pelvis_id].copy()
+            hand_pos = data.site_xpos[ctrl.kinematics.right_hand_site_id].copy()
+            pelvis_pos = data.xpos[ctrl.kinematics.pelvis_id].copy()
             cam_hand.lookat[:] = 0.65 * hand_pos + 0.35 * (pelvis_pos + np.array([0.1, -0.15, 0.35]))
             renderer.update_scene(data, camera=cam_hand)
             hand_frames.append((target_labels[cap_idx], renderer.render().copy()))

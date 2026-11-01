@@ -137,7 +137,7 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
                 plt.imsave(output_dir / f"frame_{i:02d}_body.png", full_image)
                 axes[0, i].imshow(full_image)
                 axes[0, i].set_title(f"{label}\nt={record['time_s']:.3f} s", fontsize=9)
-                hand = display_data.site_xpos[ctrl.kd_calc.right_hand_site_id]
+                hand = display_data.site_xpos[ctrl.kinematics.right_hand_site_id]
                 camera.lookat[:] = hand
                 camera.distance = 0.85
                 renderer.update_scene(display_data, camera=camera)

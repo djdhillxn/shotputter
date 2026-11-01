@@ -1,42 +1,48 @@
 """
-kinematics_dynamics.py
-----------------------
-Direct mathematical interface to MuJoCo's multibody kinematics and dynamics
+kinematics.py
+-------------
+Direct mathematical interface to multibody kinematics and coordinate frames
 for the 51-DOF Unitree H1-2 humanoid (with full 24-DOF dexterous hands) and
-the 7.26 kg shot put:
+the 7.26 kg shot put.
 
-  M(q) * qddot + C(q, qdot) = S^T * tau + J_c(q)^T * lambda_c + J_eq(q)^T * lambda_eq
-
-Provides clean methods to extract:
-- Full generalized mass matrix M(q) via `mj_fullM`
-- Coriolis, centrifugal, and gravitational bias vector C(q, qdot) via `data.qfrc_bias`
-- End-effector / site spatial Jacobians J_p(q), J_r(q) via `mj_jacSite`
-- Actuator-to-joint index mappings (`act_qpos_adr`, `act_dof_adr`) for all 51 actuators
+Provides clean methods to extract and compute:
+- Actuator-to-joint index mappings (act_qpos_adr, act_dof_adr) for all 51 actuators
   (27 body actuators + 12 left-hand finger actuators + 12 right-hand finger actuators)
-- Whole-body Center of Mass (CoM) and linear velocity (including or excluding the 7.26 kg shot)
-- Ground reaction forces (GRF) and Center of Pressure (CoP / ZMP) on left and right feet
-- Kinematic velocity decomposition (pelvis glide/drive vs. torso twist vs. arm extension)
+- Actuated positions q and velocities qdot
+- End-effector / site spatial Jacobians J_p(q), J_r(q) via mj_jacSite
+- Forward kinematics: right-hand site position and linear velocity
+- Kinematic velocity decomposition (pelvis linear/angular vs. torso twist vs. arm extension)
+- Shot position and velocity tracking in world coordinates
+- Whole-body Center of Mass (CoM) position (kinematic mass-geometry)
+- Planar analytical inverse kinematics (IK) for the 3-joint leg (hip pitch, knee, ankle pitch)
 """
 
 import mujoco
 import numpy as np
 
 
-class FootContactSummary:
-    """Ground reaction force and Center of Pressure (CoP) summary."""
-
-    def __init__(
-        self,
-        num_floor_contacts, total_normal_force_n,
-        left_foot_normal_force_n, right_foot_normal_force_n,
-        cop_xy_m, support_center_xy_m,
-    ):
-        self.num_floor_contacts = num_floor_contacts
-        self.total_normal_force_n = total_normal_force_n
-        self.left_foot_normal_force_n = left_foot_normal_force_n
-        self.right_foot_normal_force_n = right_foot_normal_force_n
-        self.cop_xy_m = cop_xy_m  # Center of Pressure [x, y] on the floor (m)
-        self.support_center_xy_m = support_center_xy_m  # Midpoint of ankles projected on floor (m)
+def solve_planar_leg_ik(dx_foot_rel_pelvis, dz_foot_rel_hip):
+    """
+    Simplified side-view IK: thigh/shank lengths are both 0.40 m.
+    Target the ankle-roll/foot reference, 0.02 m below the ankle-pitch
+    joint when level. dz is relative to the hip, not the pelvis or floor.
+    The ankle angle keeps the foot level; sole height is handled separately.
+    Diagram and worked example: docs/planar_leg_ik.md (relative to project root).
+      -0.4 * sin(hp) - 0.4 * sin(hp + kn) = dx_foot_rel_pelvis
+      -0.4 * cos(hp) - 0.4 * cos(hp + kn) - 0.02 = dz_foot_rel_hip
+      ap = -(hp + kn)
+    Returns (hip_pitch_rad, knee_rad, ankle_pitch_rad).
+    """
+    a = -dx_foot_rel_pelvis / 0.4
+    b = -(dz_foot_rel_hip + 0.02) / 0.4
+    # Triangle geometry gives knee bend; equal link lengths then split
+    # that bend evenly around the hip-to-ankle direction.
+    c_kn = float(np.clip((a * a + b * b - 2.0) / 2.0, -1.0, 1.0))
+    kn = float(np.arccos(c_kn))
+    hp = float(np.arctan2(a, b) - 0.5 * kn)
+    # Cancel accumulated hip + knee pitch so the foot frame is level.
+    ap = -(hp + kn)
+    return hp, kn, ap
 
 
 class VelocityDecomposition:
@@ -45,8 +51,10 @@ class VelocityDecomposition:
     def __init__(
         self,
         total_vel_m_s,
-        base_linear_vel_m_s, base_angular_vel_m_s,
-        torso_yaw_vel_m_s, right_arm_vel_m_s,
+        base_linear_vel_m_s,
+        base_angular_vel_m_s,
+        torso_yaw_vel_m_s,
+        right_arm_vel_m_s,
     ):
         self.total_vel_m_s = total_vel_m_s  # J_p(q) * qdot (3,)
         self.base_linear_vel_m_s = base_linear_vel_m_s  # Contribution from floating-base linear velocity qvel[0:3]
@@ -55,9 +63,9 @@ class VelocityDecomposition:
         self.right_arm_vel_m_s = right_arm_vel_m_s  # Contribution from right shoulder + elbow + wrist + fingers
 
 
-class H1KinematicsDynamics:
+class H1Kinematics:
     """
-    Mathematical wrapper around `mujoco.MjModel` and `mujoco.MjData` for H1-2 shot put.
+    Multibody kinematics wrapper around `mujoco.MjModel` and `mujoco.MjData` for H1-2 shot put.
     """
 
     SHOT_MASS_KG = 7.26
@@ -124,7 +132,6 @@ class H1KinematicsDynamics:
 
         self._jacp = np.zeros((3, model.nv))
         self._jacr = np.zeros((3, model.nv))
-        self._full_M = np.zeros((model.nv, model.nv))
 
     def get_actuated_q_dq(self):
         """Return (q_act, dq_act) of shape (nu,) ordered by actuator index."""
@@ -136,15 +143,6 @@ class H1KinematicsDynamics:
     def set_actuated_q(self, q_act):
         """Set `data.qpos` for all `nu` actuated joints ordered by actuator index."""
         self.data.qpos[self.act_qpos_adr] = q_act
-
-    def get_mass_matrix(self):
-        """Return dense nv x nv generalized inertia matrix M(q)."""
-        mujoco.mj_fullM(self.model, self.data, self._full_M)
-        return self._full_M.copy()
-
-    def get_bias_forces(self):
-        """Return nv-dimensional Coriolis + centrifugal + gravity vector C(q, qdot)."""
-        return self.data.qfrc_bias.copy()
 
     def get_right_hand_jacobian(self):
         """Return (J_linear, J_angular) each of shape (3, nv) for `right_hand_site`."""
@@ -212,69 +210,3 @@ class H1KinematicsDynamics:
         shot_pos = self.data.qpos[qadr : qadr + 3]
         total_m = self.robot_mass_kg + self.SHOT_MASS_KG
         return (self.robot_mass_kg * robot_com + self.SHOT_MASS_KG * shot_pos) / total_m
-
-    def compute_shot_gravity_joint_torques(self):
-        """
-        Compute the `nu`-dimensional actuated joint torques required to statically
-        counteract the gravity force F_g = [0, 0, -m_shot * g] of the 7.26 kg shot
-        at `right_hand_site`, ordered by actuator index:
-          tau_shot_comp = - (J_p(q)^T * F_g)[act_dof_adr]
-        """
-        jacp, _ = self.get_right_hand_jacobian()
-        f_grav = np.array([0.0, 0.0, -self.SHOT_MASS_KG * 9.81])
-        tau_full = -jacp.T @ f_grav
-        return tau_full[self.act_dof_adr].copy()
-
-    def get_foot_contact_summary(self):
-        """
-        Inspect all active MuJoCo contacts (`data.contact[:data.ncon]`), extract
-        6D contact wrenches via `mj_contactForce`, and compute total vertical GRF
-        and the Center of Pressure (CoP / ZMP) on the floor.
-        """
-        n_floor = 0
-        f_left_z = 0.0
-        f_right_z = 0.0
-        cop_num = np.zeros(2)
-        f_total_z = 0.0
-        c_force = np.zeros(6)
-
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = int(con.geom1), int(con.geom2)
-            if self.floor_geom_id not in (g1, g2):
-                continue
-            other_geom = g2 if g1 == self.floor_geom_id else g1
-            other_body = int(self.model.geom_bodyid[other_geom])
-            # Ignore shot-floor impact when computing robot foot CoP
-            if other_body == self.shot_body_id:
-                continue
-
-            mujoco.mj_contactForce(self.model, self.data, i, c_force)
-            frame_mat = con.frame.reshape(3, 3)
-            force_world = frame_mat.T @ c_force[0:3]
-            # Rotate contact-local forces into world axes before weighting CoP.
-            fz = abs(float(force_world[2]))
-
-            n_floor += 1
-            f_total_z += fz
-            cop_num += fz * con.pos[0:2]
-
-            if other_geom == self.left_foot_geom_id or other_body == self.left_foot_body_id:
-                f_left_z += fz
-            elif other_geom == self.right_foot_geom_id or other_body == self.right_foot_body_id:
-                f_right_z += fz
-
-        ankle_mid = 0.5 * (
-            self.data.xpos[self.left_foot_body_id][0:2]
-            + self.data.xpos[self.right_foot_body_id][0:2]
-        )
-        cop_xy = cop_num / f_total_z if f_total_z > 1.0 else ankle_mid.copy()
-
-        return FootContactSummary(
-            num_floor_contacts=n_floor,
-            total_normal_force_n=f_total_z,
-            left_foot_normal_force_n=f_left_z,
-            right_foot_normal_force_n=f_right_z,
-            cop_xy_m=cop_xy,
-            support_center_xy_m=ankle_mid.copy(),
-        )

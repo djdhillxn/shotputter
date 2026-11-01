@@ -21,7 +21,8 @@ import numpy as np
 
 from .configuration import load_config, load_defaults, merge_config, validate_config
 from .ballistics import BallisticPlanner, ReleaseState
-from .kinematics_dynamics import H1KinematicsDynamics
+from .kinematics import H1Kinematics, solve_planar_leg_ik
+from .dynamics import H1Dynamics
 
 
 class ThrowTrajectoryParams:
@@ -135,11 +136,13 @@ class WholeBodyShotPutController:
     def __init__(self, model, data):
         self.model = model
         self.data = data
-        self.kd_calc = H1KinematicsDynamics(model, data)
+        self.kinematics = H1Kinematics(model, data)
+        self.dynamics = H1Dynamics(model, data, self.kinematics)
+        self.kd_calc = self.kinematics
         self.planner = BallisticPlanner()
-        self.nu = self.kd_calc.nu
+        self.nu = self.kinematics.nu
         self.joint_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(joint_id))
-                            for joint_id in self.kd_calc.act_joint_ids]
+                            for joint_id in self.kinematics.act_joint_ids]
         self.joint_indices = {name: i for i, name in enumerate(self.joint_names)}
         self._configure_control(load_defaults()["controller"])
         self.q_cocked = np.zeros(self.nu)
@@ -166,7 +169,7 @@ class WholeBodyShotPutController:
             if name not in self.joint_indices:
                 raise ValueError(f"Unknown joint in {label}: {name}")
             index = self.joint_indices[name]
-            joint_id = self.kd_calc.act_joint_ids[index]
+            joint_id = self.kinematics.act_joint_ids[index]
             if check_limits and self.model.jnt_limited[joint_id]:
                 low, high = self.model.jnt_range[joint_id]
                 if not low <= angle <= high:
@@ -192,21 +195,9 @@ class WholeBodyShotPutController:
         joint when level. dz is relative to the hip, not the pelvis or floor.
         The ankle angle keeps the foot level; sole height is handled separately.
         Diagram and worked example: docs/planar_leg_ik.md (relative to project root).
-          -0.4 * sin(hp) - 0.4 * sin(hp + kn) = dx_foot_rel_pelvis
-          -0.4 * cos(hp) - 0.4 * cos(hp + kn) - 0.02 = dz_foot_rel_hip
-          ap = -(hp + kn)
-        Returns (hip_pitch_rad, knee_rad, ankle_pitch_rad).
+        Delegated to `src.kinematics.solve_planar_leg_ik`.
         """
-        a = -dx_foot_rel_pelvis / 0.4
-        b = -(dz_foot_rel_hip + 0.02) / 0.4
-        # Triangle geometry gives knee bend; equal link lengths then split
-        # that bend evenly around the hip-to-ankle direction.
-        c_kn = float(np.clip((a * a + b * b - 2.0) / 2.0, -1.0, 1.0))
-        kn = float(np.arccos(c_kn))
-        hp = float(np.arctan2(a, b) - 0.5 * kn)
-        # Cancel accumulated hip + knee pitch so the foot frame is level.
-        ap = -(hp + kn)
-        return hp, kn, ap
+        return solve_planar_leg_ik(dx_foot_rel_pelvis, dz_foot_rel_hip)
 
     def build_keyframe_postures(
         self, params
@@ -338,7 +329,7 @@ class WholeBodyShotPutController:
         mujoco.mj_resetData(self.model, self.data)
         self.q_cocked, self.q_glide_power, self.q_extend = self.build_keyframe_postures(params)
         self.q_recovery = self._build_recovery_posture(params)
-        self.kd_calc.set_actuated_q(self.q_cocked)
+        self.kinematics.set_actuated_q(self.q_cocked)
         is_glide = params.mode in ("glide", "optimized_glide")
         self.data.qpos[0] = params.initial_pelvis_x_m
         base = params.settings["initial_base"]
@@ -350,8 +341,8 @@ class WholeBodyShotPutController:
         alignment = base["align_foot"]
         if alignment == "auto":
             alignment = "right" if is_glide else "left"
-        geoms = {"left": self.kd_calc.left_foot_geom_id,
-                 "right": self.kd_calc.right_foot_geom_id}
+        geoms = {"left": self.kinematics.left_foot_geom_id,
+                 "right": self.kinematics.right_foot_geom_id}
         if alignment == "lowest":
             min_z = min(self._foot_minimum_z(geom_id) for geom_id in geoms.values())
             self.data.qpos[2] -= min_z
@@ -361,9 +352,9 @@ class WholeBodyShotPutController:
         mujoco.mj_forward(self.model, self.data)
 
         # Align shot_ball freejoint exactly with right_hand_site so weld has zero initial error
-        rh_pos = self.data.site_xpos[self.kd_calc.right_hand_site_id].copy()
-        rw_quat = self.data.xquat[self.kd_calc.right_wrist_body_id].copy()
-        qadr = self.kd_calc.shot_qpos_adr
+        rh_pos = self.data.site_xpos[self.kinematics.right_hand_site_id].copy()
+        rw_quat = self.data.xquat[self.kinematics.right_wrist_body_id].copy()
+        qadr = self.kinematics.shot_qpos_adr
         self.data.qpos[qadr : qadr + 3] = rh_pos
         self.data.qpos[qadr + 3 : qadr + 7] = rw_quat
 
@@ -383,7 +374,7 @@ class WholeBodyShotPutController:
         self.released = False
         self.release_state = None
         self.release_vel_decomp = None
-        self.prev_wb_com = self.kd_calc.get_whole_body_com(include_shot=True)
+        self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
 
     @staticmethod
     def _min_jerk(s, duration):
@@ -400,7 +391,7 @@ class WholeBodyShotPutController:
         """
         t = float(self.data.time)
         dt = float(self.model.opt.timestep)
-        q, dq = self.kd_calc.get_actuated_q_dq()
+        q, dq = self.kinematics.get_actuated_q_dq()
 
         is_glide = params.mode in ("glide", "optimized_glide") and not params.holds_initial_pose
         t_settle = params.settle_duration_s
@@ -442,12 +433,12 @@ class WholeBodyShotPutController:
             and not self.released
             and t >= t_push_start + params.release_fraction * t_push
         ):
-            _, hand_jac_vel = self.kd_calc.get_right_hand_state()
-            vel_decomp = self.kd_calc.decompose_right_hand_velocity()
-            pos_pre, vel_pre = self.kd_calc.get_shot_state()
+            _, hand_jac_vel = self.kinematics.get_right_hand_state()
+            vel_decomp = self.kinematics.decompose_right_hand_velocity()
+            pos_pre, vel_pre = self.kinematics.get_shot_state()
             self.data.eq_active[0] = 0
             mujoco.mj_forward(self.model, self.data)
-            _, vel_post = self.kd_calc.get_shot_state()
+            _, vel_post = self.kinematics.get_shot_state()
             spurious_dv = float(np.linalg.norm(vel_post - vel_pre))
             self.released = True
             just_released = True
@@ -461,19 +452,19 @@ class WholeBodyShotPutController:
             )
 
         # 3. Whole-body Center of Mass (CoM) and gravity compensation
-        wb_com = self.kd_calc.get_whole_body_com(include_shot=not self.released)
+        wb_com = self.kinematics.get_whole_body_com(include_shot=not self.released)
         if just_released or self.prev_wb_com is None or t <= 0.0:
             wb_vel = np.zeros(3)
         else:
             wb_vel = (wb_com - self.prev_wb_com) / dt
         self.prev_wb_com = wb_com.copy()
 
-        bias_all = self.kd_calc.get_bias_forces()[self.kd_calc.act_dof_adr]
+        bias_all = self.dynamics.get_bias_forces()[self.kinematics.act_dof_adr]
         tau_ff = np.zeros(self.nu)
         # Upper-body + dexterous fingers gravity & Coriolis compensation (actuators 12..50)
         tau_ff[12:] = bias_all[12:]
         if not self.released:
-            tau_shot_comp = self.kd_calc.compute_shot_gravity_joint_torques()
+            tau_shot_comp = self.dynamics.compute_shot_gravity_joint_torques()
             tau_ff[12:] += tau_shot_comp[12:]
         # Stance knee & hip pitch gravity compensation
         tau_ff[1] = bias_all[1]
@@ -488,8 +479,8 @@ class WholeBodyShotPutController:
 
         if params.mode != "pelvis_supported":
             balance = self.control_settings["balance"]
-            lf_pos = self.data.xpos[self.kd_calc.left_foot_body_id]
-            rf_pos = self.data.xpos[self.kd_calc.right_foot_body_id]
+            lf_pos = self.data.xpos[self.kinematics.left_foot_body_id]
+            rf_pos = self.data.xpos[self.kinematics.right_foot_body_id]
 
             if is_glide and t < t_settle:
                 # Current hold uses right-foot x but still the two-foot y
@@ -572,13 +563,13 @@ class WholeBodyShotPutController:
             self.step(params)
 
             t = float(self.data.time)
-            s_pos, s_vel = self.kd_calc.get_shot_state()
-            wb_com = self.kd_calc.get_whole_body_com(include_shot=not self.released)
-            foot_info = self.kd_calc.get_foot_contact_summary()
-            q_act, dq_act = self.kd_calc.get_actuated_q_dq()
+            s_pos, s_vel = self.kinematics.get_shot_state()
+            wb_com = self.kinematics.get_whole_body_com(include_shot=not self.released)
+            foot_info = self.dynamics.get_foot_contact_summary()
+            q_act, dq_act = self.kinematics.get_actuated_q_dq()
 
-            lf_x = float(self.data.xpos[self.kd_calc.left_foot_body_id][0])
-            rf_x = float(self.data.xpos[self.kd_calc.right_foot_body_id][0])
+            lf_x = float(self.data.xpos[self.kinematics.left_foot_body_id][0])
+            rf_x = float(self.data.xpos[self.kinematics.right_foot_body_id][0])
             max_foot_x = max(max_foot_x, lf_x + diagnostics["foot_forward_extent_m"],
                              rf_x + diagnostics["foot_forward_extent_m"])
 
