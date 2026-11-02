@@ -159,7 +159,9 @@ def validate_config(config):
         if not isinstance(wp, dict):
             raise ValueError(f"waypoint[{i}] must be an object")
         _known_keys(wp, ("name", "time_s", "duration_s", "hold_duration_s", "transition_duration_s",
-                         "posture", "velocity", "acceleration"), f"waypoint[{i}]")
+                         "posture", "velocity", "acceleration", "support_ratio"), f"waypoint[{i}]")
+        if "support_ratio" in wp:
+            _number(wp["support_ratio"], f"waypoint[{i}].support_ratio")
         for section in ("posture", "velocity", "acceleration"):
             if section in wp:
                 if not isinstance(wp[section], dict):

@@ -408,7 +408,8 @@ class WholeBodyShotPutController:
                 "time_s": current_time,
                 "q": q_target,
                 "v": v_target,
-                "a": a_target
+                "a": a_target,
+                "support_ratio": float(wp.get("support_ratio", 0.5)),
             })
             q_current = q_target
         return waypoints
@@ -453,6 +454,7 @@ class WholeBodyShotPutController:
         t_push = params.push_duration_s
 
         # 1. Reference trajectory generation
+        current_support_ratio = 0.5
         if params.holds_initial_pose:
             q_des = self.q_cocked
             dq_des = np.zeros(self.nu)
@@ -461,12 +463,15 @@ class WholeBodyShotPutController:
             if t <= wps[0]["time_s"]:
                 q_des = self.q_cocked
                 dq_des = np.zeros(self.nu)
+                current_support_ratio = wps[0].get("support_ratio", 0.5)
             elif t >= wps[-1]["time_s"]:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
+                current_support_ratio = wps[-1].get("support_ratio", 0.5)
             else:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
+                current_support_ratio = 0.5
                 for i in range(len(wps) - 1):
                     w0, w1 = wps[i], wps[i + 1]
                     if w0["time_s"] <= t <= w1["time_s"]:
@@ -477,6 +482,10 @@ class WholeBodyShotPutController:
                             w1["q"], w1["v"], w1["a"],
                             duration, elapsed
                         )
+                        s_r = elapsed / max(duration, 1e-4)
+                        sr0 = w0.get("support_ratio", 0.5)
+                        sr1 = w1.get("support_ratio", 0.5)
+                        current_support_ratio = (1.0 - s_r) * sr0 + s_r * sr1
                         break
         elif t < t_settle:
             q_des = self.q_cocked
@@ -563,7 +572,13 @@ class WholeBodyShotPutController:
             lf_pos = self.data.xpos[self.kinematics.left_foot_body_id]
             rf_pos = self.data.xpos[self.kinematics.right_foot_body_id]
 
-            yaw = params.settings["initial_base"]["pelvis_yaw_rad"]
+            if self.trajectory_waypoints:
+                pelvis_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+                mat_p = self.data.xmat[pelvis_id].reshape(3, 3)
+                yaw = float(np.arctan2(mat_p[1, 0], mat_p[0, 0]))
+            else:
+                yaw = params.settings["initial_base"]["pelvis_yaw_rad"]
+
             if not yaw:
                 cos_y = 1.0
                 sin_y = 0.0
@@ -585,6 +600,12 @@ class WholeBodyShotPutController:
                     + balance["glide_right_support_weight"] * rf_pos[0])
                 ref_x = support_x + params.glide_forward_lean_offset_m * cos_y
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + params.glide_forward_lean_offset_m * sin_y
+            elif self.trajectory_waypoints:
+                alpha = float(np.clip(current_support_ratio, 0.0, 1.0))
+                support_x = (1.0 - alpha) * rf_pos[0] + alpha * lf_pos[0]
+                support_y = (1.0 - alpha) * rf_pos[1] + alpha * lf_pos[1]
+                ref_x = support_x + balance["neutral_forward_offset_m"] * cos_y
+                ref_y = support_y + balance["neutral_forward_offset_m"] * sin_y
             else:
                 ankle_mid_x = 0.5 * (lf_pos[0] + rf_pos[0])
                 ankle_mid_y = 0.5 * (lf_pos[1] + rf_pos[1])
@@ -610,10 +631,22 @@ class WholeBodyShotPutController:
             tau_ankle_roll = -balance["ankle_roll"]["kp"] * err_coronal - balance["ankle_roll"]["kd"] * vel_coronal
             tau_hip_roll = -balance["hip_roll"]["kp"] * err_coronal - balance["hip_roll"]["kd"] * vel_coronal
 
-            tau[4] += tau_ankle_pitch
-            tau[10] += tau_ankle_pitch
-            tau[5] += tau_ankle_roll
-            tau[11] += tau_ankle_roll
+            if self.trajectory_waypoints:
+                psi_l = float(q[0])
+                psi_r = float(q[6])
+                tau_lf_pitch = tau_ankle_pitch * np.cos(psi_l) - tau_ankle_roll * np.sin(psi_l)
+                tau_lf_roll = tau_ankle_pitch * np.sin(psi_l) + tau_ankle_roll * np.cos(psi_l)
+                tau_rf_pitch = tau_ankle_pitch * np.cos(psi_r) - tau_ankle_roll * np.sin(psi_r)
+                tau_rf_roll = tau_ankle_pitch * np.sin(psi_r) + tau_ankle_roll * np.cos(psi_r)
+                tau[4] += tau_lf_pitch
+                tau[10] += tau_rf_pitch
+                tau[5] += tau_lf_roll
+                tau[11] += tau_rf_roll
+            else:
+                tau[4] += tau_ankle_pitch
+                tau[10] += tau_ankle_pitch
+                tau[5] += tau_ankle_roll
+                tau[11] += tau_ankle_roll
             tau[2] += tau_hip_roll
             tau[8] += tau_hip_roll
 
