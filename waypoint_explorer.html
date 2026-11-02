@@ -204,16 +204,17 @@
       background: #ffffff;
     }
 
-    /* Info Bar & Stats */
-    .info-bar {
+    /* Info Bar & Stats (Moved to Footer Below Table) */
+    .info-footer-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      margin-bottom: 16px;
-      padding-bottom: 16px;
-      border-bottom: 1px solid var(--border-subtle);
+      margin-top: 14px;
+      padding: 12px 18px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
       background: #ffffff;
     }
 
@@ -242,6 +243,7 @@
       gap: 12px;
       font-size: 11px;
       font-weight: 500;
+      flex-wrap: wrap;
     }
     .legend-item {
       display: flex;
@@ -255,24 +257,23 @@
       border: 1px solid rgba(0,0,0,0.1);
     }
 
-    /* Interactive Trajectory Timeline Bar */
+    /* Interactive Trajectory Timeline Bar (Streamlined, Full-Width, No Outer Card Border) */
     .timeline-card {
-      background: #ffffff;
-      border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-      padding: 14px 18px;
-      margin-bottom: 20px;
+      background: transparent;
+      border: none;
+      padding: 4px 0 10px 0;
+      margin-bottom: 12px;
     }
 
     .timeline-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 12px;
+      margin-bottom: 5px;
     }
 
     .timeline-title {
-      font-size: 12px;
+      font-size: 10.5px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.05em;
@@ -281,7 +282,8 @@
 
     .timeline-track {
       position: relative;
-      height: 48px;
+      height: 38px;
+      width: 100%;
       background: #ffffff;
       border: 1px solid var(--border-subtle);
       border-radius: 6px;
@@ -311,17 +313,17 @@
       transition: transform 0.15s ease;
     }
     .timeline-node:hover {
-      transform: translate(-50%, -55%);
+      transform: translate(-50%, -54%);
     }
 
     .node-pin {
-      width: 14px;
-      height: 14px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
       background: #ffffff;
-      border: 3px solid #4f46e5;
+      border: 2.5px solid #4f46e5;
       box-shadow: 0 1px 3px rgba(0,0,0,0.15);
-      margin-bottom: 2px;
+      margin-bottom: 1px;
     }
     .node-pin.active {
       background: #4f46e5;
@@ -331,8 +333,8 @@
 
     .node-label {
       position: absolute;
-      bottom: -22px;
-      font-size: 10px;
+      bottom: -17px;
+      font-size: 9.5px;
       font-weight: 600;
       color: var(--text-main);
       white-space: nowrap;
@@ -341,8 +343,8 @@
 
     .node-time {
       position: absolute;
-      top: -20px;
-      font-size: 10px;
+      top: -17px;
+      font-size: 9.5px;
       font-family: var(--font-mono);
       font-weight: 600;
       color: var(--text-muted);
@@ -432,7 +434,7 @@
       border: 1px solid var(--border-subtle);
       border-radius: 8px;
       position: relative;
-      max-height: calc(100vh - 290px);
+      max-height: calc(100vh - 215px);
       box-shadow: 0 1px 3px rgba(0,0,0,0.02);
     }
 
@@ -458,8 +460,9 @@
       position: sticky;
       left: 0;
       z-index: 20;
-      min-width: 260px;
-      max-width: 280px;
+      min-width: 215px;
+      max-width: 230px;
+      width: 220px;
       background: #ffffff;
       box-shadow: 2px 0 5px rgba(0, 0, 0, 0.03);
     }
@@ -695,17 +698,37 @@
       border-color: var(--orange-border);
     }
 
-    /* Changed Cell Highlight */
-    .cell-changed {
+    /* Changed Cell Highlight: Directional Blue (Increase) vs Red/Negative (Decrease) */
+    .cell-changed-increase {
       position: relative;
-      box-shadow: 0 0 0 2px var(--change-accent);
-      border-color: var(--change-accent) !important;
+      box-shadow: 0 0 0 2px #2563eb;
+      border-color: #2563eb !important;
     }
-    .change-badge {
+    .change-badge-increase {
       position: absolute;
       top: -6px;
       left: 6px;
-      background: #4f46e5;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      z-index: 5;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.15);
+    }
+
+    .cell-changed-decrease {
+      position: relative;
+      box-shadow: 0 0 0 2px #dc2626;
+      border-color: #dc2626 !important;
+    }
+    .change-badge-decrease {
+      position: absolute;
+      top: -6px;
+      left: 6px;
+      background: #dc2626;
       color: #ffffff;
       font-size: 9px;
       font-weight: 700;
@@ -987,54 +1010,11 @@
   <!-- Main Body Content -->
   <main class="app-main">
 
-    <!-- Meta Info & Color Legend -->
-    <div class="info-bar">
-      <div class="info-left">
-        <div class="meta-stat">
-          <span>Active Config:</span>
-          <strong id="activeConfigName">the_standing_technique.json</strong>
-        </div>
-        <div class="meta-stat">
-          <span>Waypoints:</span>
-          <strong id="waypointCountBadge">6</strong>
-        </div>
-        <div class="meta-stat">
-          <span>Total Trajectory Duration:</span>
-          <strong id="totalDurationBadge">2.30 s</strong>
-        </div>
-        <div class="meta-stat">
-          <span>Active Joints Controlled:</span>
-          <strong id="activeJointsBadge">26</strong>
-        </div>
-      </div>
-
-      <!-- Color Coding Legend requested by user -->
-      <div class="pill-legend">
-        <span style="font-weight: 700; color: #475569; text-transform: uppercase; font-size: 10px;">Cell Value Colors:</span>
-        <div class="legend-item">
-          <div class="legend-color" style="background:#dcfce7; border-color:#86efac;"></div>
-          <span>Positive (&gt; 0)</span>
-        </div>
-        <div class="legend-item">
-          <div class="legend-color" style="background:#eff6ff; border-color:#93c5fd;"></div>
-          <span>Zero (= 0)</span>
-        </div>
-        <div class="legend-item">
-          <div class="legend-color" style="background:#ffedd5; border-color:#fdba74;"></div>
-          <span>Negative (&lt; 0)</span>
-        </div>
-        <div class="legend-item">
-          <div class="legend-color" style="border: 2px solid #4f46e5; background:#ffffff;"></div>
-          <span style="font-weight:600; color:#4f46e5;">Changed from Previous (Δ)</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Interactive Visual Timeline Scrubber -->
+    <!-- Interactive Visual Timeline Scrubber (Streamlined & Full-Width) -->
     <div class="timeline-card">
       <div class="timeline-header">
         <div class="timeline-title">Trajectory Waypoint Timeline (Cumulative Execution)</div>
-        <div style="font-size: 11px; color: var(--text-muted);">Click any waypoint marker to scroll into view</div>
+        <div style="font-size: 10.5px; color: var(--text-muted);">Click any waypoint marker to scroll into view</div>
       </div>
       <div id="timelineTrack" class="timeline-track">
         <div class="timeline-line"></div>
@@ -1086,6 +1066,53 @@
           <!-- Dynamic Body Rendered by JS -->
         </tbody>
       </table>
+    </div>
+
+    <!-- Meta Info & Color Legend (Positioned Directly Below Matrix Table) -->
+    <div id="infoFooterBar" class="info-footer-bar">
+      <div class="info-left">
+        <div class="meta-stat">
+          <span>Active Config:</span>
+          <strong id="activeConfigName">the_standing_technique.json</strong>
+        </div>
+        <div class="meta-stat">
+          <span>Waypoints:</span>
+          <strong id="waypointCountBadge">6</strong>
+        </div>
+        <div class="meta-stat">
+          <span>Total Trajectory Duration:</span>
+          <strong id="totalDurationBadge">2.30 s</strong>
+        </div>
+        <div class="meta-stat">
+          <span>Active Joints Controlled:</span>
+          <strong id="activeJointsBadge">26</strong>
+        </div>
+      </div>
+
+      <!-- Color Coding Legend requested by user -->
+      <div class="pill-legend">
+        <span style="font-weight: 700; color: #475569; text-transform: uppercase; font-size: 10px;">Cell Value Colors:</span>
+        <div class="legend-item">
+          <div class="legend-color" style="background:#dcfce7; border-color:#86efac;"></div>
+          <span>Positive (&gt; 0)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="background:#eff6ff; border-color:#93c5fd;"></div>
+          <span>Zero (= 0)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="background:#ffedd5; border-color:#fdba74;"></div>
+          <span>Negative (&lt; 0)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="border: 2px solid #2563eb; background:#eff6ff;"></div>
+          <span style="font-weight:600; color:#2563eb;">Increased (▲ Blue border)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="border: 2px solid #dc2626; background:#fef2f2;"></div>
+          <span style="font-weight:600; color:#dc2626;">Decreased (▼ Red border)</span>
+        </div>
+      </div>
     </div>
 
   </main>
@@ -1606,7 +1633,7 @@
       const showLimits = document.getElementById("toggleLimits").checked;
 
       // --- Build Header ---
-      let headHtml = `<tr><th class="sticky-col" style="min-width: 260px;">
+      let headHtml = `<tr><th class="sticky-col" style="min-width: 215px; max-width: 230px; width: 220px;">
         <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #475569; letter-spacing: 0.05em; margin-bottom: 4px;">Robot Joints (${ROBOT_JOINTS.length})</div>
         <div style="font-size: 11px; color: #64748b;">H1-2 Humanoid Kinematic Tree</div>
       </th>`;
@@ -1719,7 +1746,7 @@
 
         for (const j of catJoints) {
           bodyHtml += `<tr>`;
-          // Sticky Left Header Cell for Joint
+          // Sticky Left Header Cell for Joint (Compact width with line break between rad and deg)
           bodyHtml += `<td class="sticky-col">
             <div class="joint-cell-wrap">
               <span class="joint-name">${j.name}</span>
@@ -1728,7 +1755,7 @@
                 <span>•</span>
                 <span>Axis: ${j.axis}</span>
               </div>
-              ${showLimits ? `<div class="joint-limits">Limit: [${j.min}, ${j.max}] rad (${radToDeg(j.min)}°, ${radToDeg(j.max)}°)</div>` : ''}
+              ${showLimits ? `<div class="joint-limits"><span>Limit: [${j.min}, ${j.max}] rad</span><br><span style="color:#64748b;">(${radToDeg(j.min)}°, ${radToDeg(j.max)}°)</span></div>` : ''}
             </div>
           </td>`;
 
@@ -1749,14 +1776,32 @@
             if (val > 0.0001) colorClass = "val-positive";
             else if (val < -0.0001) colorClass = "val-negative";
 
+            // Directional change styling:
+            // Delta > 0 -> Increase (Blue border #2563eb, badge ▲ +val)
+            // Delta < 0 -> Decrease (Red border #dc2626, badge ▼ -val)
+            let changeClass = "cell-unchanged";
+            let badgeHtml = "";
+            if (isChanged) {
+              if (delta > 0.0001) {
+                changeClass = "cell-changed-increase";
+                badgeHtml = `<span class="change-badge-increase">▲ +${delta.toFixed(3)}</span>`;
+              } else if (delta < -0.0001) {
+                changeClass = "cell-changed-decrease";
+                badgeHtml = `<span class="change-badge-decrease">▼ ${delta.toFixed(3)}</span>`;
+              } else {
+                changeClass = "cell-changed-increase";
+                badgeHtml = `<span class="change-badge-increase">Δ 0.000</span>`;
+              }
+            }
+
             // Out-of-bounds warning
             const isExceeded = (val < j.min - 0.001 || val > j.max + 0.001);
 
             bodyHtml += `<td>
-              <div class="cell-angle-btn ${colorClass} ${isChanged ? 'cell-changed' : 'cell-unchanged'}" 
+              <div class="cell-angle-btn ${colorClass} ${changeClass}" 
                    onclick="openCellEdit(event, ${w}, '${j.name}')"
                    title="Click to Edit: ${j.name} at Waypoint #${w+1}">
-                ${isChanged ? `<span class="change-badge">Δ ${(delta >= 0 ? '+' : '') + delta.toFixed(3)}</span>` : ''}
+                ${badgeHtml}
                 <div class="val-rad">${formatRad(val)}</div>
                 ${showDegrees ? `<div class="val-deg">(${deg >= 0 ? '+' : ''}${deg}°)</div>` : ''}
                 ${isExceeded ? `<span style="font-size:9px; color:#b91c1c; font-weight:700;">⚠️ Limit!</span>` : ''}
