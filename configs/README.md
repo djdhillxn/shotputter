@@ -9,6 +9,14 @@ and more, through our own JSON config.
 ![Project Screenshot](./../assets/unitree_h1_2_joints.png)
 Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
 
+### Interactive Waypoint Explorer
+To inspect, visualize, and edit trajectory waypoints (such as `the_standing_technique.json`) through an interactive visual matrix:
+```bash
+python waypoint_explorer.py
+```
+This serves a standalone browser visualizer at `http://localhost:8050/waypoint_explorer.html` (with a pure white background, color-coded positive/zero/negative values, change-detection badges, inline angle/stepper editors, and 1-click direct saving to `configs/experiments/`).
+You can also open [waypoint_explorer.html](waypoint_explorer.html) directly in any browser.
+
 We also follow other artices/websitres for more reference such as follows.
 - <https://www.docs.quadruped.de/projects/h1/html/h1-2_overview.html>
 - <https://marketing.unitree.com/article/en/H1-2/User_Manual.html>

@@ -157,6 +157,34 @@
         "right_shoulder_yaw_joint": -0.35,
         "right_elbow_joint": -0.85
       }
+    },
+    {
+      "name": "a_random_name",
+      "transition_duration_s": 0.5,
+      "support_ratio": 0.85,
+      "posture": {
+        "right_hip_yaw_joint": 0.780,
+        "right_hip_pitch_joint": -0.245,
+        "right_hip_roll_joint": 0.04,
+        "right_knee_joint": 0.19,
+        "right_ankle_pitch_joint": 0.10,
+        "right_ankle_roll_joint": -0.01,
+        "left_hip_yaw_joint": 1.400,
+        "left_hip_pitch_joint": -0.245,
+        "left_hip_roll_joint": -0.04,
+        "left_knee_joint": 0.19,
+        "left_ankle_pitch_joint": 0.01,
+        "left_ankle_roll_joint": -0.01,
+        "torso_joint": 0.65,
+        "left_shoulder_pitch_joint": 0.20,
+        "left_shoulder_roll_joint": 0.90,
+        "left_shoulder_yaw_joint": 0.30,
+        "left_elbow_joint": 1.30,
+        "right_shoulder_pitch_joint": -1.35,
+        "right_shoulder_roll_joint": -0.95,
+        "right_shoulder_yaw_joint": -0.35,
+        "right_elbow_joint": -0.85
+      }
     }
   ],
   "run": {
