@@ -1,17 +1,25 @@
-# Shotputter: understand the baseline, then build a glide
+# Shotputting Humanoid 
+<!-- understand the baseline, then build a glide -->
+We simulate a Unitree H1-2 humanoid robot to put a 7.26 kg shot in MuJoCo. 
 
-This project simulates a Unitree H1-2 putting a 7.26 kg shot in MuJoCo. **It is a useful starting point:** the model loads, the robot can hold the shot and remain standing, release does not assign an artificial launch velocity, and the code records measurements for comparing controllers. The next major task is actual glide footwork.
+<!-- **It is a useful starting point:**  -->
 
-**The existing `glide` modes are crouch/weight-shift/extension baselines.** Both legs receive almost identical targets, there is no planned swing-foot path or touchdown sequence, and all joints share the same push timing. Develop the movement before spending much more time optimizing its current parameters.
+<!-- the model loads, the robot can hold the shot and remain standing, release does not assign an artificial launch velocity, and the code records measurements for comparing controllers. 
+The next major task is actual glide footwork.
 
-This guide uses your **second, glide-specific transcript** as the movement reference. The earlier transcript is excluded. The roadmap distinguishes existing features from proposed development.
+**The existing `glide` modes are crouch/weight-shift/extension baselines.** Both legs receive almost identical targets, 
+there is no planned swing-foot path or touchdown sequence, 
+and all joints share the same push timing. Develop the movement before spending much more time optimizing its current parameters.
 
-## Setup
+This guide uses your **second, glide-specific transcript** as the movement reference. The earlier transcript is excluded. The roadmap distinguishes existing features from proposed development. -->
 
-From `hwlatexspace`, create the environment once and activate it:
+## The Setup
+
+<!-- From `hwlatexspace`, create the environment once and activate it: -->
 
 ```bash
-cd 580/shotputter
+git clone https://github.com/djdhillxn/shotputter
+cd shotputter
 conda env create --file environment.yml
 conda activate shotputter
 ```
@@ -19,22 +27,151 @@ conda activate shotputter
 `environment.yml` installs the pinned packages from `requirements.txt`.
 All commands below run from this folder with the environment active.
 
-## Basic sideways standing pose
+## The Standing Technique
 
-[standing_sideways.json](configs/examples/standing_sideways.json) is the simple
+This technique, the standing technique, will be our baseline. 
+It is a sideway stance with the humanoid's right hand holding the shot against its neck
+and the left hand stretching as far as it can, parallel to the ground toward the sector, 
+which is also 
+how the right hand's upper arm link does. We write this in 
+[experiments/the_standing_technique.json](experiments/the_standing_technique.json). We run this 
+using the following command:
+
+<!-- [the_standing_technique.json](configs/experiments/the_standing_technique.json) is the simple
 two-foot starting stance: torso untwisted, body facing world −y (sideways to
 the +x throwing sector), right upper arm roughly level with the shot beside
-the neck, and the left arm extended roughly horizontally toward the sector.
+the neck, and the left arm extended roughly horizontally toward the sector. -->
 
 ```bash
-mjpython run_shotput.py --config configs/examples/standing_sideways.json --preview
+mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --preview
 ```
+<!-- or use --paused as the parameter instead of preview to start the robot demonstration at your own pace -->
 
 It opens paused for inspection and tweaking. Edit `postures.initial` for the
 joint angles and `initial_base.pelvis_yaw_rad` for body heading. The initial
 view shows the face turned toward the right; `run.camera_azimuth_deg` adjusts
 the view independently of the pose. This config holds the shot and has no
 throwing sequence. [See the saved body/hand preview](docs/standing_sideways_preview/phases/phase_sequence.png).
+
+
+
+## The Humanoid
+
+After having seen a demonstration of the standing technique, we want to first provide an overview of the humanoid bot that we, Unitree H1-2, so as to 
+then describe the latter techniques that we have try that require knowledge of the joints and more of the robot.
+
+```bash
+python inspect_h1.py 
+```
+This creates the file [h1_2_robot](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot.
+We also create this summary overview markdown file with details we obtain from above for body mass, inertia, the 51 joints and their corresponding actuator limits, velocity bounds, and some commnets.
+The summary is [here.](docs/h1_2_summary.md)
+
+<!-- | [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing | -->
+
+<!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
+## The Throwing Arena
+
+Let us look at how the throwing arena looks like.
+
+<img src="./docs/shotput_arena_layout.svg" alt="Alt Text" width=""/>
+
+ <!-- height="100" /> -->
+
+In our standing technique, we can see that the
+body initially faces world −y, sideways to the +x sector, with an untwisted torso.
+The right elbow is raised and the left arm reaches toward the sector.
+
+<!-- It opens paused so you can adjust the named joint angles before testing the
+hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png). -->
+
+
+
+<!-- Both XML and Python are necessary. ** -->
+We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) describing the machine and throwing arena.
+<!-- Python decides how it moves over time. -->
+<!-- The runner loads [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml), which contains its **own robot definition**.  -->
+<!-- It does not include `h1_2_description/h1_2.xml`. Editing that other XML does not change this scene. -->
+
+| Scene element | Meaning | Typical task |
+| --- | --- | --- |
+| `<compiler>` | Angle units, mesh paths | Keep radians and asset paths consistent |
+| `<option>` | Timestep, gravity, integrator | Numerical-accuracy experiments |
+| `<body>` / `<inertial>` | Link hierarchy, frames, mass, inertia | Audit the physical model |
+| `<joint>` | Rotation axis, range, damping, force bounds | Check available motion and limits |
+| `<geom>` | Collision/visual shape, friction, collision masks | Ground interaction, board contact, future grasp |
+| `<site>` | Reference point attached to a body | Hand/foot targets and Jacobians; a site is not a grasp |
+| `<actuator><motor>` | Joint drive and control range | Audit torque bounds |
+| `<equality><weld>` | Relative-pose attachment | Hold/release shot, optional pelvis support |
+| `<sensor>` | Model measurements | Observations; code also reads simulator state directly |
+| `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
+
+We refer to the [XML readthedocs](https://mujoco.readthedocs.io/en/stable/XMLreference.html) by MuJoCo
+while defines these elements and contact-filter bitmasks.
+We obtain the following details for our scene.
+<!-- [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) -->
+- A **wrist-to-ball weld** holds the shot. Fingers are animated, their collision meshes are disabled, and the ball's mask excludes robot contact. This is not a frictional finger grasp. Opening fingers does not accelerate the ball independently: `right_hand_site` is attached to the wrist.
+- `right_hand_site` and `shot_hold_weld` encode matching grip offsets. Update **both** if moving the grip point; recheck weld error and arm loading.
+- Circle and toe board are **visual-only**. The board cannot physically stop the robot. Foot-ground friction acts through foot collision geoms.
+- Equality index 0 is the shot weld; index 1 is pelvis support. The controller assumes that order.
+- The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
+- Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
+
+`assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
+
+Audit the actual scene separately from the existing robot-only audit:
+
+```bash
+python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
+  --save-json docs/runs/scene_audit.json
+```
+
+<!-- `shotputter_on_webots/worlds/TheThrowingCircle.wbt` is a separate early arena without a running H1-2 shot-put controller. These commands do not launch it. The course brief in `cs580_final_project.pdf` names Webots as the default; settle the MuJoCo platform choice with the instructor early if that has not already been arranged. -->
+
+
+## The Source Code
+
+| File / function | Read it to understand | Edit it when you want to… |
+| --- | --- | --- |
+| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, run selection, outputs | Add experiment options or comparisons |
+| [configs/README.md](configs/README.md), experiment JSON | Angle, timing, starting-position, named-pose knobs | Change experiment values without editing Python |
+| [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots | Extend the configuration format |
+| [controller.py](src/controller.py), `ThrowTrajectoryParams` | Plain access to the loaded values | Extend parameter handling |
+| `reset()` | Initial pose, floor alignment, ball placement, weld activation | Change initial stance or eventually rear-facing base orientation |
+| `build_keyframe_postures()` | Initial, weight-shift, extended joint targets | Add asymmetric power stance or more posture references |
+| `step()` | Phases, interpolation, PD/bias/balance torques, release, `mj_step` | Add foot paths, state transitions, separate joint-group timing |
+| `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
+| [kinematics.py](src/kinematics.py) | Joint addresses, Jacobians, CoM, velocity contributions, leg IK | Implement IK or inspect hand/shot velocity |
+| [dynamics.py](src/dynamics.py) | Mass matrix M(q), bias forces C(q, qdot), gravity torques, contacts/GRF/CoP | Inspect ground reaction forces or full equations of motion |
+| [ballistics.py](src/ballistics.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
+| [experiments.py](src/experiments.py) | Mode presets, inspection times, saved diagnostics | Add measurements or plots |
+| [visualization.py](src/visualization.py) | Playback and body/hand snapshots | Add cameras, overlays, checkpoints |
+| [trajectory_optimizer.py](src/trajectory_optimizer.py) | Parameter mapping, reward, candidate/coordinate search | Tune an already-working motion |
+
+
+The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
+
+The controller uses `tau = kp * angle_error + kd * speed_error + feedforward`, followed by a CoM-based ankle/hip correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization. The `solve_planar_leg_ik()` helper exists but is **not called** by the current controller. It models a simplified two-link leg, clips unreachable targets, and does not solve lateral motion, foot yaw, or whole-body balance.
+
+### Joint arrays and coordinates
+
+For a labeled side-view diagram and a worked example of `solve_planar_leg_ik()`,
+see [the planar leg IK explainer](docs/planar_leg_ik.md).
+
+World **+x** points toward the sector, **+z** upward, and **+y** is the robot's left in its initial forward-facing pose. Positions use meters; angles radians; torques N·m.
+
+| Actuator indices | Joints |
+| --- | --- |
+| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 12 | Torso yaw |
+| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 27–38 / 39–50 | Left / right fingers |
+
+For example, `q_cocked[3]` is the left-knee target and `[9]` the right-knee target. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
+
+
 
 ## Config files and your own pose experiments
 
@@ -134,9 +271,7 @@ Snapshots show **states reached by physics**, not joints teleported into target 
 Foot positions in JSON are **ankle-body origins**, not sole clearance; their z coordinate is positive even with soles on the floor. At t=0 a foot may just touch the floor while its contact force is zero. Examine the settled state before judging support. The CoM trace includes the shot before release and excludes it afterward: its jump at release reflects a change in the mass being measured.
 
 Ball speed after release includes gravitational acceleration and impact. The maximum of the entire trace is **not** release speed. Use `release_speed_m_s` in the saved metrics.
-
-Inspect arrays yourself:
-
+We can inspect arrays ourselves as follows.
 ```bash
 python - <<'PY'
 import numpy as np
@@ -190,89 +325,6 @@ python run_shotput.py --headless --mode full_body \
 ```
 
 These are experiments, not recommended winning values. `glide_stagger_rad` offsets leg angles; it does not create a step. For persistent changes, create a child config as described in [configs/README.md](configs/README.md). Default output folders are timestamped under `docs/runs/`. Explicit folders containing results require a new name or `--overwrite`. `docs/runs/` is ignored by Git; move selected final results somewhere tracked to preserve them.
-
-## 4. Read the code in this order
-
-| File / function | Read it to understand | Edit it when you want to… |
-| --- | --- | --- |
-| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, run selection, outputs | Add experiment options or comparisons |
-| [configs/README.md](configs/README.md), experiment JSON | Angle, timing, starting-position, named-pose knobs | Change experiment values without editing Python |
-| [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots | Extend the configuration format |
-| [controller.py](src/controller.py), `ThrowTrajectoryParams` | Plain access to the loaded values | Extend parameter handling |
-| `reset()` | Initial pose, floor alignment, ball placement, weld activation | Change initial stance or eventually rear-facing base orientation |
-| `build_keyframe_postures()` | Initial, weight-shift, extended joint targets | Add asymmetric power stance or more posture references |
-| `step()` | Phases, interpolation, PD/bias/balance torques, release, `mj_step` | Add foot paths, state transitions, separate joint-group timing |
-| `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
-| [kinematics.py](src/kinematics.py) | Joint addresses, Jacobians, CoM, velocity contributions, leg IK | Implement IK or inspect hand/shot velocity |
-| [dynamics.py](src/dynamics.py) | Mass matrix M(q), bias forces C(q, qdot), gravity torques, contacts/GRF/CoP | Inspect ground reaction forces or full equations of motion |
-| [ballistics.py](src/ballistics.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
-| [experiments.py](src/experiments.py) | Mode presets, inspection times, saved diagnostics | Add measurements or plots |
-| [visualization.py](src/visualization.py) | Playback and body/hand snapshots | Add cameras, overlays, checkpoints |
-| [trajectory_optimizer.py](src/trajectory_optimizer.py) | Parameter mapping, reward, candidate/coordinate search | Tune an already-working motion |
-| [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing |
-
-The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
-
-The controller uses `tau = kp * angle_error + kd * speed_error + feedforward`, followed by a CoM-based ankle/hip correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization. The `solve_planar_leg_ik()` helper exists but is **not called** by the current controller. It models a simplified two-link leg, clips unreachable targets, and does not solve lateral motion, foot yaw, or whole-body balance.
-
-### Joint arrays and coordinates
-
-For a labeled side-view diagram and a worked example of `solve_planar_leg_ik()`,
-see [the planar leg IK explainer](docs/planar_leg_ik.md).
-
-World **+x** points toward the sector, **+z** upward, and **+y** is the robot's left in its initial forward-facing pose. Positions use meters; angles radians; torques N·m.
-
-| Actuator indices | Joints |
-| --- | --- |
-| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 12 | Torso yaw |
-| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 27–38 / 39–50 | Left / right fingers |
-
-For example, `q_cocked[3]` is the left-knee target and `[9]` the right-knee target. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
-
-## 5. What belongs in XML, Python, URDF, and meshes?
-
-Both XML and Python are necessary. **XML describes the machine and world; Python decides how it moves over time.**
-
-The runner loads [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml), which contains its **own robot definition**. It does not include `h1_2_description/h1_2.xml`. Editing that other XML does not change this scene.
-
-| Scene element | Meaning | Typical task |
-| --- | --- | --- |
-| `<compiler>` | Angle units, mesh paths | Keep radians and asset paths consistent |
-| `<option>` | Timestep, gravity, integrator | Numerical-accuracy experiments |
-| `<body>` / `<inertial>` | Link hierarchy, frames, mass, inertia | Audit the physical model |
-| `<joint>` | Rotation axis, range, damping, force bounds | Check available motion and limits |
-| `<geom>` | Collision/visual shape, friction, collision masks | Ground interaction, board contact, future grasp |
-| `<site>` | Reference point attached to a body | Hand/foot targets and Jacobians; a site is not a grasp |
-| `<actuator><motor>` | Joint drive and control range | Audit torque bounds |
-| `<equality><weld>` | Relative-pose attachment | Hold/release shot, optional pelvis support |
-| `<sensor>` | Model measurements | Observations; code also reads simulator state directly |
-| `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
-
-The [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) defines these elements and contact-filter bitmasks.
-
-Details of **this scene**:
-
-- A **wrist-to-ball weld** holds the shot. Fingers are animated, their collision meshes are disabled, and the ball's mask excludes robot contact. This is not a frictional finger grasp. Opening fingers does not accelerate the ball independently: `right_hand_site` is attached to the wrist.
-- `right_hand_site` and `shot_hold_weld` encode matching grip offsets. Update **both** if moving the grip point; recheck weld error and arm loading.
-- Circle and toe board are **visual-only**. The board cannot physically stop the robot. Foot-ground friction acts through foot collision geoms.
-- Equality index 0 is the shot weld; index 1 is pelvis support. The controller assumes that order.
-- The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
-- Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
-
-`assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
-
-Audit the actual scene separately from the existing robot-only audit:
-
-```bash
-python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
-  --save-json docs/runs/scene_audit.json
-```
-
-`shotputter_on_webots/worlds/TheThrowingCircle.wbt` is a separate early arena without a running H1-2 shot-put controller. These commands do not launch it. The course brief in `cs580_final_project.pdf` names Webots as the default; settle the MuJoCo platform choice with the instructor early if that has not already been arranged.
 
 ## 6. What the measurements establish
 

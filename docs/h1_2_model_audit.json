@@ -14,7 +14,12 @@
       0.0,
       -9.81
     ],
-    "total_robot_mass_kg": 67.36758730000001,
+    "total_robot_mass_kg": 67.3675873,
+    "total_system_mass_kg": 67.36758730000001,
+    "shot_mass_in_scene_kg": 0.0,
+    "free_joint_count": 1,
+    "hinge_joint_count": 51,
+    "initial_pelvis_height_m": 1.03,
     "pelvis_subtree_mass_kg": 67.3675873,
     "whole_body_com_world_m": [
       0.01262435863440245,
@@ -4828,6 +4833,6 @@
     "nu": 27,
     "nbody": 29,
     "ngeom": 52,
-    "total_robot_mass_kg": 66.98400000000001
+    "total_robot_mass_kg": 66.984
   }
 }

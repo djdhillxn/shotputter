@@ -4,33 +4,11 @@
 We can change starting position, joint targets, phase timings, control gains, optimizer settings,
 and more, through our own JSON config.
 
-## The standing technique
-
-This technique, the standing technique, will be our baseline. 
-It is a sideway stance with the humanoid's right hand holding the shot against its neck
-and the left hand stretching as far as it can, parallel to the ground, which is also 
-how the right hand's upper arm link does. We write this in 
-[experiments/the_standing_technique.json](experiments/the_standing_technique.json). We run this 
-using the following command:
-
-```bash
-mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --paused
-```
-Let us look at how the throwing arena looks like.
-
-<img src="./../docs/shotput_arena_layout.svg" alt="Alt Text" width=""/>
-
- <!-- height="100" /> -->
-
-In our standing technique, we can see that the
-body initially faces world −y, sideways to the +x sector, with an untwisted torso.
-The right elbow is raised and the left arm reaches toward the sector.
-
-<!-- It opens paused so you can adjust the named joint angles before testing the
-hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png). -->
 
 <!-- ## Start with your own pose file -->
 ## BYOP: Bring your own pose
+In the main readme one can find detailed section describing the standing technique. Let's talk 
+about what we can do to modify it.
 
 Copy the editable example into the same directory, so its relative parent path still works:
 
