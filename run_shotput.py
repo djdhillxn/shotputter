@@ -38,7 +38,7 @@ import numpy as np
 from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from src.trajectory_optimizer import ShotPutTrajectoryOptimizer
 
-from src.configuration import MODES, save_resolved_config
+from src.configuration import MODES, apply_cli_overrides, save_resolved_config
 from src.experiments import inspect_state, params_for_mode, save_rollout
 from src.visualization import render_inspection_sequence, run_viewer
 
@@ -495,12 +495,31 @@ def serialize_rollout_metrics(tel):
     }
 
 
-def run_interactive_viewer(model, data, ctrl, params, **playback_options,):
+def run_interactive_viewer(
+    model,
+    data,
+    ctrl,
+    params,
+    config_source=None,
+    cli_overrides=None,
+    watch=True,
+    **playback_options,
+):
     """
     Launch MuJoCo's interactive passive viewer (`mujoco.viewer.launch_passive`).
+    Supports live in-process hot-reloading when experiment configs or code are saved.
     Note: On macOS, launch this script using `mjpython` (e.g. `mjpython run_shotput.py`).
     """
-    run_viewer(model, data, ctrl, params, **playback_options)
+    run_viewer(
+        model,
+        data,
+        ctrl,
+        params,
+        config_source=config_source,
+        cli_overrides=cli_overrides,
+        watch=watch,
+        **playback_options,
+    )
 
 
 def run_comparison(model, data, ctrl, output_dir, max_evals, render=False):
@@ -628,6 +647,12 @@ def main():
     parser.add_argument("--max-evals", type=int, help="Override the configured search evaluation budget")
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                         help="Override a numeric trajectory parameter after loading the config")
+    parser.add_argument(
+        "--watch",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically hot-reload the interactive viewer when config or code changes (default: True)",
+    )
     args = parser.parse_args()
     mode = args.mode or (None if args.config else "compare")
     if mode == "compare":
@@ -644,27 +669,21 @@ def main():
             parser.error(f"--mode {mode} conflicts with config mode {params.mode}; omit --mode")
         mode = params.mode
         name = args.config.stem if args.config else mode
+    cli_overrides = {
+        "set": list(args.set),
+        "duration_s": args.duration,
+        "speed": args.speed,
+        "start_time_s": args.start_time,
+        "paused": args.paused,
+        "hold": args.hold,
+        "preview": args.preview,
+        "max_evals": args.max_evals,
+    }
     try:
-        for override in args.set:
-            key, raw = override.split("=", 1)
-            if key in ("mode", "settings") or key not in vars(params):
-                raise ValueError(f"Unknown numeric parameter: {key}")
-            setattr(params, key, float(raw))
+        apply_cli_overrides(params, cli_overrides)
         run = params.settings["run"]
-        for argument, setting in ((args.duration, "duration_s"), (args.speed, "speed"),
-                                  (args.start_time, "start_time_s"), (args.paused, "paused")):
-            if argument is not None:
-                run[setting] = argument
-        if args.hold:
-            run["hold_pose"] = True
-        if args.preview:
-            run["preview"] = True
-        if run["preview"]:
-            run.update(hold_pose=True, paused=True, start_time_s=0.0)
-            if args.snapshot_times is not None and any(t != 0 for t in args.snapshot_times):
-                raise ValueError("--preview shows t=0; use --hold for later physics snapshots")
-        if args.max_evals is not None:
-            params.settings["optimizer"]["cli_max_evals"] = args.max_evals
+        if run["preview"] and args.snapshot_times is not None and any(t != 0 for t in args.snapshot_times):
+            raise ValueError("--preview shows t=0; use --hold for later physics snapshots")
         params.validate()
         if args.snapshot_times is not None and any(not np.isfinite(t) or t < 0 for t in args.snapshot_times):
             raise ValueError("--snapshot-times must be finite and nonnegative")
@@ -712,8 +731,20 @@ def main():
         times = [0.0] if preview else args.snapshot_times
         render_inspection_sequence(ctrl, params, output_dir / "phases", times)
     if not args.headless:
-        run_interactive_viewer(model, data, ctrl, params, paused=run["paused"], speed=run["speed"],
-                               start_time=run["start_time_s"], duration_s=run["duration_s"])
+        config_source = args.config if args.config else mode
+        run_interactive_viewer(
+            model,
+            data,
+            ctrl,
+            params,
+            config_source=config_source,
+            cli_overrides=cli_overrides,
+            watch=args.watch,
+            paused=run["paused"],
+            speed=run["speed"],
+            start_time=run["start_time_s"],
+            duration_s=run["duration_s"],
+        )
 
 
 if __name__ == "__main__":

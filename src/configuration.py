@@ -71,9 +71,12 @@ def config_path(name_or_path):
     candidate = Path(name_or_path)
     if candidate.suffix or candidate.exists():
         return candidate.resolve()
+    exp_file = CONFIG_DIR / "experiments" / f"{name_or_path}.json"
+    if exp_file.exists():
+        return exp_file.resolve()
     if name_or_path not in MODES:
         raise ValueError(f"Unknown experiment preset: {name_or_path}")
-    return CONFIG_DIR / "experiments" / f"{name_or_path}.json"
+    return exp_file
 
 
 def _number(value, label):
@@ -234,3 +237,77 @@ def save_resolved_config(params, output_dir, filename="resolved_config.json"):
     path = output_dir / filename
     path.write_text(json.dumps(params.to_config(), indent=2, allow_nan=False) + "\n")
     return path
+
+
+def get_config_dependencies(name_or_path):
+    """
+    Return a set of absolute Path objects for all configuration files involved
+    in loading this experiment (including base.json, extends chains, and profiles).
+    """
+    dependencies = set()
+    base_file = (CONFIG_DIR / "base.json").resolve()
+    if base_file.exists():
+        dependencies.add(base_file)
+
+    def _collect(candidate, stack=()):
+        try:
+            resolved = config_path(candidate).resolve()
+        except Exception:
+            resolved = Path(candidate).resolve()
+        if not resolved.exists() or resolved in stack:
+            return
+        dependencies.add(resolved)
+        try:
+            content = resolved.read_text(encoding="utf-8")
+            data = json.loads(content)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        parent = data.get("extends")
+        if parent and isinstance(parent, str):
+            _collect(resolved.parent / parent, (*stack, resolved))
+        for section in ("controller", "optimizer"):
+            ref = data.get(section)
+            if isinstance(ref, str):
+                sub_path = (resolved.parent / ref).resolve()
+                if sub_path.exists():
+                    dependencies.add(sub_path)
+
+    _collect(name_or_path)
+    if base_file.exists():
+        _collect(base_file)
+    return dependencies
+
+
+def apply_cli_overrides(params, overrides):
+    """Apply command-line overrides to a ThrowTrajectoryParams instance."""
+    if not overrides:
+        return params
+    for item in overrides.get("set", []):
+        if isinstance(item, (tuple, list)):
+            key, val = item
+        else:
+            key, val = item.split("=", 1)
+        if key in ("mode", "settings") or key not in vars(params):
+            raise ValueError(f"Unknown numeric parameter: {key}")
+        setattr(params, key, float(val))
+    run = params.settings["run"]
+    if overrides.get("duration_s") is not None:
+        run["duration_s"] = overrides["duration_s"]
+    if overrides.get("speed") is not None:
+        run["speed"] = overrides["speed"]
+    if overrides.get("start_time_s") is not None:
+        run["start_time_s"] = overrides["start_time_s"]
+    if overrides.get("paused") is not None:
+        run["paused"] = overrides["paused"]
+    if overrides.get("hold"):
+        run["hold_pose"] = True
+    if overrides.get("preview"):
+        run["preview"] = True
+    if run.get("preview"):
+        run.update(hold_pose=True, paused=True, start_time_s=0.0)
+    if overrides.get("max_evals") is not None:
+        params.settings["optimizer"]["cli_max_evals"] = overrides["max_evals"]
+    return params
+

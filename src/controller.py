@@ -38,7 +38,10 @@ class ThrowTrajectoryParams:
             config = merge_config(config, settings)
         if mode is not None:
             config["parameters"]["mode"] = mode
-        config["parameters"].update(overrides)
+        clean_overrides = {k: v for k, v in overrides.items() if not k.startswith("_")}
+        config["parameters"].update(clean_overrides)
+        if "_config_source" in overrides:
+            self._config_source = overrides["_config_source"]
         self._assign_config(validate_config(config))
 
     def _assign_config(self, config):
@@ -49,6 +52,7 @@ class ThrowTrajectoryParams:
     @classmethod
     def from_config(cls, name_or_path):
         instance = cls.__new__(cls)
+        instance._config_source = str(name_or_path)
         instance._assign_config(load_config(name_or_path))
         return instance
 
@@ -68,7 +72,7 @@ class ThrowTrajectoryParams:
     def to_config(self):
         result = deepcopy(self.settings)
         result["parameters"] = {name: deepcopy(value) for name, value in vars(self).items()
-                                if name != "settings"}
+                                if name != "settings" and not name.startswith("_")}
         return result
 
     def validate(self):
