@@ -4,6 +4,14 @@
 We can change starting position, joint targets, phase timings, control gains, optimizer settings,
 and more, through our own JSON config.
 
+## The Joints
+
+![Project Screenshot](./../assets/unitree_h1_2_joints.png)
+Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
+
+We also follow other artices/websitres for more reference such as follows.
+- <https://www.docs.quadruped.de/projects/h1/html/h1-2_overview.html>
+- <https://marketing.unitree.com/article/en/H1-2/User_Manual.html>
 
 <!-- ## Start with your own pose file -->
 ## BYOP: Bring your own pose

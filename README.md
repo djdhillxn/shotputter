@@ -63,9 +63,11 @@ then describe the latter techniques that we have try that require knowledge of t
 ```bash
 python inspect_h1.py 
 ```
-This creates the file [h1_2_robot](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot.
-We also create this summary overview markdown file with details we obtain from above for body mass, inertia, the 51 joints and their corresponding actuator limits, velocity bounds, and some commnets.
-The summary is [here.](docs/h1_2_summary.md)
+This summary overview markdown file [h1_2_summary.md](docs/h1_2_summary.md) is created using above script having details we obtain from MuJoCo H1-2 model for body mass, inertia, the 51 joints and their corresponding actuator limits, velocity bounds, and some commnets.
+This script also creates the file [h1_2_model_audit.json](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot.
+
+We describe in rigorous detail about the humanoid and its joints here in the 
+[configs/README.md](configs/README.md).
 
 <!-- | [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing | -->
 
