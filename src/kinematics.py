@@ -129,6 +129,12 @@ class H1Kinematics:
         self.right_foot_geom_id = mujoco.mj_name2id(
             model, mujoco.mjtObj.mjOBJ_GEOM, "right_foot_collision"
         )
+        self.left_foot_site_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_SITE, "left_foot_site"
+        )
+        self.right_foot_site_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_SITE, "right_foot_site"
+        )
 
         self._jacp = np.zeros((3, model.nv))
         self._jacr = np.zeros((3, model.nv))
@@ -150,6 +156,28 @@ class H1Kinematics:
             self.model, self.data, self._jacp, self._jacr, self.right_hand_site_id
         )
         return self._jacp.copy(), self._jacr.copy()
+
+    def get_left_foot_jacobian(self):
+        """Return (J_linear, J_angular) each of shape (3, nv) for the left foot sole center."""
+        jacp = np.zeros((3, self.model.nv))
+        jacr = np.zeros((3, self.model.nv))
+        if self.left_foot_site_id >= 0:
+            mujoco.mj_jacSite(self.model, self.data, jacp, jacr, self.left_foot_site_id)
+        else:
+            sole_pt = self.data.xpos[self.left_foot_body_id] + self.data.xmat[self.left_foot_body_id].reshape(3, 3) @ np.array([0.04, 0.0, -0.048])
+            mujoco.mj_jac(self.model, self.data, jacp, jacr, sole_pt, self.left_foot_body_id)
+        return jacp, jacr
+
+    def get_right_foot_jacobian(self):
+        """Return (J_linear, J_angular) each of shape (3, nv) for the right foot sole center."""
+        jacp = np.zeros((3, self.model.nv))
+        jacr = np.zeros((3, self.model.nv))
+        if self.right_foot_site_id >= 0:
+            mujoco.mj_jacSite(self.model, self.data, jacp, jacr, self.right_foot_site_id)
+        else:
+            sole_pt = self.data.xpos[self.right_foot_body_id] + self.data.xmat[self.right_foot_body_id].reshape(3, 3) @ np.array([0.04, 0.0, -0.048])
+            mujoco.mj_jac(self.model, self.data, jacp, jacr, sole_pt, self.right_foot_body_id)
+        return jacp, jacr
 
     def get_right_hand_state(self):
         """Return (pos_world, vel_world) of `right_hand_site` using FK and J_p(q) * qdot."""

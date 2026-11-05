@@ -553,18 +553,22 @@ class WholeBodyShotPutController:
             wb_vel = (wb_com - self.prev_wb_com) / dt
         self.prev_wb_com = wb_com.copy()
 
-        bias_all = self.dynamics.get_bias_forces()[self.kinematics.act_dof_adr]
-        tau_ff = np.zeros(self.nu)
-        # Upper-body + dexterous fingers gravity & Coriolis compensation (actuators 12..50)
-        tau_ff[12:] = bias_all[12:]
-        if not self.released:
-            tau_shot_comp = self.dynamics.compute_shot_gravity_joint_torques()
-            tau_ff[12:] += tau_shot_comp[12:]
-        # Stance knee & hip pitch gravity compensation
-        tau_ff[1] = bias_all[1]
-        tau_ff[3] = bias_all[3]
-        tau_ff[7] = bias_all[7]
-        tau_ff[9] = bias_all[9]
+        if params.mode == "pelvis_supported":
+            bias_all = self.dynamics.get_bias_forces()[self.kinematics.act_dof_adr]
+            tau_ff = np.zeros(self.nu)
+            tau_ff[12:] = bias_all[12:]
+            if not self.released:
+                tau_shot_comp = self.dynamics.compute_shot_gravity_joint_torques()
+                tau_ff[12:] += tau_shot_comp[12:]
+            tau_ff[1] = bias_all[1]
+            tau_ff[3] = bias_all[3]
+            tau_ff[7] = bias_all[7]
+            tau_ff[9] = bias_all[9]
+        else:
+            tau_ff = self.dynamics.compute_contact_consistent_static_torques(
+                support_ratio=current_support_ratio,
+                include_shot=not self.released,
+            )
 
         # 4. Joint PD + Phase-Aware CoM ankle/hip balance regulator
         # kp corrects angle error; kd corrects speed error; tau_ff offsets load.

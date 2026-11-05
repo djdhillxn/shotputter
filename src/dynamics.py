@@ -73,6 +73,149 @@ class H1Dynamics:
         tau_full = -jacp.T @ f_grav
         return tau_full[self.kinematics.act_dof_adr].copy()
 
+    def compute_contact_consistent_static_torques(
+        self,
+        support_ratio=0.5,
+        include_shot=True,
+        mu=0.8,
+        x_cop_margin=0.08,
+        y_cop_margin=0.03,
+    ):
+        """
+        Compute contact-consistent static feedforward joint torques for the floating-base
+        humanoid by solving:
+          S^T * tau + J_c^T * f = g(q)
+
+        Floating-base rows (0..5) enforce whole-body static equilibrium:
+          G * w = g_base
+        where G = [G_L, G_R] is the contact grasp matrix. Actuated joint torques are then:
+          tau_ff = g_total[act_dof_adr] - tau_contact[act_dof_adr]
+
+        Parameters:
+          support_ratio: fraction of vertical weight on the left (front) foot in [0, 1].
+                         0.0 = single support on right foot; 1.0 = single support on left foot.
+          include_shot: whether to include the 7.26 kg shot put gravity load at the right hand.
+          mu: Coulomb friction coefficient limit.
+          x_cop_margin: foot sole forward/backward CoP limit (m) relative to sole center.
+          y_cop_margin: foot sole lateral CoP limit (m) relative to sole center.
+        """
+        bias = self.get_bias_forces()
+        if include_shot:
+            jacp_h, _ = self.kinematics.get_right_hand_jacobian()
+            f_grav = np.array([0.0, 0.0, -self.SHOT_MASS_KG * 9.81])
+            g_shot = -jacp_h.T @ f_grav
+            g_total = bias + g_shot
+        else:
+            g_total = bias.copy()
+
+        g_base = g_total[0:6]
+
+        jacp_l, jacr_l = self.kinematics.get_left_foot_jacobian()
+        jacp_r, jacr_r = self.kinematics.get_right_foot_jacobian()
+
+        G_L = np.hstack([jacp_l[:, 0:6].T, jacr_l[:, 0:6].T])
+        G_R = np.hstack([jacp_r[:, 0:6].T, jacr_r[:, 0:6].T])
+        G = np.hstack([G_L, G_R])
+
+        sr = float(np.clip(support_ratio if support_ratio is not None else 0.5, 0.0, 1.0))
+        fz_tot = float(g_base[2])
+
+        if sr <= 1e-4:
+            # Single support: right foot only
+            try:
+                w_R = np.linalg.solve(G_R, g_base)
+            except np.linalg.LinAlgError:
+                w_R = np.linalg.pinv(G_R) @ g_base
+            w_L = np.zeros(6)
+            w = np.concatenate([w_L, w_R])
+        elif sr >= 1.0 - 1e-4:
+            # Single support: left foot only
+            try:
+                w_L = np.linalg.solve(G_L, g_base)
+            except np.linalg.LinAlgError:
+                w_L = np.linalg.pinv(G_L) @ g_base
+            w_R = np.zeros(6)
+            w = np.concatenate([w_L, w_R])
+        else:
+            # Double support
+            w_des = np.zeros(12)
+            w_des[2] = sr * fz_tot
+            w_des[8] = (1.0 - sr) * fz_tot
+
+            diag_w = np.array([
+                1.0, 1.0, 0.01, 20.0, 20.0, 20.0,
+                1.0, 1.0, 0.01, 20.0, 20.0, 20.0,
+            ])
+            W = np.diag(diag_w)
+
+            # Fast analytic KKT solve
+            KKT = np.block([[W, G.T], [G, np.zeros((6, 6))]])
+            rhs = np.concatenate([W @ w_des, g_base])
+            try:
+                sol = np.linalg.solve(KKT, rhs)
+                w = sol[:12]
+            except np.linalg.LinAlgError:
+                w = np.linalg.pinv(G) @ g_base
+
+            # Check if KKT solution satisfies normal force and CoP limits
+            fz_l, fz_r = w[2], w[8]
+            valid = (fz_l >= 0.0) and (fz_r >= 0.0)
+            if valid:
+                if fz_l > 1.0:
+                    valid = valid and (abs(w[3]) <= y_cop_margin * fz_l) and (abs(w[4]) <= x_cop_margin * fz_l)
+                if fz_r > 1.0:
+                    valid = valid and (abs(w[9]) <= y_cop_margin * fz_r) and (abs(w[10]) <= x_cop_margin * fz_r)
+
+            if not valid:
+                def cost(x):
+                    diff = x - w_des
+                    return 0.5 * float(np.dot(diag_w * diff, diff))
+
+                def grad(x):
+                    return diag_w * (x - w_des)
+
+                eq_cons = {'type': 'eq', 'fun': lambda x: G @ x - g_base, 'jac': lambda x: G}
+
+                def ineq_fun(x):
+                    flz = x[2]
+                    frz = x[8]
+                    return np.array([
+                        flz,
+                        frz,
+                        mu * flz - abs(x[0]),
+                        mu * flz - abs(x[1]),
+                        y_cop_margin * flz - abs(x[3]),
+                        x_cop_margin * flz - abs(x[4]),
+                        mu * frz - abs(x[6]),
+                        mu * frz - abs(x[7]),
+                        y_cop_margin * frz - abs(x[9]),
+                        x_cop_margin * frz - abs(x[10]),
+                    ])
+
+                ineq_dict = {'type': 'ineq', 'fun': ineq_fun}
+                bounds = [(None, None)] * 12
+                bounds[2] = (0.0, None)
+                bounds[8] = (0.0, None)
+
+                import scipy.optimize
+                res = scipy.optimize.minimize(
+                    cost, w, jac=grad, constraints=[eq_cons, ineq_dict], bounds=bounds, method='SLSQP',
+                    options={'maxiter': 50, 'ftol': 1e-4}
+                )
+                if res.success:
+                    w = res.x
+
+            w_L = w[:6]
+            w_R = w[6:]
+
+        J_L = np.vstack([jacp_l, jacr_l])
+        J_R = np.vstack([jacp_r, jacr_r])
+        tau_contact = J_L.T @ w_L + J_R.T @ w_R
+
+        act_dofs = self.kinematics.act_dof_adr
+        tau_ff = g_total[act_dofs] - tau_contact[act_dofs]
+        return tau_ff
+
     def get_foot_contact_summary(self):
         """
         Inspect all active MuJoCo contacts (`data.contact[:data.ncon]`), extract
