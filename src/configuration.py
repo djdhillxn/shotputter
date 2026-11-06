@@ -117,6 +117,11 @@ def _validate_tree(data, template, label):
                 raise ValueError(f"{field} must be true or false")
         elif isinstance(expected, (int, float)):
             _number(value, field)
+        elif isinstance(expected, (list, tuple)):
+            if not isinstance(value, (list, tuple)):
+                raise ValueError(f"{field} must be a list")
+            for item in value:
+                _number(item, f"{field} item")
         elif isinstance(expected, str) and not isinstance(value, str):
             raise ValueError(f"{field} must be a string")
 
@@ -141,8 +146,12 @@ def validate_config(config):
     for section in ("controller", "run", "initial_base"):
         _validate_tree(config[section], defaults[section], section)
     base = config["initial_base"]
-    if base["align_foot"] not in ("auto", "left", "right", "lowest", "none"):
+    if base.get("align_foot") is not None and base["align_foot"] not in ("auto", "left", "right", "lowest", "none"):
         raise ValueError("initial_base.align_foot must be auto, left, right, lowest, or none")
+    if base.get("ground_datum") is not None and base["ground_datum"] not in ("pelvis", "right_foot", "left_foot"):
+        raise ValueError("initial_base.ground_datum must be pelvis, right_foot, or left_foot")
+    if base.get("left_contact_mode") is not None and base["left_contact_mode"] not in ("flat", "toe"):
+        raise ValueError("initial_base.left_contact_mode must be flat or toe")
     run = config["run"]
     for key in ("duration_s", "rollout_duration_s", "comparison_duration_s", "speed"):
         if run[key] <= 0:
@@ -163,7 +172,7 @@ def validate_config(config):
             raise ValueError(f"waypoint[{i}] must be an object")
         _known_keys(wp, ("name", "time_s", "duration_s", "hold_duration_s", "transition_duration_s",
                          "posture", "velocity", "acceleration", "support_ratio"), f"waypoint[{i}]")
-        if "support_ratio" in wp:
+        if "support_ratio" in wp and wp["support_ratio"] is not None and wp["support_ratio"] != "auto":
             _number(wp["support_ratio"], f"waypoint[{i}].support_ratio")
         for section in ("posture", "velocity", "acceleration"):
             if section in wp:

@@ -577,6 +577,35 @@
       font-weight: 500;
       font-family: var(--font-mono);
     }
+    .support-auto-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #047857;
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      padding: 2px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.02em;
+    }
+    .support-mode-toggle {
+      font-size: 9px;
+      font-weight: 600;
+      padding: 1px 6px;
+      background: #f1f5f9;
+      color: #475569;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      cursor: pointer;
+      line-height: 1.3;
+      transition: all 0.15s ease;
+    }
+    .support-mode-toggle:hover {
+      background: #e2e8f0;
+      color: #1e293b;
+    }
     .support-l-tag {
       color: #2563eb;
       font-weight: 700;
@@ -1222,7 +1251,8 @@
       <label style="display:flex; align-items:center; gap:6px; font-weight:600; font-size:12px;">
         Config:
         <select id="configSelect" class="input-select" title="Select Experiment Configuration">
-          <option value="configs/experiments/the_standing_technique.json" selected>the_standing_technique.json (Active)</option>
+          <option value="configs/experiments/new_start.json" selected>new_start.json (Template)</option>
+          <option value="configs/experiments/the_standing_technique.json">the_standing_technique.json (Active)</option>
           <option value="configs/experiments/optimized_glide.json">optimized_glide.json</option>
           <option value="configs/experiments/glide.json">glide.json</option>
           <option value="configs/experiments/full_body.json">full_body.json</option>
@@ -1285,7 +1315,49 @@
       </div>
       <div class="base-config-body" id="baseConfigBody">
         <div class="base-grid">
-          <!-- Item 1: Forward X -->
+          <!-- Item 1: Grounding Datum -->
+          <div class="base-field">
+            <div class="base-field-label">
+              <span>Grounding Datum (<code style="font-size:10px;">ground_datum</code>)</span>
+              <span class="base-hint">Kinematic datum</span>
+            </div>
+            <select id="selectGroundDatum" class="input-select" style="width: 100%; font-weight: 600;">
+              <option value="right_foot">right_foot: ⚡ Foot-Up Datum (Right Flat, Natural 3D Pelvis)</option>
+              <option value="pelvis">pelvis: Pelvis-First Datum (Legacy Level Pelvis)</option>
+              <option value="left_foot">left_foot: Ground Left Foot</option>
+            </select>
+            <div class="base-field-subtext" id="groundDatumDesc">Right foot is the master reference at z=0. Pelvis height, roll (+2.3°), and pitch (-1.7°) are naturally derived in 3D.</div>
+          </div>
+
+          <!-- Item 2: Left Brace Contact Mode -->
+          <div class="base-field">
+            <div class="base-field-label">
+              <span>Left Brace Mode (<code style="font-size:10px;">left_contact_mode</code>)</span>
+              <span class="base-hint">Brace contact geometry</span>
+            </div>
+            <select id="selectLeftContactMode" class="input-select" style="width: 100%; font-weight: 600;">
+              <option value="toe">toe: ⚡ Athletic Brace (Toe Kiss at z=0, Elevated Heel)</option>
+              <option value="flat">flat: Full Planar Sole</option>
+            </select>
+            <div class="base-field-subtext" id="leftContactDesc">Left foot acts as an athletic brace on the ball of the foot with an elevated heel.</div>
+          </div>
+
+          <!-- Item 3: Right Stance Foot Placement -->
+          <div class="base-field">
+            <div class="base-field-label">
+              <span>Stance Foot Placement (X, Y in m)</span>
+              <span class="base-hint">Ring coordinates</span>
+            </div>
+            <div class="base-input-group">
+              <span class="unit-label">X:</span>
+              <input type="number" id="inputRightFootX" step="0.02" class="base-num-input" value="-0.28" style="width: 75px;" />
+              <span class="unit-label">Y:</span>
+              <input type="number" id="inputRightFootY" step="0.02" class="base-num-input" value="-0.15" style="width: 75px;" />
+            </div>
+            <div class="base-field-subtext">Coordinates of the stance foot in the throwing ring</div>
+          </div>
+
+          <!-- Item 4: Forward X -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Pelvis Forward X (m)</span>
@@ -1299,7 +1371,7 @@
             <div class="base-field-subtext" id="pelvisXDistance">Distance to Toe Board: <strong>1.0675 m</strong></div>
           </div>
 
-          <!-- Item 2: Lateral Y -->
+          <!-- Item 5: Lateral Y -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Pelvis Lateral Y (m)</span>
@@ -1313,10 +1385,10 @@
             <div class="base-field-subtext">Lateral offset inside circle</div>
           </div>
 
-          <!-- Item 3: Pelvis Yaw Orientation -->
+          <!-- Item 6: Pelvis Yaw Orientation -->
           <div class="base-field base-field-wide">
             <div class="base-field-label">
-              <span>Pelvis Initial Yaw Orientation</span>
+              <span>Stance / Pelvis Initial Yaw Orientation</span>
               <span class="base-hint">Rotation about vertical Z axis</span>
             </div>
             <div class="base-yaw-controls">
@@ -1336,22 +1408,22 @@
             <div class="base-field-subtext" id="pelvisYawDesc">Facing sideways to right (-Y), left side toward sector</div>
           </div>
 
-          <!-- Item 4: Grounded Foot Alignment (align_foot) -->
+          <!-- Item 7: Grounded Foot Alignment (align_foot) -->
           <div class="base-field">
             <div class="base-field-label">
-              <span>Grounded Foot Datum (<code style="font-size:10px;">align_foot</code>)</span>
-              <span class="base-hint">Floor contact reference (z=0)</span>
+              <span>Legacy Foot Alignment (<code style="font-size:10px;">align_foot</code>)</span>
+              <span class="base-hint">Used for pelvis datum</span>
             </div>
             <select id="selectAlignFoot" class="input-select" style="width: 100%; font-weight: 600;">
-              <option value="right">right: Ground Right Foot (Foundation at z=0)</option>
-              <option value="lowest">lowest: Lowest Foot Point (Auto-level both)</option>
-              <option value="left">left: Ground Left Foot (Left sole at z=0)</option>
+              <option value="right">right: Ground Right Foot</option>
+              <option value="lowest">lowest: Lowest Foot Point</option>
+              <option value="left">left: Ground Left Foot</option>
               <option value="none">none: Disable Ground Leveling</option>
             </select>
-            <div class="base-field-subtext" id="alignFootDesc">Right foot sole is resting flush on the floor taking body weight.</div>
+            <div class="base-field-subtext" id="alignFootDesc">Floor leveling reference when pelvis is the primary datum.</div>
           </div>
 
-          <!-- Item 5: Height Offset -->
+          <!-- Item 8: Height Offset -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Ground Height Offset (m)</span>
@@ -1591,444 +1663,47 @@
       { id: 51, name: "R_pinky_intermediate_joint", label: "R Pinky Inter", category: "hands", side: "right", axis: "[0,0,1]", min: 0.00, max: 1.70, default: 0.0 }
     ];
 
-    // Embedded default configuration (the_standing_technique.json)
-    const EMBEDDED_STANDING_TECHNIQUE = {
+    // Minimal offline starter template (used only when opened directly via file:// without server)
+    const STARTER_TEMPLATE = {
       "extends": "../base.json",
-      "description": "The Standing Technique: Coordinated athletic delivery with wide flared stance, Stage 1 right foot pivot to -90\u00b0, Stage 2 left foot turn toward +x, pelvis rotation, and natural halfway torso twist.",
+      "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
       "controller": {
         "balance": {
-          "neutral_forward_offset_m": 0
+          "neutral_forward_offset_m": 0.0
         }
       },
       "parameters": {
-        "initial_pelvis_x_m": 0
+        "initial_pelvis_x_m": -0.2
       },
       "initial_base": {
-        "pelvis_y_m": 0,
-        "pelvis_yaw_rad": -1.5707963267948966,
-        "height_offset_m": 0,
-        "align_foot": "lowest"
+        "pelvis_y_m": 0.0,
+        "pelvis_yaw_rad": 0.0,
+        "height_offset_m": 0.0,
+        "align_foot": "lowest",
+        "ground_datum": "pelvis"
       },
       "waypoints": [
         {
-          "name": "initial_wide_flared_t0.0",
-          "hold_duration_s": 0.5,
-          "support_ratio": 0.2,
+          "name": "initial_toe_stand_t0.0",
+          "hold_duration_s": 1.0,
           "posture": {
-            "left_hip_yaw_joint": -0.43,
-            "left_hip_pitch_joint": -0.25,
-            "left_hip_roll_joint": 0.267,
-            "left_knee_joint": 0.726,
-            "left_ankle_pitch_joint": -0.2943,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3053,
-            "right_ankle_roll_joint": 0.0002,
-            "torso_joint": -0.762,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.2,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "initial_wide_flared_t1.0",
-          "hold_duration_s": 0.5,
-          "support_ratio": 0.2,
-          "posture": {
-            "left_hip_yaw_joint": -0.43,
-            "left_hip_pitch_joint": -0.25,
-            "left_hip_roll_joint": 0.267,
-            "left_knee_joint": 0.726,
-            "left_ankle_pitch_joint": -0.2943,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3052,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": -0.762,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "turning_left_foot_y_torso_1.4",
-          "hold_duration_s": 0.5,
-          "support_ratio": 0.2,
-          "posture": {
-            "left_hip_yaw_joint": 0.43,
-            "left_hip_pitch_joint": -0.249,
-            "left_hip_roll_joint": 0.267,
-            "left_knee_joint": 0.726,
-            "left_ankle_pitch_joint": -0.2942,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3052,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": -0.341,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "left_ankle_pitch_aligning_t1.80",
-          "hold_duration_s": 0.4,
-          "support_ratio": 0.2,
-          "posture": {
-            "left_hip_yaw_joint": 0.43,
-            "left_hip_pitch_joint": -0.249,
-            "left_hip_roll_joint": 0.2671,
-            "left_knee_joint": 0.711,
-            "left_ankle_pitch_joint": 0.0597,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3052,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": 0.071,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "shifting_weight_t1.80_copy",
-          "hold_duration_s": 5,
-          "support_ratio": 0.95,
-          "posture": {
-            "left_hip_yaw_joint": 0.43,
-            "left_hip_pitch_joint": -0.249,
-            "left_hip_roll_joint": 0.4003,
-            "left_knee_joint": 0.549,
-            "left_ankle_pitch_joint": 0.5227,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3052,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": 0.196,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "turning_right_foot_t2.00",
-          "hold_duration_s": 0.2,
-          "support_ratio": 0.95,
-          "posture": {
-            "left_hip_yaw_joint": 0.43,
-            "left_hip_pitch_joint": -0.249,
-            "left_hip_roll_joint": 0.4003,
-            "left_knee_joint": 0.958,
-            "left_ankle_pitch_joint": -0.1973,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": 0.43,
-            "right_hip_pitch_joint": -0.391,
-            "right_hip_roll_joint": -0.072,
-            "right_knee_joint": 0.725,
-            "right_ankle_pitch_joint": -0.3052,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": 0.348,
-            "left_shoulder_pitch_joint": -0.269,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "shifting_weight_t1.6",
-          "hold_duration_s": 0.2,
-          "support_ratio": 0.95,
-          "posture": {
-            "left_hip_yaw_joint": -0.43,
-            "left_hip_pitch_joint": -0.25,
-            "left_hip_roll_joint": 0.264,
-            "left_knee_joint": 0.958,
-            "left_ankle_pitch_joint": 0.2307,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.43,
-            "right_hip_pitch_joint": -0.25,
-            "right_hip_roll_joint": 0.077,
-            "right_knee_joint": 0.52,
-            "right_ankle_pitch_joint": -0.3443,
-            "right_ankle_roll_joint": 0.0062,
-            "torso_joint": 2.35,
-            "left_shoulder_pitch_joint": -0.263,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_yaw_joint": -0.781
-          }
-        },
-        {
-          "name": "initial_wide_flared_next",
-          "transition_duration_s": 0.25,
-          "support_ratio": 0.5,
-          "posture": {
-            "left_hip_yaw_joint": 0.7854,
-            "left_hip_pitch_joint": -0.25,
-            "left_hip_roll_joint": 0.04,
-            "left_knee_joint": 0.27,
-            "left_ankle_pitch_joint": -0.02,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": -0.7854,
-            "right_hip_pitch_joint": -0.25,
-            "right_hip_roll_joint": -0.04,
-            "right_knee_joint": 0.27,
-            "right_ankle_pitch_joint": -0.02,
-            "right_ankle_roll_joint": 0.04,
-            "torso_joint": 0,
-            "left_shoulder_pitch_joint": 0,
-            "left_shoulder_roll_joint": 1.57,
-            "left_shoulder_yaw_joint": 0,
-            "left_elbow_joint": 1.57,
-            "left_wrist_roll_joint": 0,
-            "left_wrist_pitch_joint": 0,
-            "left_wrist_yaw_joint": 0,
-            "L_thumb_proximal_yaw_joint": 0,
-            "L_thumb_proximal_pitch_joint": 0,
-            "L_thumb_intermediate_joint": 0,
-            "L_thumb_distal_joint": 0,
-            "L_index_proximal_joint": 0,
-            "L_index_intermediate_joint": 0,
-            "L_middle_proximal_joint": 0,
-            "L_middle_intermediate_joint": 0,
-            "L_ring_proximal_joint": 0,
-            "L_ring_intermediate_joint": 0,
-            "L_pinky_proximal_joint": 0,
-            "L_pinky_intermediate_joint": 0,
-            "right_shoulder_pitch_joint": -1.446,
-            "right_shoulder_roll_joint": -0.158,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.95,
-            "right_wrist_roll_joint": -1.195,
-            "right_wrist_pitch_joint": 0,
-            "right_wrist_yaw_joint": -0.781,
-            "R_thumb_proximal_yaw_joint": 0,
-            "R_thumb_proximal_pitch_joint": 0,
-            "R_thumb_intermediate_joint": 0,
-            "R_thumb_distal_joint": 0,
-            "R_index_proximal_joint": 0,
-            "R_index_intermediate_joint": 0,
-            "R_middle_proximal_joint": 0,
-            "R_middle_intermediate_joint": 0,
-            "R_ring_proximal_joint": 0,
-            "R_ring_intermediate_joint": 0,
-            "R_pinky_proximal_joint": 0,
-            "R_pinky_intermediate_joint": 0
-          }
-        },
-        {
-          "name": "stage1_right_foot_pivot",
-          "transition_duration_s": 0.5,
-          "support_ratio": 0.85,
-          "posture": {
-            "left_hip_yaw_joint": 0.7854,
-            "left_hip_pitch_joint": -0.27,
-            "left_hip_roll_joint": 0.04,
-            "left_knee_joint": 0.31,
-            "left_ankle_pitch_joint": -0.04,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": 0,
-            "right_hip_pitch_joint": -0.15,
-            "right_hip_roll_joint": -0.04,
-            "right_knee_joint": 0.35,
-            "right_ankle_pitch_joint": -0.05,
-            "right_ankle_roll_joint": 0.04,
-            "torso_joint": 0.05,
-            "left_shoulder_roll_joint": 1.57,
-            "left_elbow_joint": 1.57,
-            "right_shoulder_pitch_joint": -1.378,
-            "right_shoulder_roll_joint": -1.08,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.848
-          }
-        },
-        {
-          "name": "stage1_right_foot_plant",
-          "transition_duration_s": 0.2,
-          "support_ratio": 0.5,
-          "posture": {
-            "left_hip_yaw_joint": 0.7854,
-            "left_hip_pitch_joint": -0.25,
-            "left_hip_roll_joint": 0.04,
-            "left_knee_joint": 0.27,
-            "left_ankle_pitch_joint": -0.02,
-            "left_ankle_roll_joint": -0.04,
-            "right_hip_yaw_joint": 0,
-            "right_hip_pitch_joint": -0.15,
-            "right_hip_roll_joint": 0,
-            "right_knee_joint": 0.3,
-            "right_ankle_pitch_joint": -0.15,
-            "right_ankle_roll_joint": 0,
-            "torso_joint": 0.1,
-            "left_shoulder_roll_joint": 1.57,
-            "left_elbow_joint": 1.57,
-            "right_shoulder_pitch_joint": -1.378,
-            "right_shoulder_roll_joint": -1.08,
-            "right_shoulder_yaw_joint": -0.399,
-            "right_elbow_joint": -0.848
-          }
-        },
-        {
-          "name": "stage2_left_foot_turn_and_torso",
-          "transition_duration_s": 0.4,
-          "support_ratio": 0.15,
-          "posture": {
-            "right_hip_yaw_joint": 0,
-            "right_hip_pitch_joint": -0.22,
-            "right_hip_roll_joint": 0.04,
-            "right_knee_joint": 0.32,
-            "right_ankle_pitch_joint": -0.1,
-            "right_ankle_roll_joint": -0.01,
-            "left_hip_yaw_joint": 1.4,
-            "left_hip_pitch_joint": -0.15,
-            "left_hip_roll_joint": 0,
-            "left_knee_joint": 0.36,
+            "left_hip_yaw_joint": 0.0,
+            "left_hip_pitch_joint": -0.20,
+            "left_hip_roll_joint": 0.0,
+            "left_knee_joint": 0.30,
             "left_ankle_pitch_joint": 0.05,
-            "left_ankle_roll_joint": 0.1262,
-            "torso_joint": 0.65,
-            "left_shoulder_pitch_joint": 0.2,
-            "left_shoulder_roll_joint": 0.9,
-            "left_shoulder_yaw_joint": 0.3,
-            "left_elbow_joint": 1.3,
-            "right_shoulder_pitch_joint": -1.35,
-            "right_shoulder_roll_joint": -0.95,
-            "right_shoulder_yaw_joint": -0.35,
-            "right_elbow_joint": -0.85
-          }
-        },
-        {
-          "name": "stage2_delivery_brace_plant",
-          "transition_duration_s": 0.2,
-          "support_ratio": 0.5,
-          "posture": {
-            "right_hip_yaw_joint": 0,
-            "right_hip_pitch_joint": -0.245,
-            "right_hip_roll_joint": 0.04,
-            "right_knee_joint": 0.19,
-            "right_ankle_pitch_joint": 0.01,
-            "right_ankle_roll_joint": -0.01,
-            "left_hip_yaw_joint": 1.4,
-            "left_hip_pitch_joint": -0.245,
-            "left_hip_roll_joint": -0.04,
-            "left_knee_joint": 0.19,
-            "left_ankle_pitch_joint": 0.01,
-            "left_ankle_roll_joint": 0.1602,
-            "torso_joint": 0.65,
-            "left_shoulder_pitch_joint": 0.2,
-            "left_shoulder_roll_joint": 0.9,
-            "left_shoulder_yaw_joint": 0.3,
-            "left_elbow_joint": 1.3,
-            "right_shoulder_pitch_joint": -1.35,
-            "right_shoulder_roll_joint": -0.95,
-            "right_shoulder_yaw_joint": -0.35,
-            "right_elbow_joint": -0.85
-          }
-        },
-        {
-          "name": "a_random_name",
-          "transition_duration_s": 0.5,
-          "support_ratio": 0.85,
-          "posture": {
-            "right_hip_yaw_joint": 0.78,
-            "right_hip_pitch_joint": -0.245,
-            "right_hip_roll_joint": 0.04,
-            "right_knee_joint": 0.19,
-            "right_ankle_pitch_joint": 0.1,
-            "right_ankle_roll_joint": -0.01,
-            "left_hip_yaw_joint": 1.4,
-            "left_hip_pitch_joint": -0.245,
-            "left_hip_roll_joint": -0.04,
-            "left_knee_joint": 0.19,
-            "left_ankle_pitch_joint": 0.01,
-            "left_ankle_roll_joint": 0.1912,
-            "torso_joint": 0.65,
-            "left_shoulder_pitch_joint": 0.2,
-            "left_shoulder_roll_joint": 0.9,
-            "left_shoulder_yaw_joint": 0.3,
-            "left_elbow_joint": 1.3,
+            "left_ankle_roll_joint": 0.0,
+            "right_hip_yaw_joint": 0.0,
+            "right_hip_pitch_joint": -0.20,
+            "right_hip_roll_joint": 0.0,
+            "right_knee_joint": 0.30,
+            "right_ankle_pitch_joint": 0.05,
+            "right_ankle_roll_joint": 0.0,
+            "torso_joint": 0.0,
+            "left_shoulder_pitch_joint": 0.0,
+            "left_shoulder_roll_joint": 0.3,
+            "left_shoulder_yaw_joint": 0.0,
+            "left_elbow_joint": 0.5,
             "right_shoulder_pitch_joint": -1.35,
             "right_shoulder_roll_joint": -0.95,
             "right_shoulder_yaw_joint": -0.35,
@@ -2037,9 +1712,9 @@
         }
       ],
       "run": {
-        "duration_s": 3.5,
+        "duration_s": 2.0,
         "paused": false,
-        "speed": 0.5,
+        "speed": 1.0,
         "release_shot": false,
         "camera_azimuth_deg": 45
       }
@@ -2048,8 +1723,8 @@
     // =========================================================================
     // APPLICATION STATE
     // =========================================================================
-    let currentConfig = JSON.parse(JSON.stringify(EMBEDDED_STANDING_TECHNIQUE));
-    let currentFilePath = "configs/experiments/the_standing_technique.json";
+    let currentConfig = JSON.parse(JSON.stringify(STARTER_TEMPLATE));
+    let currentFilePath = "configs/experiments/new_start.json";
     let isServerConnected = false;
     let selectedCategory = "active";
     let searchQuery = "";
@@ -2172,12 +1847,32 @@
       const params = currentConfig.parameters || {};
       const base = currentConfig.initial_base || {};
 
+      const groundDatum = base.ground_datum || "right_foot";
+      const leftContactMode = base.left_contact_mode || "toe";
+      const rfPos = Array.isArray(base.right_foot_pos) ? base.right_foot_pos : [-0.28, -0.15, 0.045];
+      const rfX = rfPos[0] !== undefined ? Number(rfPos[0]) : -0.28;
+      const rfY = rfPos[1] !== undefined ? Number(rfPos[1]) : -0.15;
+
       const x = params.initial_pelvis_x_m !== undefined ? Number(params.initial_pelvis_x_m) : 0.0;
       const y = base.pelvis_y_m !== undefined ? Number(base.pelvis_y_m) : 0.0;
-      const yawRad = base.pelvis_yaw_rad !== undefined ? Number(base.pelvis_yaw_rad) : -1.5707963267948966;
+      const yawRad = (groundDatum === "right_foot" && base.right_foot_yaw_rad !== undefined)
+        ? Number(base.right_foot_yaw_rad)
+        : (base.pelvis_yaw_rad !== undefined ? Number(base.pelvis_yaw_rad) : -1.5707963267948966);
       const yawDeg = (yawRad * 180.0 / Math.PI);
       const align = base.align_foot || "lowest";
       const heightOff = base.height_offset_m !== undefined ? Number(base.height_offset_m) : 0.0;
+
+      const selectGround = document.getElementById("selectGroundDatum");
+      if (selectGround) selectGround.value = groundDatum;
+
+      const selectLeft = document.getElementById("selectLeftContactMode");
+      if (selectLeft) selectLeft.value = leftContactMode;
+
+      const inputRfX = document.getElementById("inputRightFootX");
+      if (inputRfX && document.activeElement !== inputRfX) inputRfX.value = rfX.toFixed(2);
+
+      const inputRfY = document.getElementById("inputRightFootY");
+      if (inputRfY && document.activeElement !== inputRfY) inputRfY.value = rfY.toFixed(2);
 
       const inputX = document.getElementById("inputPelvisX");
       if (inputX && document.activeElement !== inputX) inputX.value = x.toFixed(2);
@@ -2197,8 +1892,30 @@
       const inputHeight = document.getElementById("inputHeightOffset");
       if (inputHeight && document.activeElement !== inputHeight) inputHeight.value = heightOff.toFixed(3);
 
+      // Update descriptions
+      const elDatumDesc = document.getElementById("groundDatumDesc");
+      if (elDatumDesc) {
+        if (groundDatum === "right_foot") {
+          elDatumDesc.innerHTML = `<strong>Right foot is master reference at z=0</strong>. Pelvis height, roll (+2.3°), and pitch (-1.7°) are naturally derived in 3D.`;
+        } else if (groundDatum === "pelvis") {
+          elDatumDesc.innerHTML = `Pelvis is primary datum with fixed level orientation. Feet are dropped until floor contact.`;
+        } else if (groundDatum === "left_foot") {
+          elDatumDesc.innerHTML = `Left foot is primary datum at z=0.`;
+        }
+      }
+
+      const elLeftDesc = document.getElementById("leftContactDesc");
+      if (elLeftDesc) {
+        if (leftContactMode === "toe") {
+          elLeftDesc.innerHTML = `Athletic brace: <strong>Toe point kiss at z=0</strong>, heel naturally elevated (+1.5 cm).`;
+        } else {
+          elLeftDesc.innerHTML = `Left foot sole planar with floor (z=0).`;
+        }
+      }
+
       // Update distance notice
-      const distToe = (1.0675 - x).toFixed(4);
+      const refX = (groundDatum === "right_foot") ? rfX : x;
+      const distToe = (1.0675 - refX).toFixed(4);
       const elDist = document.getElementById("pelvisXDistance");
       if (elDist) elDist.innerHTML = `Distance to Toe Board: <strong>${distToe} m</strong> (ring radius 1.0675m)`;
 
@@ -2219,7 +1936,13 @@
       const badge = document.getElementById("baseFootBadge");
       const desc = document.getElementById("alignFootDesc");
       if (badge && desc) {
-        if (align === "right") {
+        if (groundDatum === "right_foot") {
+          badge.textContent = "⚡ Foot-Up: Right Flat + Left Toe";
+          badge.style.background = "#ecfdf5";
+          badge.style.color = "#047857";
+          badge.style.borderColor = "#a7f3d0";
+          desc.textContent = "Right foot sole is grounded flush at z=0; left foot braces on toe.";
+        } else if (align === "right") {
           badge.textContent = "Right Foot Grounded";
           badge.style.background = "#eff6ff";
           badge.style.color = "#1d4ed8";
@@ -2258,15 +1981,57 @@
     }
 
     function setupBaseInputListeners() {
+      const selectGround = document.getElementById("selectGroundDatum");
+      if (selectGround) {
+        selectGround.addEventListener("change", e => {
+          if (!currentConfig.initial_base) currentConfig.initial_base = {};
+          currentConfig.initial_base.ground_datum = e.target.value;
+          syncBaseInputsFromConfig();
+          renderApp();
+        });
+      }
+
+      const selectLeft = document.getElementById("selectLeftContactMode");
+      if (selectLeft) {
+        selectLeft.addEventListener("change", e => {
+          if (!currentConfig.initial_base) currentConfig.initial_base = {};
+          currentConfig.initial_base.left_contact_mode = e.target.value;
+          syncBaseInputsFromConfig();
+          renderApp();
+        });
+      }
+
+      const inputRfX = document.getElementById("inputRightFootX");
+      if (inputRfX) {
+        inputRfX.addEventListener("input", e => {
+          if (!currentConfig.initial_base) currentConfig.initial_base = {};
+          if (!Array.isArray(currentConfig.initial_base.right_foot_pos)) {
+            currentConfig.initial_base.right_foot_pos = [-0.28, -0.15, 0.045];
+          }
+          currentConfig.initial_base.right_foot_pos[0] = parseFloat(e.target.value) || 0.0;
+          syncBaseInputsFromConfig();
+        });
+      }
+
+      const inputRfY = document.getElementById("inputRightFootY");
+      if (inputRfY) {
+        inputRfY.addEventListener("input", e => {
+          if (!currentConfig.initial_base) currentConfig.initial_base = {};
+          if (!Array.isArray(currentConfig.initial_base.right_foot_pos)) {
+            currentConfig.initial_base.right_foot_pos = [-0.28, -0.15, 0.045];
+          }
+          currentConfig.initial_base.right_foot_pos[1] = parseFloat(e.target.value) || 0.0;
+          syncBaseInputsFromConfig();
+        });
+      }
+
       const inputX = document.getElementById("inputPelvisX");
       if (inputX) {
         inputX.addEventListener("input", e => {
           if (!currentConfig.parameters) currentConfig.parameters = {};
           const val = parseFloat(e.target.value) || 0.0;
           currentConfig.parameters.initial_pelvis_x_m = val;
-          const distToe = (1.0675 - val).toFixed(4);
-          const elDist = document.getElementById("pelvisXDistance");
-          if (elDist) elDist.innerHTML = `Distance to Toe Board: <strong>${distToe} m</strong> (ring radius 1.0675m)`;
+          syncBaseInputsFromConfig();
         });
       }
 
@@ -2285,6 +2050,7 @@
           const r = parseFloat(e.target.value) || 0.0;
           if (!currentConfig.initial_base) currentConfig.initial_base = {};
           currentConfig.initial_base.pelvis_yaw_rad = r;
+          currentConfig.initial_base.right_foot_yaw_rad = r;
           inputDeg.value = (r * 180.0 / Math.PI).toFixed(1);
           syncBaseInputsFromConfig();
           renderApp();
@@ -2294,6 +2060,7 @@
           const r = d * Math.PI / 180.0;
           if (!currentConfig.initial_base) currentConfig.initial_base = {};
           currentConfig.initial_base.pelvis_yaw_rad = r;
+          currentConfig.initial_base.right_foot_yaw_rad = r;
           inputRad.value = r.toFixed(4);
           syncBaseInputsFromConfig();
           renderApp();
@@ -2305,6 +2072,7 @@
           const r = parseFloat(btn.getAttribute("data-rad"));
           if (!currentConfig.initial_base) currentConfig.initial_base = {};
           currentConfig.initial_base.pelvis_yaw_rad = r;
+          currentConfig.initial_base.right_foot_yaw_rad = r;
           syncBaseInputsFromConfig();
           renderApp();
         });
@@ -2437,7 +2205,8 @@
         const t = times[idx];
         const dur = getWaypointDuration(wp);
         const durType = getWaypointDurationType(wp);
-        const supRatio = wp.support_ratio !== undefined ? Number(wp.support_ratio) : 0.5;
+        const isAutoSupport = (wp.support_ratio === undefined || wp.support_ratio === null || wp.support_ratio === "auto");
+        const supRatio = !isAutoSupport ? Number(wp.support_ratio) : 0.5;
         // Correct semantics from src/controller.py (alpha = weight fraction on Left foot):
         // support = (1 - alpha) * rf_pos + alpha * lf_pos
         // alpha = 1.0 -> 100% Left; alpha = 0.0 -> 100% Right
@@ -2453,9 +2222,11 @@
         }
 
         // Kinematic Pelvis & Torso World Yaw
-        const baseYaw = (currentConfig.initial_base && currentConfig.initial_base.pelvis_yaw_rad !== undefined)
-          ? Number(currentConfig.initial_base.pelvis_yaw_rad)
-          : -1.5707963267948966;
+        const baseYaw = (currentConfig.initial_base && currentConfig.initial_base.right_foot_yaw_rad !== undefined)
+          ? Number(currentConfig.initial_base.right_foot_yaw_rad)
+          : ((currentConfig.initial_base && currentConfig.initial_base.pelvis_yaw_rad !== undefined)
+              ? Number(currentConfig.initial_base.pelvis_yaw_rad)
+              : -1.5707963267948966);
         const qR0 = (resolved[0] && resolved[0]["right_hip_yaw_joint"]) ? resolved[0]["right_hip_yaw_joint"].val : -0.7854;
         const qR = (resolved[idx] && resolved[idx]["right_hip_yaw_joint"]) ? resolved[idx]["right_hip_yaw_joint"].val : qR0;
         const qTorso = (resolved[idx] && resolved[idx]["torso_joint"]) ? resolved[idx]["torso_joint"].val : 0.0;
@@ -2484,17 +2255,26 @@
             </div>
 
             <div class="support-bar-wrap">
-              <div class="support-bar-label">
-                <span class="support-l-tag" id="supp-l-${idx}">Left: ${leftPct}%</span>
-                <div class="support-center-ctrl" title="Click or scroll to adjust Support Ratio (Left weight fraction: 0.0=Right only, 0.5=Balanced, 1.0=Left only)">
-                  <span>Support:</span>
-                  <input type="number" class="wp-support-input" data-wp-index="${idx}" min="0.00" max="1.00" step="0.05" value="${supRatio.toFixed(2)}" />
-                </div>
-                <span class="support-r-tag" id="supp-r-${idx}">Right: ${rightPct}%</span>
+              <div class="support-bar-label" style="display:flex; justify-content:space-between; align-items:center;">
+                ${isAutoSupport ? `
+                  <span class="support-auto-tag" title="Adaptive CoM: Contact-consistent static inverse dynamics calculates optimal foot load based on instantaneous whole-body projected CoM">⚡ Adaptive CoM (Auto)</span>
+                  <button class="support-mode-toggle" onclick="enableManualSupport(${idx})" title="Override with manual support ratio">Manual ⚙️</button>
+                  <div class="support-center-ctrl" style="display:none;" title="Manual Support Override">
+                    <input type="number" class="wp-support-input" data-wp-index="${idx}" min="0.00" max="1.00" step="0.05" value="0.50" />
+                  </div>
+                ` : `
+                  <span class="support-l-tag" id="supp-l-${idx}">L: ${leftPct}%</span>
+                  <div class="support-center-ctrl" title="Click or scroll to adjust Support Ratio (Left weight fraction: 0.0=Right only, 0.5=Balanced, 1.0=Left only)">
+                    <span>Ratio:</span>
+                    <input type="number" class="wp-support-input" data-wp-index="${idx}" min="0.00" max="1.00" step="0.05" value="${supRatio.toFixed(2)}" />
+                  </div>
+                  <span class="support-r-tag" id="supp-r-${idx}">R: ${rightPct}%</span>
+                  <button class="support-mode-toggle" onclick="resetSupportToAuto(${idx})" title="Reset to Adaptive CoM (Auto)" style="margin-left:auto;">⚡ Auto</button>
+                `}
               </div>
-              <div class="support-meter" data-wp-index="${idx}" title="Left Support: ${leftPct}% | Right Support: ${rightPct}% (Click anywhere on bar to set)">
-                <div class="meter-left" id="meter-l-${idx}" style="width: ${leftPct}%;"></div>
-                <div class="meter-right" id="meter-r-${idx}" style="width: ${rightPct}%;"></div>
+              <div class="support-meter" data-wp-index="${idx}" title="${isAutoSupport ? 'Adaptive CoM: dynamically distributes weight across right foot and left brace (Click to set manual ratio)' : `Left Support: ${leftPct}% | Right Support: ${rightPct}% (Click to adjust)`}" style="${isAutoSupport ? 'opacity: 0.75; cursor: pointer;' : ''}">
+                <div class="meter-left" id="meter-l-${idx}" style="width: ${isAutoSupport ? 50 : leftPct}%; background: ${isAutoSupport ? '#94a3b8' : '#3b82f6'};"></div>
+                <div class="meter-right" id="meter-r-${idx}" style="width: ${isAutoSupport ? 50 : rightPct}%; background: ${isAutoSupport ? '#64748b' : '#10b981'};"></div>
               </div>
             </div>
 
@@ -2727,10 +2507,32 @@
       });
     }
 
+    window.enableManualSupport = function(idx) {
+      const wp = currentConfig.waypoints[idx];
+      if (!wp) return;
+      wp.support_ratio = 0.50;
+      renderApp();
+      showToast(`Waypoint #${idx + 1}: Manual support ratio enabled (0.50)`, "info");
+    };
+
+    window.resetSupportToAuto = function(idx) {
+      const wp = currentConfig.waypoints[idx];
+      if (!wp) return;
+      delete wp.support_ratio;
+      renderApp();
+      showToast(`Waypoint #${idx + 1}: Reverted to Adaptive CoM (Auto)`, "success");
+    };
+
     function updateSupportRatio(idx, newRatio, syncInput = true) {
       const wp = currentConfig.waypoints[idx];
       if (!wp) return;
-      wp.support_ratio = Number(newRatio.toFixed(2));
+      const wasAuto = (wp.support_ratio === undefined || wp.support_ratio === null || wp.support_ratio === "auto");
+      wp.support_ratio = Math.max(0.0, Math.min(1.0, Number(newRatio.toFixed(2))));
+
+      if (wasAuto) {
+        renderApp();
+        return;
+      }
 
       const leftPct = Math.round(wp.support_ratio * 100);
       const rightPct = Math.round((1 - wp.support_ratio) * 100);
@@ -2744,13 +2546,20 @@
       const meterL = document.getElementById(`meter-l-${idx}`);
       const meterR = document.getElementById(`meter-r-${idx}`);
 
-      if (leftSpan) leftSpan.textContent = `Left: ${leftPct}%`;
-      if (rightSpan) rightSpan.textContent = `Right: ${rightPct}%`;
-      if (meterL) meterL.style.width = `${leftPct}%`;
-      if (meterR) meterR.style.width = `${rightPct}%`;
+      if (leftSpan) leftSpan.textContent = `L: ${leftPct}%`;
+      if (rightSpan) rightSpan.textContent = `R: ${rightPct}%`;
+      if (meterL) {
+        meterL.style.width = `${leftPct}%`;
+        meterL.style.background = '#3b82f6';
+      }
+      if (meterR) {
+        meterR.style.width = `${rightPct}%`;
+        meterR.style.background = '#10b981';
+      }
 
       const meter = document.querySelector(`.support-meter[data-wp-index="${idx}"]`);
       if (meter) {
+        meter.style.opacity = '1.0';
         meter.title = `Left Support: ${leftPct}% | Right Support: ${rightPct}% (Click anywhere on bar to set)`;
       }
     }
@@ -2901,7 +2710,6 @@
       const newWp = {
         name: `stage${waypoints.length + 1}_step`,
         transition_duration_s: 0.3,
-        support_ratio: 0.5,
         posture: newPosture
       };
 
@@ -2924,9 +2732,11 @@
       const newWp = {
         name: `${waypoints[idx].name || 'stage'}_next`,
         transition_duration_s: 0.25,
-        support_ratio: waypoints[idx].support_ratio !== undefined ? waypoints[idx].support_ratio : 0.5,
         posture: newPosture
       };
+      if (waypoints[idx].support_ratio !== undefined) {
+        newWp.support_ratio = waypoints[idx].support_ratio;
+      }
 
       waypoints.splice(idx + 1, 0, newWp);
       renderApp();
@@ -3038,13 +2848,11 @@
         }
       }
 
-      // Fallback
-      if (path === "configs/experiments/the_standing_technique.json") {
-        currentConfig = JSON.parse(JSON.stringify(EMBEDDED_STANDING_TECHNIQUE));
-        currentFilePath = path;
-        renderApp();
-        showToast(`Loaded embedded default: ${path}`, "info");
-      }
+      // Offline fallback
+      currentConfig = JSON.parse(JSON.stringify(STARTER_TEMPLATE));
+      currentFilePath = path;
+      renderApp();
+      showToast(`Viewing offline template: ${path}`, "info");
     }
 
     async function saveCurrentConfig() {

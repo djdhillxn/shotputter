@@ -75,11 +75,13 @@ class H1Dynamics:
 
     def compute_contact_consistent_static_torques(
         self,
-        support_ratio=0.5,
+        support_ratio=None,
         include_shot=True,
         mu=0.8,
         x_cop_margin=0.08,
         y_cop_margin=0.03,
+        left_contact_type="flat",
+        right_contact_type="flat",
     ):
         """
         Compute contact-consistent static feedforward joint torques for the floating-base
@@ -93,11 +95,15 @@ class H1Dynamics:
 
         Parameters:
           support_ratio: fraction of vertical weight on the left (front) foot in [0, 1].
+                         If None or "auto", the vertical force distribution is resolved
+                         adaptively from whole-body Center of Mass moment equilibrium.
                          0.0 = single support on right foot; 1.0 = single support on left foot.
           include_shot: whether to include the 7.26 kg shot put gravity load at the right hand.
           mu: Coulomb friction coefficient limit.
           x_cop_margin: foot sole forward/backward CoP limit (m) relative to sole center.
           y_cop_margin: foot sole lateral CoP limit (m) relative to sole center.
+          left_contact_type: "flat" (full planar sole) or "toe" (point/line toe brace).
+          right_contact_type: "flat" (full planar sole) or "toe" (point/line toe brace).
         """
         bias = self.get_bias_forces()
         if include_shot:
@@ -117,10 +123,36 @@ class H1Dynamics:
         G_R = np.hstack([jacp_r[:, 0:6].T, jacr_r[:, 0:6].T])
         G = np.hstack([G_L, G_R])
 
-        sr = float(np.clip(support_ratio if support_ratio is not None else 0.5, 0.0, 1.0))
+        is_auto = (support_ratio is None) or (
+            isinstance(support_ratio, str) and support_ratio.lower() == "auto"
+        )
+        if not is_auto:
+            sr = float(np.clip(float(support_ratio), 0.0, 1.0))
+        else:
+            sr = None
+
         fz_tot = float(g_base[2])
 
-        if sr <= 1e-4:
+        # Contact margins and moment weighting based on contact type (flat sole vs toe brace)
+        if left_contact_type == "toe":
+            x_cop_margin_l = min(x_cop_margin, 0.01)
+            y_cop_margin_l = min(y_cop_margin, 0.01)
+            tau_weight_l = 100.0
+        else:
+            x_cop_margin_l = x_cop_margin
+            y_cop_margin_l = y_cop_margin
+            tau_weight_l = 20.0
+
+        if right_contact_type == "toe":
+            x_cop_margin_r = min(x_cop_margin, 0.01)
+            y_cop_margin_r = min(y_cop_margin, 0.01)
+            tau_weight_r = 100.0
+        else:
+            x_cop_margin_r = x_cop_margin
+            y_cop_margin_r = y_cop_margin
+            tau_weight_r = 20.0
+
+        if not is_auto and sr <= 1e-4:
             # Single support: right foot only
             try:
                 w_R = np.linalg.solve(G_R, g_base)
@@ -128,7 +160,7 @@ class H1Dynamics:
                 w_R = np.linalg.pinv(G_R) @ g_base
             w_L = np.zeros(6)
             w = np.concatenate([w_L, w_R])
-        elif sr >= 1.0 - 1e-4:
+        elif not is_auto and sr >= 1.0 - 1e-4:
             # Single support: left foot only
             try:
                 w_L = np.linalg.solve(G_L, g_base)
@@ -137,15 +169,20 @@ class H1Dynamics:
             w_R = np.zeros(6)
             w = np.concatenate([w_L, w_R])
         else:
-            # Double support
+            # Double support (either adaptive CoM equilibrium or commanded force split)
             w_des = np.zeros(12)
-            w_des[2] = sr * fz_tot
-            w_des[8] = (1.0 - sr) * fz_tot
-
-            diag_w = np.array([
-                1.0, 1.0, 0.01, 20.0, 20.0, 20.0,
-                1.0, 1.0, 0.01, 20.0, 20.0, 20.0,
-            ])
+            if is_auto:
+                diag_w = np.array([
+                    1.0, 1.0, 0.0001, tau_weight_l, tau_weight_l, 20.0,
+                    1.0, 1.0, 0.0001, tau_weight_r, tau_weight_r, 20.0,
+                ])
+            else:
+                w_des[2] = sr * fz_tot
+                w_des[8] = (1.0 - sr) * fz_tot
+                diag_w = np.array([
+                    1.0, 1.0, 0.01, tau_weight_l, tau_weight_l, 20.0,
+                    1.0, 1.0, 0.01, tau_weight_r, tau_weight_r, 20.0,
+                ])
             W = np.diag(diag_w)
 
             # Fast analytic KKT solve
@@ -157,14 +194,26 @@ class H1Dynamics:
             except np.linalg.LinAlgError:
                 w = np.linalg.pinv(G) @ g_base
 
-            # Check if KKT solution satisfies normal force and CoP limits
+            # Check if KKT solution satisfies normal force, friction cone, and CoP limits
             fz_l, fz_r = w[2], w[8]
             valid = (fz_l >= 0.0) and (fz_r >= 0.0)
             if valid:
                 if fz_l > 1.0:
-                    valid = valid and (abs(w[3]) <= y_cop_margin * fz_l) and (abs(w[4]) <= x_cop_margin * fz_l)
+                    valid = (
+                        valid
+                        and (abs(w[3]) <= y_cop_margin_l * fz_l)
+                        and (abs(w[4]) <= x_cop_margin_l * fz_l)
+                        and (abs(w[0]) <= mu * fz_l)
+                        and (abs(w[1]) <= mu * fz_l)
+                    )
                 if fz_r > 1.0:
-                    valid = valid and (abs(w[9]) <= y_cop_margin * fz_r) and (abs(w[10]) <= x_cop_margin * fz_r)
+                    valid = (
+                        valid
+                        and (abs(w[9]) <= y_cop_margin_r * fz_r)
+                        and (abs(w[10]) <= x_cop_margin_r * fz_r)
+                        and (abs(w[6]) <= mu * fz_r)
+                        and (abs(w[7]) <= mu * fz_r)
+                    )
 
             if not valid:
                 def cost(x):
@@ -184,12 +233,12 @@ class H1Dynamics:
                         frz,
                         mu * flz - abs(x[0]),
                         mu * flz - abs(x[1]),
-                        y_cop_margin * flz - abs(x[3]),
-                        x_cop_margin * flz - abs(x[4]),
+                        y_cop_margin_l * flz - abs(x[3]),
+                        x_cop_margin_l * flz - abs(x[4]),
                         mu * frz - abs(x[6]),
                         mu * frz - abs(x[7]),
-                        y_cop_margin * frz - abs(x[9]),
-                        x_cop_margin * frz - abs(x[10]),
+                        y_cop_margin_r * frz - abs(x[9]),
+                        x_cop_margin_r * frz - abs(x[10]),
                     ])
 
                 ineq_dict = {'type': 'ineq', 'fun': ineq_fun}

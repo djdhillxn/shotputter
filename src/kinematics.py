@@ -238,3 +238,151 @@ class H1Kinematics:
         shot_pos = self.data.qpos[qadr : qadr + 3]
         total_m = self.robot_mass_kg + self.SHOT_MASS_KG
         return (self.robot_mass_kg * robot_com + self.SHOT_MASS_KG * shot_pos) / total_m
+
+    def ground_from_stance_foot(
+        self,
+        stance_foot="right",
+        foot_target_pos=(-0.28, -0.15, 0.045),
+        foot_target_yaw=-1.5707963267948966,
+    ):
+        """
+        Bottom-up kinematic stance grounding:
+        Derives the floating-base pelvis position and 3D orientation (including natural
+        anterior tilt and lateral obliquity) such that the designated stance foot rests
+        100% flat on the floor (z = 0) with target position and yaw.
+
+        Parameters:
+          stance_foot: "right" or "left" (default "right" for shot put power stance)
+          foot_target_pos: (x, y, z) target for the foot body frame (default z = 0.045 m
+                           places the sole flush on the floor at z = 0.0)
+          foot_target_yaw: target yaw angle in radians (default -pi/2 points across the ring)
+        """
+        foot_body_id = (
+            self.right_foot_body_id if stance_foot == "right" else self.left_foot_body_id
+        )
+        mujoco.mj_forward(self.model, self.data)
+
+        R_p = self.data.xmat[self.pelvis_id].reshape(3, 3)
+        p_p = self.data.xpos[self.pelvis_id]
+        R_f = self.data.xmat[foot_body_id].reshape(3, 3)
+        p_f = self.data.xpos[foot_body_id]
+
+        # Relative transform from pelvis to foot
+        p_rel = R_p.T @ (p_f - p_p)
+        R_rel = R_p.T @ R_f
+
+        # Desired world orientation for a flat foot at the target yaw
+        c_y = float(np.cos(foot_target_yaw))
+        s_y = float(np.sin(foot_target_yaw))
+        R_f_des = np.array([
+            [c_y, -s_y, 0.0],
+            [s_y,  c_y, 0.0],
+            [0.0,  0.0, 1.0],
+        ])
+        p_f_des = np.array(foot_target_pos, dtype=float)
+
+        # Inverse solve for pelvis world orientation and position
+        R_p_grounded = R_f_des @ R_rel.T
+        p_p_grounded = p_f_des - R_p_grounded @ p_rel
+
+        quat_p = np.zeros(4)
+        mujoco.mju_mat2Quat(quat_p, R_p_grounded.flatten())
+
+        self.data.qpos[0:3] = p_p_grounded
+        self.data.qpos[3:7] = quat_p
+        mujoco.mj_forward(self.model, self.data)
+
+        return p_p_grounded, quat_p
+
+    def ground_brace_toe(self, brace_foot="left", target_z=0.0):
+        """
+        Adjusts the brace foot's ankle pitch joint so that the lowest toe vertex
+        achieves exact kiss-contact with the floor (target_z, typically 0.0 m)
+        while the heel remains naturally elevated in an athletic brace posture.
+
+        Returns:
+          tuned_pitch_rad: the resolved joint angle for the ankle pitch joint.
+        """
+        foot_geom_id = (
+            self.left_foot_geom_id if brace_foot == "left" else self.right_foot_geom_id
+        )
+        ap_act_idx = 4 if brace_foot == "left" else 10
+        ap_qpos_adr = self.act_qpos_adr[ap_act_idx]
+        jid = self.act_joint_ids[ap_act_idx]
+        q_min, q_max = float(self.model.jnt_range[jid, 0]), float(self.model.jnt_range[jid, 1])
+
+        mid = int(self.model.geom_dataid[foot_geom_id])
+        vadr = int(self.model.mesh_vertadr[mid])
+        vnum = int(self.model.mesh_vertnum[mid])
+        verts = self.model.mesh_vert[vadr : vadr + vnum]
+
+        foot_body_id = (
+            self.left_foot_body_id if brace_foot == "left" else self.right_foot_body_id
+        )
+
+        def get_toe_z(q_val):
+            self.data.qpos[ap_qpos_adr] = q_val
+            mujoco.mj_forward(self.model, self.data)
+            g_mat = self.data.geom_xmat[foot_geom_id].reshape(3, 3)
+            g_pos = self.data.geom_xpos[foot_geom_id]
+            b_mat = self.data.xmat[foot_body_id].reshape(3, 3)
+            b_pos = self.data.xpos[foot_body_id]
+            w_verts = verts @ g_mat.T + g_pos
+            b_verts = (w_verts - b_pos) @ b_mat
+            toe_mask = b_verts[:, 0] > 0.05
+            return float(w_verts[toe_mask, 2].min())
+
+        test_angles = np.linspace(q_min + 0.05, q_max - 0.05, 30)
+        z_vals = np.array([get_toe_z(a) - target_z for a in test_angles])
+
+        bracket = None
+        for i in range(len(test_angles) - 1):
+            if z_vals[i] * z_vals[i + 1] <= 0:
+                bracket = [test_angles[i], test_angles[i + 1]]
+                break
+
+        import scipy.optimize
+        if bracket is not None:
+            sol = scipy.optimize.root_scalar(
+                lambda a: get_toe_z(a) - target_z, bracket=bracket, method="brentq"
+            )
+            tuned_q = float(sol.root)
+        else:
+            sol = scipy.optimize.minimize_scalar(
+                lambda a: abs(get_toe_z(a) - target_z),
+                bounds=(q_min, q_max),
+                method="bounded",
+            )
+            tuned_q = float(sol.x)
+
+        self.data.qpos[ap_qpos_adr] = tuned_q
+        mujoco.mj_forward(self.model, self.data)
+        return tuned_q
+
+    def get_stance_com_projection(self, include_shot=True):
+        """
+        Compute the scalar normalized projection alpha in [0, 1] of the composite whole-body CoM
+        along the stance baseline from the right foot contact center to the left foot contact center.
+        alpha = 0.0 means CoM is directly over the right foot.
+        alpha = 1.0 means CoM is directly over the left foot.
+        """
+        rf_pos = (
+            self.data.site_xpos[self.right_foot_site_id]
+            if self.right_foot_site_id >= 0
+            else self.data.xpos[self.right_foot_body_id]
+        )
+        lf_pos = (
+            self.data.site_xpos[self.left_foot_site_id]
+            if self.left_foot_site_id >= 0
+            else self.data.xpos[self.left_foot_body_id]
+        )
+        wb_com = self.get_whole_body_com(include_shot=include_shot)
+
+        vec_lr = (lf_pos - rf_pos)[:2]
+        norm_sq = float(np.dot(vec_lr, vec_lr))
+        if norm_sq < 1e-6:
+            return 0.5
+        vec_r_com = (wb_com - rf_pos)[:2]
+        alpha = float(np.dot(vec_r_com, vec_lr) / norm_sq)
+        return float(np.clip(alpha, 0.0, 1.0))
+

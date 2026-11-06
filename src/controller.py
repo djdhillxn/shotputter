@@ -340,23 +340,43 @@ class WholeBodyShotPutController:
         is_glide = params.mode in ("glide", "optimized_glide")
         self.data.qpos[0] = params.initial_pelvis_x_m
         base = params.settings["initial_base"]
-        self.data.qpos[1] = base["pelvis_y_m"]
-        if base["pelvis_yaw_rad"]:
-            half_yaw = 0.5 * base["pelvis_yaw_rad"]
-            self.data.qpos[3:7] = [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)]
-        mujoco.mj_forward(self.model, self.data)
-        alignment = base["align_foot"]
-        if alignment == "auto":
-            alignment = "right" if is_glide else "left"
-        geoms = {"left": self.kinematics.left_foot_geom_id,
-                 "right": self.kinematics.right_foot_geom_id}
-        if alignment == "lowest":
-            min_z = min(self._foot_minimum_z(geom_id) for geom_id in geoms.values())
-            self.data.qpos[2] -= min_z
-        elif alignment != "none":
-            self.data.qpos[2] -= self._foot_minimum_z(geoms[alignment])
-        self.data.qpos[2] += base["height_offset_m"]
-        mujoco.mj_forward(self.model, self.data)
+        ground_datum = base.get("ground_datum", "pelvis")
+
+        if ground_datum in ("right_foot", "left_foot"):
+            rf_pos = base.get("right_foot_pos", [-0.28, -0.15, 0.045])
+            rf_yaw = base.get("right_foot_yaw_rad", -1.5707963267948966)
+            self.kinematics.ground_from_stance_foot(
+                stance_foot="right" if ground_datum == "right_foot" else "left",
+                foot_target_pos=rf_pos,
+                foot_target_yaw=rf_yaw,
+            )
+            if base.get("left_contact_mode", "flat") == "toe":
+                tuned_lap = self.kinematics.ground_brace_toe(brace_foot="left", target_z=0.0)
+                lap_idx = self.joint_indices.get("left_ankle_pitch_joint")
+                if lap_idx is not None:
+                    self.q_cocked[lap_idx] = tuned_lap
+                    if self.trajectory_waypoints:
+                        self.trajectory_waypoints[0]["q"][lap_idx] = tuned_lap
+            self.data.qpos[2] += base.get("height_offset_m", 0.0)
+            mujoco.mj_forward(self.model, self.data)
+        else:
+            self.data.qpos[1] = base["pelvis_y_m"]
+            if base["pelvis_yaw_rad"]:
+                half_yaw = 0.5 * base["pelvis_yaw_rad"]
+                self.data.qpos[3:7] = [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)]
+            mujoco.mj_forward(self.model, self.data)
+            alignment = base["align_foot"]
+            if alignment == "auto":
+                alignment = "right" if is_glide else "left"
+            geoms = {"left": self.kinematics.left_foot_geom_id,
+                     "right": self.kinematics.right_foot_geom_id}
+            if alignment == "lowest":
+                min_z = min(self._foot_minimum_z(geom_id) for geom_id in geoms.values())
+                self.data.qpos[2] -= min_z
+            elif alignment != "none":
+                self.data.qpos[2] -= self._foot_minimum_z(geoms[alignment])
+            self.data.qpos[2] += base["height_offset_m"]
+            mujoco.mj_forward(self.model, self.data)
 
         # Align shot_ball freejoint exactly with right_hand_site so weld has zero initial error
         rh_pos = self.data.site_xpos[self.kinematics.right_hand_site_id].copy()
@@ -407,13 +427,18 @@ class WholeBodyShotPutController:
                 for jname, acc in wp["acceleration"].items():
                     if jname in self.joint_indices:
                         a_target[self.joint_indices[jname]] = float(acc)
+            sr_raw = wp.get("support_ratio", None)
+            if sr_raw is not None and sr_raw != "auto":
+                sr_val = float(sr_raw)
+            else:
+                sr_val = None
             waypoints.append({
                 "name": name,
                 "time_s": current_time,
                 "q": q_target,
                 "v": v_target,
                 "a": a_target,
-                "support_ratio": float(wp.get("support_ratio", 0.5)),
+                "support_ratio": sr_val,
             })
             q_current = q_target
         return waypoints
@@ -458,24 +483,26 @@ class WholeBodyShotPutController:
         t_push = params.push_duration_s
 
         # 1. Reference trajectory generation
-        current_support_ratio = 0.5
+        current_support_ratio = None if self.trajectory_waypoints else 0.5
         if params.holds_initial_pose:
             q_des = self.q_cocked
             dq_des = np.zeros(self.nu)
+            if self.trajectory_waypoints:
+                current_support_ratio = self.trajectory_waypoints[0].get("support_ratio", None)
         elif self.trajectory_waypoints:
             wps = self.trajectory_waypoints
             if t <= wps[0]["time_s"]:
                 q_des = self.q_cocked
                 dq_des = np.zeros(self.nu)
-                current_support_ratio = wps[0].get("support_ratio", 0.5)
+                current_support_ratio = wps[0].get("support_ratio", None)
             elif t >= wps[-1]["time_s"]:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
-                current_support_ratio = wps[-1].get("support_ratio", 0.5)
+                current_support_ratio = wps[-1].get("support_ratio", None)
             else:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
-                current_support_ratio = 0.5
+                current_support_ratio = None
                 for i in range(len(wps) - 1):
                     w0, w1 = wps[i], wps[i + 1]
                     if w0["time_s"] <= t <= w1["time_s"]:
@@ -487,9 +514,16 @@ class WholeBodyShotPutController:
                             duration, elapsed
                         )
                         s_r = elapsed / max(duration, 1e-4)
-                        sr0 = w0.get("support_ratio", 0.5)
-                        sr1 = w1.get("support_ratio", 0.5)
-                        current_support_ratio = (1.0 - s_r) * sr0 + s_r * sr1
+                        sr0 = w0.get("support_ratio", None)
+                        sr1 = w1.get("support_ratio", None)
+                        if sr0 is not None and sr1 is not None:
+                            current_support_ratio = (1.0 - s_r) * sr0 + s_r * sr1
+                        elif sr0 is not None:
+                            current_support_ratio = sr0
+                        elif sr1 is not None:
+                            current_support_ratio = sr1
+                        else:
+                            current_support_ratio = None
                         break
         elif t < t_settle:
             q_des = self.q_cocked
@@ -565,9 +599,11 @@ class WholeBodyShotPutController:
             tau_ff[7] = bias_all[7]
             tau_ff[9] = bias_all[9]
         else:
+            left_contact = params.settings.get("initial_base", {}).get("left_contact_mode", "flat")
             tau_ff = self.dynamics.compute_contact_consistent_static_torques(
                 support_ratio=current_support_ratio,
                 include_shot=not self.released,
+                left_contact_type=left_contact,
             )
 
         # 4. Joint PD + Phase-Aware CoM ankle/hip balance regulator
@@ -609,7 +645,10 @@ class WholeBodyShotPutController:
                 ref_x = support_x + params.glide_forward_lean_offset_m * cos_y
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + params.glide_forward_lean_offset_m * sin_y
             elif self.trajectory_waypoints:
-                alpha = float(np.clip(current_support_ratio, 0.0, 1.0))
+                if current_support_ratio is not None:
+                    alpha = float(np.clip(current_support_ratio, 0.0, 1.0))
+                else:
+                    alpha = self.kinematics.get_stance_com_projection(include_shot=not self.released)
                 support_x = (1.0 - alpha) * rf_pos[0] + alpha * lf_pos[0]
                 support_y = (1.0 - alpha) * rf_pos[1] + alpha * lf_pos[1]
                 ref_x = support_x + balance["neutral_forward_offset_m"] * cos_y
