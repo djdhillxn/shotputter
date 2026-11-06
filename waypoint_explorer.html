@@ -562,124 +562,6 @@
       text-align: right;
     }
 
-    .support-bar-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin-bottom: 8px;
-    }
-    .support-bar-label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 10px;
-      color: var(--text-muted);
-      font-weight: 500;
-      font-family: var(--font-mono);
-    }
-    .support-auto-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 9.5px;
-      font-weight: 700;
-      color: #047857;
-      background: #ecfdf5;
-      border: 1px solid #a7f3d0;
-      padding: 2px 6px;
-      border-radius: 4px;
-      letter-spacing: 0.02em;
-    }
-    .support-mode-toggle {
-      font-size: 9px;
-      font-weight: 600;
-      padding: 1px 6px;
-      background: #f1f5f9;
-      color: #475569;
-      border: 1px solid #cbd5e1;
-      border-radius: 3px;
-      cursor: pointer;
-      line-height: 1.3;
-      transition: all 0.15s ease;
-    }
-    .support-mode-toggle:hover {
-      background: #e2e8f0;
-      color: #1e293b;
-    }
-    .support-l-tag {
-      color: #2563eb;
-      font-weight: 700;
-      font-size: 10px;
-      min-width: 48px;
-      text-align: left;
-    }
-    .support-r-tag {
-      color: #16a34a;
-      font-weight: 700;
-      font-size: 10px;
-      min-width: 48px;
-      text-align: right;
-    }
-    .support-center-ctrl {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      background: #ffffff;
-      padding: 1px 4px;
-      border: 1px solid var(--border-subtle);
-      border-radius: 4px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .support-center-ctrl:hover {
-      border-color: var(--border-hover);
-      background: #fafafa;
-    }
-    .support-center-ctrl:focus-within {
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.2);
-    }
-    .support-center-ctrl span {
-      font-size: 10px;
-      font-weight: 600;
-      color: #475569;
-      user-select: none;
-    }
-    .wp-support-input {
-      width: 42px;
-      font-size: 10.5px;
-      font-family: var(--font-mono);
-      font-weight: 700;
-      padding: 1px 2px;
-      border: none;
-      background: transparent;
-      color: #0f172a;
-      text-align: center;
-      outline: none;
-    }
-    .support-meter {
-      height: 8px;
-      width: 100%;
-      background: #e2e8f0;
-      border-radius: 4px;
-      overflow: hidden;
-      display: flex;
-      cursor: pointer;
-      border: 1px solid rgba(0,0,0,0.06);
-      transition: opacity 0.15s ease;
-    }
-    .support-meter:hover {
-      opacity: 0.9;
-      box-shadow: 0 0 0 1px var(--border-focus);
-    }
-    .meter-left {
-      background: #3b82f6;
-      transition: width 0.15s ease;
-    }
-    .meter-right {
-      background: #10b981;
-      transition: width 0.15s ease;
-    }
 
     .wp-actions {
       display: flex;
@@ -942,11 +824,6 @@
       font-weight: 600;
       color: var(--text-main);
     }
-    .base-hint {
-      font-size: 10px;
-      color: var(--text-subtle);
-      font-weight: 400;
-    }
     .base-input-group {
       display: flex;
       align-items: center;
@@ -981,49 +858,43 @@
     .step-mini-btn:hover {
       background: #e2e8f0;
     }
-    .base-field-subtext {
-      font-size: 10.5px;
-      color: var(--text-muted);
-      margin-top: 2px;
-    }
     .base-yaw-controls {
       display: flex;
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
     }
-    .base-preset-pills {
-      display: flex;
-      gap: 4px;
-      flex-wrap: wrap;
+    .stance-section {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
     }
-    .pill-preset {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 3px 7px;
-      background: #f8fafc;
-      border: 1px solid var(--border-subtle);
-      border-radius: 4px;
-      cursor: pointer;
+    .stance-section-title { margin-bottom: 8px; }
+    .stance-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
       color: var(--text-main);
-      transition: all 0.15s ease;
+      cursor: pointer;
+      user-select: none;
     }
-    .pill-preset:hover {
-      background: #eff6ff;
-      border-color: #93c5fd;
-      color: #1d4ed8;
-    }
-    .pill-preset.active {
-      background: #e0e7ff;
-      border-color: #818cf8;
-      color: #3730a3;
-    }
+    .base-field .stance-toggle { font-size: 11px; font-weight: 600; padding: 5px 0; }
+    #stanceFields.stance-off { opacity: 0.45; pointer-events: none; }
+    .base-input-group select:disabled, select.input-select:disabled { opacity: 0.5; cursor: not-allowed; }
     .unit-label {
       font-size: 10.5px;
       color: var(--text-muted);
       font-family: var(--font-mono);
       margin-right: 4px;
     }
+    .support-manual-pill { display: inline-flex; align-items: center; gap: 3px; }
+    .pill-x {
+      border: none; background: none; cursor: pointer; padding: 0 2px;
+      font-size: 11px; line-height: 1; color: var(--text-muted);
+    }
+    .pill-x:hover { color: #e11d48; }
     .wp-stance-yaw-row {
       display: flex;
       gap: 4px;
@@ -1319,34 +1190,29 @@
           <div class="base-field">
             <div class="base-field-label">
               <span>Grounding Datum (<code style="font-size:10px;">ground_datum</code>)</span>
-              <span class="base-hint">Kinematic datum</span>
             </div>
             <select id="selectGroundDatum" class="input-select" style="width: 100%; font-weight: 600;">
               <option value="right_foot">right_foot: ⚡ Foot-Up Datum (Right Flat, Natural 3D Pelvis)</option>
               <option value="pelvis">pelvis: Pelvis-First Datum (Legacy Level Pelvis)</option>
               <option value="left_foot">left_foot: Ground Left Foot</option>
             </select>
-            <div class="base-field-subtext" id="groundDatumDesc">Right foot is the master reference at z=0. Pelvis height, roll (+2.3°), and pitch (-1.7°) are naturally derived in 3D.</div>
           </div>
 
           <!-- Item 2: Left Brace Contact Mode -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Left Brace Mode (<code style="font-size:10px;">left_contact_mode</code>)</span>
-              <span class="base-hint">Brace contact geometry</span>
             </div>
             <select id="selectLeftContactMode" class="input-select" style="width: 100%; font-weight: 600;">
               <option value="toe">toe: ⚡ Athletic Brace (Toe Kiss at z=0, Elevated Heel)</option>
               <option value="flat">flat: Full Planar Sole</option>
             </select>
-            <div class="base-field-subtext" id="leftContactDesc">Left foot acts as an athletic brace on the ball of the foot with an elevated heel.</div>
           </div>
 
           <!-- Item 3: Right Stance Foot Placement -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Stance Foot Placement (X, Y in m)</span>
-              <span class="base-hint">Ring coordinates</span>
             </div>
             <div class="base-input-group">
               <span class="unit-label">X:</span>
@@ -1354,42 +1220,36 @@
               <span class="unit-label">Y:</span>
               <input type="number" id="inputRightFootY" step="0.02" class="base-num-input" value="-0.15" style="width: 75px;" />
             </div>
-            <div class="base-field-subtext">Coordinates of the stance foot in the throwing ring</div>
           </div>
 
           <!-- Item 4: Forward X -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Pelvis Forward X (m)</span>
-              <span class="base-hint">Circle origin is 0.00m</span>
             </div>
             <div class="base-input-group">
               <input type="number" id="inputPelvisX" step="0.05" class="base-num-input" value="0.00" />
               <button class="step-mini-btn" data-target="inputPelvisX" data-step="-0.05">-0.05</button>
               <button class="step-mini-btn" data-target="inputPelvisX" data-step="+0.05">+0.05</button>
             </div>
-            <div class="base-field-subtext" id="pelvisXDistance">Distance to Toe Board: <strong>1.0675 m</strong></div>
           </div>
 
           <!-- Item 5: Lateral Y -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Pelvis Lateral Y (m)</span>
-              <span class="base-hint">0.00m = sector centerline</span>
             </div>
             <div class="base-input-group">
               <input type="number" id="inputPelvisY" step="0.05" class="base-num-input" value="0.00" />
               <button class="step-mini-btn" data-target="inputPelvisY" data-step="-0.05">-0.05</button>
               <button class="step-mini-btn" data-target="inputPelvisY" data-step="+0.05">+0.05</button>
             </div>
-            <div class="base-field-subtext">Lateral offset inside circle</div>
           </div>
 
           <!-- Item 6: Pelvis Yaw Orientation -->
           <div class="base-field base-field-wide">
             <div class="base-field-label">
               <span>Stance / Pelvis Initial Yaw Orientation</span>
-              <span class="base-hint">Rotation about vertical Z axis</span>
             </div>
             <div class="base-yaw-controls">
               <div class="base-input-group" style="width: auto;">
@@ -1398,21 +1258,13 @@
                 <input type="number" id="inputPelvisYawDeg" step="1" class="base-num-input" value="-90.0" style="width: 70px;" />
                 <span class="unit-label">deg</span>
               </div>
-              <div class="base-preset-pills">
-                <button class="pill-preset" data-rad="-1.5707963267948966" title="-90° Sideways Standing Stance">-90° (Standing Stance)</button>
-                <button class="pill-preset" data-rad="0.0" title="0° Facing Toe Board">0° (Forward / Toe Board)</button>
-                <button class="pill-preset" data-rad="3.141592653589793" title="180° Facing Rear (Glide)">180° (Backward / Glide)</button>
-                <button class="pill-preset" data-rad="1.5707963267948966" title="+90° Sideways">+90° (Sideways)</button>
-              </div>
             </div>
-            <div class="base-field-subtext" id="pelvisYawDesc">Facing sideways to right (-Y), left side toward sector</div>
           </div>
 
           <!-- Item 7: Grounded Foot Alignment (align_foot) -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Legacy Foot Alignment (<code style="font-size:10px;">align_foot</code>)</span>
-              <span class="base-hint">Used for pelvis datum</span>
             </div>
             <select id="selectAlignFoot" class="input-select" style="width: 100%; font-weight: 600;">
               <option value="right">right: Ground Right Foot</option>
@@ -1420,21 +1272,65 @@
               <option value="left">left: Ground Left Foot</option>
               <option value="none">none: Disable Ground Leveling</option>
             </select>
-            <div class="base-field-subtext" id="alignFootDesc">Floor leveling reference when pelvis is the primary datum.</div>
           </div>
 
           <!-- Item 8: Height Offset -->
           <div class="base-field">
             <div class="base-field-label">
               <span>Ground Height Offset (m)</span>
-              <span class="base-hint">Fine-tune floor elevation</span>
             </div>
             <div class="base-input-group">
               <input type="number" id="inputHeightOffset" step="0.002" class="base-num-input" value="0.000" />
               <button class="step-mini-btn" data-target="inputHeightOffset" data-step="-0.002">-2mm</button>
               <button class="step-mini-btn" data-target="inputHeightOffset" data-step="+0.002">+2mm</button>
             </div>
-            <div class="base-field-subtext">0.000 m = exact floor plane contact</div>
+          </div>
+        </div>
+
+        <!-- Stance solve (config "stance" section, src/stance.py) -->
+        <div class="stance-section" id="stanceSection">
+          <div class="stance-section-title">
+            <label class="stance-toggle" title="Replace the waypoint-0 pose by the nearest pose that stands: both soles flat, CoM over the chosen weight split">
+              <input type="checkbox" id="stanceEnabled" />
+              <span>Stance solve</span>
+            </label>
+          </div>
+          <div class="base-grid" id="stanceFields">
+            <div class="base-field">
+              <div class="base-field-label">
+                <span>Left-foot weight (<code style="font-size:10px;">support_ratio</code>)</span>
+              </div>
+              <div class="base-input-group">
+                <input type="number" id="stanceSupportRatio" min="0" max="1" step="0.05" class="base-num-input" value="0.50" style="width: 75px;" />
+                <span class="unit-label" id="stanceSplitLabel">L 50% · R 50%</span>
+              </div>
+            </div>
+            <div class="base-field">
+              <div class="base-field-label">
+                <span>Foot spacing scale (<code style="font-size:10px;">stance_scale</code>)</span>
+              </div>
+              <div class="base-input-group">
+                <input type="number" id="stanceScale" min="0.5" max="1.5" step="0.05" class="base-num-input" value="1.00" style="width: 75px;" />
+              </div>
+            </div>
+            <div class="base-field">
+              <div class="base-field-label">
+                <span>Leg limit margin (<code style="font-size:10px;">joint_margin_rad</code>)</span>
+              </div>
+              <div class="base-input-group">
+                <input type="number" id="stanceJointMargin" min="0" max="0.3" step="0.01" class="base-num-input" value="0.06" style="width: 75px;" />
+                <span class="unit-label">rad</span>
+              </div>
+            </div>
+            <div class="base-field">
+              <div class="base-field-label">
+                <span>Shot in palm (<code style="font-size:10px;">cradle_shot</code>)</span>
+              </div>
+              <label class="stance-toggle" title="Also adjust the right shoulder, elbow and wrist so the palm faces up and carries the shot">
+                <input type="checkbox" id="stanceCradle" />
+                <span>Turn palm up</span>
+              </label>
+            </div>
           </div>
         </div>
       </div>
@@ -1892,92 +1788,104 @@
       const inputHeight = document.getElementById("inputHeightOffset");
       if (inputHeight && document.activeElement !== inputHeight) inputHeight.value = heightOff.toFixed(3);
 
-      // Update descriptions
-      const elDatumDesc = document.getElementById("groundDatumDesc");
-      if (elDatumDesc) {
-        if (groundDatum === "right_foot") {
-          elDatumDesc.innerHTML = `<strong>Right foot is master reference at z=0</strong>. Pelvis height, roll (+2.3°), and pitch (-1.7°) are naturally derived in 3D.`;
-        } else if (groundDatum === "pelvis") {
-          elDatumDesc.innerHTML = `Pelvis is primary datum with fixed level orientation. Feet are dropped until floor contact.`;
-        } else if (groundDatum === "left_foot") {
-          elDatumDesc.innerHTML = `Left foot is primary datum at z=0.`;
-        }
-      }
-
-      const elLeftDesc = document.getElementById("leftContactDesc");
-      if (elLeftDesc) {
-        if (leftContactMode === "toe") {
-          elLeftDesc.innerHTML = `Athletic brace: <strong>Toe point kiss at z=0</strong>, heel naturally elevated (+1.5 cm).`;
-        } else {
-          elLeftDesc.innerHTML = `Left foot sole planar with floor (z=0).`;
-        }
-      }
-
-      // Update distance notice
-      const refX = (groundDatum === "right_foot") ? rfX : x;
-      const distToe = (1.0675 - refX).toFixed(4);
-      const elDist = document.getElementById("pelvisXDistance");
-      if (elDist) elDist.innerHTML = `Distance to Toe Board: <strong>${distToe} m</strong> (ring radius 1.0675m)`;
-
-      const elYawDesc = document.getElementById("pelvisYawDesc");
-      if (elYawDesc) {
-        if (Math.abs(yawDeg - (-90)) < 2) {
-          elYawDesc.textContent = "Facing -90° sideways to the right (classic standing shotput stance)";
-        } else if (Math.abs(yawDeg) < 2) {
-          elYawDesc.textContent = "Facing 0° directly toward the toe board & throwing sector (+X)";
-        } else if (Math.abs(yawDeg - 180) < 2 || Math.abs(yawDeg - (-180)) < 2) {
-          elYawDesc.textContent = "Facing 180° backward away from the toe board (glide/spin start)";
-        } else {
-          elYawDesc.textContent = `Facing ${yawDeg.toFixed(1)}° relative to sector forward line (+X)`;
-        }
-      }
-
       // Update foot badge
       const badge = document.getElementById("baseFootBadge");
-      const desc = document.getElementById("alignFootDesc");
-      if (badge && desc) {
+      if (badge) {
         if (groundDatum === "right_foot") {
           badge.textContent = "⚡ Foot-Up: Right Flat + Left Toe";
           badge.style.background = "#ecfdf5";
           badge.style.color = "#047857";
           badge.style.borderColor = "#a7f3d0";
-          desc.textContent = "Right foot sole is grounded flush at z=0; left foot braces on toe.";
         } else if (align === "right") {
           badge.textContent = "Right Foot Grounded";
           badge.style.background = "#eff6ff";
           badge.style.color = "#1d4ed8";
           badge.style.borderColor = "#bfdbfe";
-          desc.textContent = "Right foot sole is planted flush on the floor (z=0), taking the foundation weight.";
         } else if (align === "left") {
           badge.textContent = "Left Foot Grounded";
           badge.style.background = "#f0fdf4";
           badge.style.color = "#15803d";
           badge.style.borderColor = "#bbf7d0";
-          desc.textContent = "Left foot sole is planted flush on the floor (z=0).";
         } else if (align === "lowest") {
           badge.textContent = "Lowest Foot Auto-Level";
           badge.style.background = "#f8fafc";
           badge.style.color = "#475569";
           badge.style.borderColor = "#cbd5e1";
-          desc.textContent = "Drops pelvis until whichever foot reaches lowest touches z=0.";
         } else {
           badge.textContent = "No Auto-Level";
           badge.style.background = "#fff1f2";
           badge.style.color = "#e11d48";
           badge.style.borderColor = "#fecdd3";
-          desc.textContent = "Raw pelvis height without automatic foot leveling.";
         }
       }
+    }
 
-      // Highlight active preset pill
-      document.querySelectorAll(".pill-preset").forEach(btn => {
-        const pr = Number(btn.getAttribute("data-rad"));
-        if (Math.abs(pr - yawRad) < 0.05) {
-          btn.classList.add("active");
-        } else {
-          btn.classList.remove("active");
-        }
-      });
+    // ---- Stance solve section (config "stance"; defaults mirror configs/base.json) ----
+    const STANCE_DEFAULTS = { enabled: false, support_ratio: 0.5, stance_scale: 1.0, cradle_shot: true, joint_margin_rad: 0.06 };
+
+    function getStance() {
+      return Object.assign({}, STANCE_DEFAULTS, currentConfig.stance || {});
+    }
+
+    function syncStanceInputsFromConfig() {
+      const st = getStance();
+      const set = (id, v, digits) => {
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el) el.value = Number(v).toFixed(digits);
+      };
+      const en = document.getElementById("stanceEnabled");
+      if (en) en.checked = !!st.enabled;
+      const cr = document.getElementById("stanceCradle");
+      if (cr) cr.checked = !!st.cradle_shot;
+      set("stanceSupportRatio", st.support_ratio, 2);
+      set("stanceScale", st.stance_scale, 2);
+      set("stanceJointMargin", st.joint_margin_rad, 2);
+      const split = document.getElementById("stanceSplitLabel");
+      if (split) {
+        const l = Math.round(st.support_ratio * 100);
+        split.textContent = `L ${l}% · R ${100 - l}%`;
+      }
+      const fields = document.getElementById("stanceFields");
+      if (fields) fields.classList.toggle("stance-off", !st.enabled);
+      // With the stance solve on, both soles end flat, so the toe brace is not used.
+      const leftMode = document.getElementById("selectLeftContactMode");
+      if (leftMode) {
+        leftMode.disabled = !!st.enabled;
+        leftMode.title = st.enabled ? "Not used while the stance solve is on: both feet end flat" : "";
+      }
+      const badge = document.getElementById("baseFootBadge");
+      if (badge && st.enabled) {
+        badge.textContent = "Stance solve: both feet flat";
+        badge.style.background = "#ecfdf5";
+        badge.style.color = "#047857";
+        badge.style.borderColor = "#a7f3d0";
+      }
+    }
+
+    function setStance(key, value) {
+      currentConfig.stance = Object.assign({}, currentConfig.stance || {}, { [key]: value });
+      renderApp();   // also re-syncs these inputs, like the base-placement fields
+    }
+
+    function setupStanceInputListeners() {
+      const bindCheck = (id, key) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener("change", (e) => setStance(key, e.target.checked));
+      };
+      const bindNum = (id, key, lo, hi) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("change", (e) => {
+          let v = parseFloat(e.target.value);
+          if (isNaN(v)) v = STANCE_DEFAULTS[key];
+          setStance(key, Number(Math.max(lo, Math.min(hi, v)).toFixed(3)));
+        });
+      };
+      bindCheck("stanceEnabled", "enabled");
+      bindCheck("stanceCradle", "cradle_shot");
+      bindNum("stanceSupportRatio", "support_ratio", 0, 1);
+      bindNum("stanceScale", "stance_scale", 0.05, 3);
+      bindNum("stanceJointMargin", "joint_margin_rad", 0, 0.5);
     }
 
     function setupBaseInputListeners() {
@@ -2067,17 +1975,6 @@
         });
       }
 
-      document.querySelectorAll(".pill-preset").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const r = parseFloat(btn.getAttribute("data-rad"));
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.pelvis_yaw_rad = r;
-          currentConfig.initial_base.right_foot_yaw_rad = r;
-          syncBaseInputsFromConfig();
-          renderApp();
-        });
-      });
-
       const selectAlign = document.getElementById("selectAlignFoot");
       if (selectAlign) {
         selectAlign.addEventListener("change", e => {
@@ -2141,8 +2038,9 @@
       document.getElementById("totalDurationBadge").textContent = `${totalT.toFixed(2)} s`;
       document.getElementById("activeJointsBadge").textContent = activeJoints.size;
 
-      // 1.5 Sync Base Placement inputs
+      // 1.5 Sync Base Placement and stance inputs
       syncBaseInputsFromConfig();
+      syncStanceInputsFromConfig();
 
       // 2. Render Timeline Track
       renderTimeline(waypoints, times);
@@ -2211,15 +2109,6 @@
         // support = (1 - alpha) * rf_pos + alpha * lf_pos
         // alpha = 1.0 -> 100% Left; alpha = 0.0 -> 100% Right
         const leftPct = Math.round(supRatio * 100);
-        const rightPct = Math.round((1 - supRatio) * 100);
-
-        // Count changes in this waypoint
-        let changeCount = 0;
-        if (resolved[idx]) {
-          for (const j of ROBOT_JOINTS) {
-            if (resolved[idx][j.name].isChanged) changeCount++;
-          }
-        }
 
         // Kinematic Pelvis & Torso World Yaw
         const baseYaw = (currentConfig.initial_base && currentConfig.initial_base.right_foot_yaw_rad !== undefined)
@@ -2254,40 +2143,10 @@
               <input type="number" class="wp-dur-input" step="0.05" min="0.01" value="${dur.toFixed(2)}" data-wp-index="${idx}" title="Duration in seconds" />
             </div>
 
-            <div class="support-bar-wrap">
-              <div class="support-bar-label" style="display:flex; justify-content:space-between; align-items:center;">
-                ${isAutoSupport ? `
-                  <span class="support-auto-tag" title="Adaptive CoM: Contact-consistent static inverse dynamics calculates optimal foot load based on instantaneous whole-body projected CoM">⚡ Adaptive CoM (Auto)</span>
-                  <button class="support-mode-toggle" onclick="enableManualSupport(${idx})" title="Override with manual support ratio">Manual ⚙️</button>
-                  <div class="support-center-ctrl" style="display:none;" title="Manual Support Override">
-                    <input type="number" class="wp-support-input" data-wp-index="${idx}" min="0.00" max="1.00" step="0.05" value="0.50" />
-                  </div>
-                ` : `
-                  <span class="support-l-tag" id="supp-l-${idx}">L: ${leftPct}%</span>
-                  <div class="support-center-ctrl" title="Click or scroll to adjust Support Ratio (Left weight fraction: 0.0=Right only, 0.5=Balanced, 1.0=Left only)">
-                    <span>Ratio:</span>
-                    <input type="number" class="wp-support-input" data-wp-index="${idx}" min="0.00" max="1.00" step="0.05" value="${supRatio.toFixed(2)}" />
-                  </div>
-                  <span class="support-r-tag" id="supp-r-${idx}">R: ${rightPct}%</span>
-                  <button class="support-mode-toggle" onclick="resetSupportToAuto(${idx})" title="Reset to Adaptive CoM (Auto)" style="margin-left:auto;">⚡ Auto</button>
-                `}
-              </div>
-              <div class="support-meter" data-wp-index="${idx}" title="${isAutoSupport ? 'Adaptive CoM: dynamically distributes weight across right foot and left brace (Click to set manual ratio)' : `Left Support: ${leftPct}% | Right Support: ${rightPct}% (Click to adjust)`}" style="${isAutoSupport ? 'opacity: 0.75; cursor: pointer;' : ''}">
-                <div class="meter-left" id="meter-l-${idx}" style="width: ${isAutoSupport ? 50 : leftPct}%; background: ${isAutoSupport ? '#94a3b8' : '#3b82f6'};"></div>
-                <div class="meter-right" id="meter-r-${idx}" style="width: ${isAutoSupport ? 50 : rightPct}%; background: ${isAutoSupport ? '#64748b' : '#10b981'};"></div>
-              </div>
-            </div>
-
             <div class="wp-stance-yaw-row" title="World Frame Orientation: Pelvis rotation (from right hip pivot) and Upper Torso rotation">
               <span class="stance-pill" title="Estimated Pelvis World Yaw (0° = facing toe board)">Pelvis: <strong>${estPelvisYawDeg.toFixed(1)}°</strong></span>
               <span class="stance-pill" title="Estimated Torso World Yaw (0° = chest facing toe board)">Torso: <strong>${estTorsoYawDeg.toFixed(1)}°</strong></span>
-            </div>
-
-            <div style="font-size:10px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center;">
-              <span style="color:#64748b;">Posture:</span>
-              <span style="font-weight:700; color:${changeCount > 0 ? '#4f46e5' : '#64748b'};">
-                ${idx === 0 ? Object.keys(wp.posture || {}).length + ' initial joints' : changeCount + ' joints changed'}
-              </span>
+              ${isAutoSupport ? '' : `<span class="stance-pill support-manual-pill" title="Manual support_ratio from the JSON: left-foot weight share. Click × to return to adaptive.">L ${leftPct}% <button class="pill-x" onclick="resetSupportToAuto(${idx})" title="Return to adaptive">×</button></span>`}
             </div>
 
             <div class="wp-actions">
@@ -2461,59 +2320,7 @@
           renderApp();
         });
       });
-
-      // Support Ratio number input listeners
-      document.querySelectorAll(".wp-support-input").forEach(inp => {
-        inp.addEventListener("input", (e) => {
-          const idx = parseInt(e.target.dataset.wpIndex, 10);
-          let val = parseFloat(e.target.value);
-          if (!isNaN(val)) {
-            val = Math.max(0.0, Math.min(1.0, val));
-            updateSupportRatio(idx, val, false);
-          }
-        });
-        inp.addEventListener("change", (e) => {
-          const idx = parseInt(e.target.dataset.wpIndex, 10);
-          let val = parseFloat(e.target.value);
-          if (isNaN(val)) val = 0.5;
-          val = Math.max(0.0, Math.min(1.0, val));
-          updateSupportRatio(idx, val, true);
-        });
-      });
-
-      // Click on Support label container to focus and select input
-      document.querySelectorAll(".support-center-ctrl").forEach(ctrl => {
-        ctrl.addEventListener("click", (e) => {
-          const inp = ctrl.querySelector(".wp-support-input");
-          if (inp && e.target !== inp) {
-            inp.focus();
-            inp.select();
-          }
-        });
-      });
-
-      // Click on Support Meter to set ratio directly
-      document.querySelectorAll(".support-meter").forEach(meter => {
-        meter.addEventListener("click", (e) => {
-          const idx = parseInt(meter.dataset.wpIndex, 10);
-          const rect = meter.getBoundingClientRect();
-          const clickX = e.clientX - rect.left;
-          let ratio = Math.max(0.0, Math.min(1.0, clickX / rect.width));
-          // Snap to 0.05 step
-          ratio = Math.round(ratio * 20) / 20;
-          ratio = Number(ratio.toFixed(2));
-          updateSupportRatio(idx, ratio, true);
-        });
-      });
     }
-
-    window.enableManualSupport = function(idx) {
-      const wp = currentConfig.waypoints[idx];
-      if (!wp) return;
-      wp.support_ratio = 0.50;
-      renderApp();
-      showToast(`Waypoint #${idx + 1}: Manual support ratio enabled (0.50)`, "info");
-    };
 
     window.resetSupportToAuto = function(idx) {
       const wp = currentConfig.waypoints[idx];
@@ -2522,47 +2329,6 @@
       renderApp();
       showToast(`Waypoint #${idx + 1}: Reverted to Adaptive CoM (Auto)`, "success");
     };
-
-    function updateSupportRatio(idx, newRatio, syncInput = true) {
-      const wp = currentConfig.waypoints[idx];
-      if (!wp) return;
-      const wasAuto = (wp.support_ratio === undefined || wp.support_ratio === null || wp.support_ratio === "auto");
-      wp.support_ratio = Math.max(0.0, Math.min(1.0, Number(newRatio.toFixed(2))));
-
-      if (wasAuto) {
-        renderApp();
-        return;
-      }
-
-      const leftPct = Math.round(wp.support_ratio * 100);
-      const rightPct = Math.round((1 - wp.support_ratio) * 100);
-
-      const input = document.querySelector(`.wp-support-input[data-wp-index="${idx}"]`);
-      if (input && syncInput) {
-        input.value = wp.support_ratio.toFixed(2);
-      }
-      const leftSpan = document.getElementById(`supp-l-${idx}`);
-      const rightSpan = document.getElementById(`supp-r-${idx}`);
-      const meterL = document.getElementById(`meter-l-${idx}`);
-      const meterR = document.getElementById(`meter-r-${idx}`);
-
-      if (leftSpan) leftSpan.textContent = `L: ${leftPct}%`;
-      if (rightSpan) rightSpan.textContent = `R: ${rightPct}%`;
-      if (meterL) {
-        meterL.style.width = `${leftPct}%`;
-        meterL.style.background = '#3b82f6';
-      }
-      if (meterR) {
-        meterR.style.width = `${rightPct}%`;
-        meterR.style.background = '#10b981';
-      }
-
-      const meter = document.querySelector(`.support-meter[data-wp-index="${idx}"]`);
-      if (meter) {
-        meter.style.opacity = '1.0';
-        meter.title = `Left Support: ${leftPct}% | Right Support: ${rightPct}% (Click anywhere on bar to set)`;
-      }
-    }
 
     // =========================================================================
     // CELL EDIT POPOVER
@@ -3001,6 +2767,7 @@
     // App Startup
     checkServerStatus();
     setupBaseInputListeners();
+    setupStanceInputListeners();
     renderApp();
   </script>
 </body>

@@ -11,26 +11,59 @@
   },
   "stance": {
     "enabled": true,
-    "support_ratio": 0.5
+    "support_ratio": 0.15,
+    "stance_scale": 1
   },
   "initial_base": {
     "pelvis_y_m": 0,
-    "pelvis_yaw_rad": -1.5707963267948966,
+    "pelvis_yaw_rad": -2.1101030656611446,
     "height_offset_m": 0,
     "align_foot": "lowest",
     "ground_datum": "right_foot",
     "right_foot_pos": [
-      -0.28,
+      0,
       -0.15,
       0.045
     ],
-    "right_foot_yaw_rad": -1.5707963267948966,
+    "right_foot_yaw_rad": -2.1101030656611446,
     "left_contact_mode": "toe"
   },
   "waypoints": [
     {
       "name": "initial_wide_flared_t0.0",
-      "hold_duration_s": 0.1,
+      "hold_duration_s": 100.1,
+      "posture": {
+        "left_hip_yaw_joint": -0.147,
+        "left_hip_pitch_joint": 0.45,
+        "left_hip_roll_joint": 0.371,
+        "left_knee_joint": 0.007,
+        "left_ankle_pitch_joint": -0.2943,
+        "left_ankle_roll_joint": -0.2588,
+        "right_hip_yaw_joint": -0.43,
+        "right_hip_pitch_joint": -0.818,
+        "right_hip_roll_joint": -0.072,
+        "right_knee_joint": 1.008,
+        "right_ankle_pitch_joint": -0.1803,
+        "right_ankle_roll_joint": 0.0002,
+        "torso_joint": -0.572,
+        "left_shoulder_pitch_joint": -1.303,
+        "left_shoulder_roll_joint": 0.349,
+        "left_shoulder_yaw_joint": -0.041,
+        "left_elbow_joint": 1.57,
+        "left_wrist_roll_joint": 0,
+        "left_wrist_pitch_joint": 0,
+        "left_wrist_yaw_joint": 0,
+        "right_shoulder_pitch_joint": -1.186,
+        "right_shoulder_roll_joint": -0.65,
+        "right_shoulder_yaw_joint": 0.85,
+        "right_elbow_joint": -0.95,
+        "right_wrist_roll_joint": 0.041,
+        "right_wrist_yaw_joint": -0.976
+      }
+    },
+    {
+      "name": "initial_wide_flared_t0.0_copy",
+      "hold_duration_s": 100.1,
       "posture": {
         "left_hip_yaw_joint": -0.147,
         "left_hip_pitch_joint": 0.45,
