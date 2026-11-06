@@ -13,6 +13,8 @@ and all joints share the same push timing. Develop the movement before spending 
 
 This guide uses your **second, glide-specific transcript** as the movement reference. The earlier transcript is excluded. The roadmap distinguishes existing features from proposed development. -->
 
+The shot now uses physical hand/robot contact throughout. The default is **7.26 kg, 110 mm diameter**, with a palm-up starting grip. There is no ball-to-wrist weld. Read [the contact model and validation notes](docs/shot_contact.md) before interpreting old distance results: previous reports used a welded ball and are historical.
+
 ## The Setup
 
 <!-- From `hwlatexspace`, create the environment once and activate it: -->
@@ -101,10 +103,10 @@ We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) descr
 | `<option>` | Timestep, gravity, integrator | Numerical-accuracy experiments |
 | `<body>` / `<inertial>` | Link hierarchy, frames, mass, inertia | Audit the physical model |
 | `<joint>` | Rotation axis, range, damping, force bounds | Check available motion and limits |
-| `<geom>` | Collision/visual shape, friction, collision masks | Ground interaction, board contact, future grasp |
+| `<geom>` | Collision/visual shape, friction, collision masks | Ground and shot/robot interaction; physical grasp |
 | `<site>` | Reference point attached to a body | Hand/foot targets and Jacobians; a site is not a grasp |
 | `<actuator><motor>` | Joint drive and control range | Audit torque bounds |
-| `<equality><weld>` | Relative-pose attachment | Hold/release shot, optional pelvis support |
+| `<equality><weld>` | Relative-pose attachment | Optional pelvis support only |
 | `<sensor>` | Model measurements | Observations; code also reads simulator state directly |
 | `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
 
@@ -112,10 +114,11 @@ We refer to the [XML readthedocs](https://mujoco.readthedocs.io/en/stable/XMLref
 while defines these elements and contact-filter bitmasks.
 We obtain the following details for our scene.
 <!-- [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) -->
-- A **wrist-to-ball weld** holds the shot. Fingers are animated, their collision meshes are disabled, and the ball's mask excludes robot contact. This is not a frictional finger grasp. Opening fingers does not accelerate the ball independently: `right_hand_site` is attached to the wrist.
-- `right_hand_site` and `shot_hold_weld` encode matching grip offsets. Update **both** if moving the grip point; recheck weld error and arm loading.
-- Circle and toe board are **visual-only**. The board cannot physically stop the robot. Foot-ground friction acts through foot collision geoms.
-- Equality index 0 is the shot weld; index 1 is pelvis support. The controller assumes that order.
+- The shot is a free body. All palm/finger and robot collision meshes accept shot contact; collisions remain enabled after separation. Visual duplicates remain non-colliding.
+- `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
+- `pelvis_support_weld` is resolved by name and is enabled only for the supported experiment. No equality constraint holds the shot.
+- A release time commands an 80 ms finger-opening motion. `release_time_s` in results is measured separation; early separation is `grip_loss`, even when `run.release_shot` is false.
+- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](docs/shot_contact.md).
 - The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
 - Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
 
@@ -139,7 +142,7 @@ python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
 | [configs/README.md](configs/README.md), experiment JSON | Angle, timing, starting-position, named-pose knobs | Change experiment values without editing Python |
 | [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots | Extend the configuration format |
 | [controller.py](src/controller.py), `ThrowTrajectoryParams` | Plain access to the loaded values | Extend parameter handling |
-| `reset()` | Initial pose, floor alignment, ball placement, weld activation | Change initial stance or eventually rear-facing base orientation |
+| `reset()` | Initial pose, floor alignment, collision-free ball placement, optional pelvis support | Change initial stance or eventually rear-facing base orientation |
 | `build_keyframe_postures()` | Initial, weight-shift, extended joint targets | Add asymmetric power stance or more posture references |
 | `step()` | Phases, interpolation, PD/bias/balance torques, release, `mj_step` | Add foot paths, state transitions, separate joint-group timing |
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
@@ -212,13 +215,13 @@ The viewer opens frozen at **t = 0**, with the ball held. Pausing freezes time; 
 | Key | Action |
 | --- | --- |
 | **P** | Play / pause physics |
-| **N** | Pause and advance one physics timestep: currently 0.002 s |
+| **N** | Pause and advance one physics timestep: currently 0.0005 s |
 | **F** | Pause and advance approximately 0.05 s |
 | **G** | Pause and advance to the next inspection checkpoint; after the last, advance 0.25 s |
 | **R** | Reset to the initial hold and pause |
 | **Esc** / close window | Exit |
 
-Use the mouse to orbit, pan, and zoom. The overlay shows time, controller interval, and whether the shot weld is active. Use **P** for our playback control. The viewer displays a copy of the simulation state; mouse perturbations and state sliders on that copy do not drive the controller's physics state.
+Use the mouse to orbit, pan, and zoom. The overlay shows time, controller interval, and measured shot/contact status. Use **P** for our playback control. The viewer displays a copy of the simulation state; mouse perturbations and state sliders on that copy do not drive the controller's physics state.
 
 Then inspect the current glide baseline:
 
@@ -226,7 +229,7 @@ Then inspect the current glide baseline:
 mjpython run_shotput.py --mode glide --paused --speed 0.25
 ```
 
-Press **G** repeatedly. Default checkpoints are 0.000, 0.350, 0.490, 0.630, 0.774, 0.920, and 1.340 seconds. These are clock-based inspection points, not detected foot contacts. The ball detaches at about 0.918 s; 0.920 s shows it just afterward. Slow motion changes playback pacing, **not** the physics timestep. Rendering performance can make playback slower than requested.
+Press **G** repeatedly. Default checkpoints are 0.000, 0.350, 0.490, 0.630, 0.774, 0.920, and 1.340 seconds. These are clock-based inspection points, not detected foot contacts. The opening command is scheduled near 0.918 s; actual separation is determined by contact and may occur earlier as grip loss. Slow motion changes playback pacing, **not** the physics timestep. Rendering performance can make playback slower than requested.
 
 To begin at push start, after actually simulating the preceding motion:
 
@@ -268,7 +271,7 @@ Snapshots show **states reached by physics**, not joints teleported into target 
 | `motion_diagnostics.png` | Whether legs move, when each foot is loaded, pelvis travel, and shot speed |
 | `phases/phase_sequence.png` | Body and hand views at each checkpoint |
 | `phases/frame_00_body.png`, `frame_00_hand.png`, etc. | Individual images for full-size inspection |
-| `phases/snapshots.json` | Time, phase, foot-body positions, forces, CoM, ball state, and weld status for each image |
+| `phases/snapshots.json` | Time, phase, foot-body positions, forces, CoM, ball state, and measured shot/contact status for each image |
 
 Foot positions in JSON are **ankle-body origins**, not sole clearance; their z coordinate is positive even with soles on the floor. At t=0 a foot may just touch the floor while its contact force is zero. Examine the settled state before judging support. The CoM trace includes the shot before release and excludes it afterward: its jump at release reflects a change in the mass being measured.
 
@@ -365,14 +368,14 @@ The phase interpretation below comes from that transcript. Robot targets and tra
 
 | Transcript phase | What to build / observe | Current implementation |
 | --- | --- | --- |
-| Hold below right ear | Reachable neck-side shot pose, balance, tolerable arm loading | Near-shoulder weld hold; inspect and refine placement |
+| Hold below right ear | Reachable neck-side shot pose, balance, tolerable arm loading | Palm-up contact hold; inspect placement and load |
 | Establish standing power position | Left foot inside front board, right near middle; asymmetric stance | Generic squat, no explicit foot placements |
 | Load / unseat from rear | Rear-facing setup, right support, controlled pelvis shift, optional drop | Forward-facing two-foot crouch near front |
 | Drive | Right knee extends; left leg travels low and linearly; planned ankle orientation | Small symmetric reference shift |
 | Right-foot re-ground | Right lands near middle with controlled forefoot-oriented contact | No right-foot landing event or target |
 | Left-foot plant | Left lands shortly after right, preserving useful momentum | No swing-foot path or ordered plant detection |
 | Turn and put | Left-arm opening, right knee/hip/shoulder rotation, then arm extension | One shared interpolation clock |
-| Release and recover | Detach without velocity kick; remain within bounds afterward | Timed weld release, recovery posture; rough checks |
+| Release and recover | Detach without velocity kick; remain within bounds afterward | Timed finger opening, measured separation, recovery posture; rough checks |
 
 ### Phase A — Understand and improve the standing delivery
 
@@ -386,7 +389,7 @@ Build a **separate asymmetric power stance**, left foot forward and right behind
 
 Use foot sites and Jacobians from `kinematics.py`. Add target foot position **and orientation** trajectories; use IK to obtain joint references. The existing planar IK helps intuition, but the glide needs lateral balance, yaw, and stance-foot constraints. Reject unreachable targets instead of silently clipping IK.
 
-Practice right-support balance, then a slow left-leg reach and plant, shot still welded. Move the CoM toward the support foot before unloading the other leg. The current lateral regulator targets the foot midpoint and needs phase-specific support targets. Preserve the planted foot's pose rather than commanding both legs independently against the floor.
+Practice right-support balance, then a slow left-leg reach and plant, shot supported by contact. Move the CoM toward the support foot before unloading the other leg. The current lateral regulator targets the foot midpoint and needs phase-specific support targets. Preserve the planted foot's pose rather than commanding both legs independently against the floor.
 
 **Proceed when:** the intended support foot carries the load, the other visibly clears the floor, touchdown matches its target, and stance-foot slip stays small. A proposed contact detector is vertical foot force >20 N sustained for several steps, with a separate unload threshold to avoid chatter. Tune thresholds from data; they are not current defaults.
 
@@ -415,7 +418,7 @@ Give leg drive, pelvis/torso turn, left arm, throwing shoulder, elbow, and wrist
 
 Use `decompose_right_hand_velocity()` to see whether base, torso, and arm contributions help the intended direction. Compare vectors or projections; summing their **magnitudes** does not reconstruct hand speed. The torso joint only yaws; human trunk bending must be represented through feasible hip/base motion.
 
-Start with a bounded release-time sweep. Measure speed, elevation, azimuth, height, and landing together. Keep the existing no-velocity-assignment weld release. Finger opening currently follows push interpolation; change its timing explicitly if synchronizing it with release. Under the current collision model it remains cosmetic.
+Start with a bounded release-time sweep. Measure speed, elevation, azimuth, height, and landing together. Keep the no-velocity-assignment release behavior. Finger opening begins at the scheduled command; compare that time with measured separation and reject early grip loss. Contact forces, not finger animation or an attachment, accelerate the ball.
 
 **Proceed when:** approach improves release performance over a same-start standing baseline without relying on a different initial location or failed recovery.
 

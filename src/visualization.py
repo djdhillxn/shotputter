@@ -9,6 +9,7 @@ import time
 import mujoco
 import numpy as np
 
+from .shot_contact import ContactPhysicsError
 from .configuration import apply_cli_overrides, get_config_dependencies
 from .experiments import advance_to_time, inspect_state, phase_checkpoints, phase_name
 
@@ -172,6 +173,9 @@ class Playback:
             return False
 
         try:
+            candidate_data = mujoco.MjData(self.ctrl.model)
+            candidate = type(self.ctrl)(self.ctrl.model, candidate_data)
+            candidate.reset(new_params)
             self.ctrl.reset(new_params)
             self.params = new_params
             run = new_params.settings["run"]
@@ -213,6 +217,7 @@ class Playback:
         import importlib
         try:
             import src.configuration
+            import src.shot_contact
             import src.ballistics
             import src.kinematics
             import src.dynamics
@@ -221,6 +226,7 @@ class Playback:
 
             for mod in (
                 src.configuration,
+                src.shot_contact,
                 src.ballistics,
                 src.kinematics,
                 src.dynamics,
@@ -229,6 +235,9 @@ class Playback:
             ):
                 importlib.reload(mod)
 
+            # Keep the local exception class synchronized with reloaded modules.
+            global ContactPhysicsError
+            ContactPhysicsError = src.shot_contact.ContactPhysicsError
             new_ctrl = src.controller.WholeBodyShotPutController(self.ctrl.model, self.ctrl.data)
             self.ctrl = new_ctrl
             self.reload_config(force=True)
@@ -254,7 +263,7 @@ class Playback:
         lines = [
             f"{self.params.mode} | {'PAUSED' if self.paused else 'PLAYING'}{reload_tag}",
             f"t={self.ctrl.data.time:.3f} s | {phase_name(self.params, self.ctrl.data.time)}",
-            f"shot={'held' if self.ctrl.data.eq_active[0] else 'released'} | speed={self.speed:g}x",
+            f"shot={self.ctrl.shot_status} | speed={self.speed:g}x",
             "P play/pause | N step | F +0.05 s | G next phase | R reload & reset",
         ]
         if self.watch:
@@ -286,6 +295,14 @@ class Playback:
                 advance_to_time(self.ctrl, self.params, target)
 
     def advance_frame(self):
+        try:
+            self._advance_frame()
+        except ContactPhysicsError as error:
+            self.paused = True
+            self.last_error = str(error)
+            print(f"[Contact physics] {error}")
+
+    def _advance_frame(self):
         self.handle_commands()
         if self.watcher:
             changed, path, change_type = self.watcher.check()
@@ -415,7 +432,7 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
                 plt.imsave(output_dir / f"frame_{i:02d}_hand.png", hand_image)
                 axes[1, i].imshow(hand_image)
                 axes[1, i].set_title(
-                    f"Shot {'held' if record['shot_held_by_weld'] else 'released'}\n"
+                    f"Shot: {record['shot_status']}\n"
                     f"GRF L/R: {record['left_foot_grf_n']:.0f}/{record['right_foot_grf_n']:.0f} N", fontsize=9)
         for ax in axes.flat:
             ax.axis("off")

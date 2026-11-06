@@ -71,7 +71,7 @@ Here is the shape of a small custom file saved in `configs/examples/`:
 
 Angles are **radians**, positions meters, and durations seconds. As a first experiment, change both knees together and keep `hip_pitch + knee + ankle_pitch = 0` for each leg to keep its foot approximately level in this simplified sagittal posture. See the [leg IK diagram](../docs/planar_leg_ik.md) for the angle convention. These illustrative values do not certify balance.
 
-The shot is repositioned to the hand site during reset and welded there. You do not have to separately enter ball coordinates when changing an arm pose. The grip offset and physical shot definition remain in the scene XML.
+Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../docs/shot_contact.md).
 
 ## Three ways to inspect the same file
 
@@ -81,7 +81,7 @@ The shot is repositioned to the hand site during reset and welded there. You do 
 | Save starting-pose pictures | `--preview --headless` | Saves t=0 body/hand images; no duration-long simulation |
 | Test whether the pose holds up | `--hold --headless --duration 5` | Runs physics with the initial reference and shot held |
 | Watch the configured movement | Omit `--preview` and `--hold` | Runs initial → power → release → recovery according to the mode |
-| Move through poses with the ball attached | Set `run.release_shot` to `false` | Motion continues, but the shot weld stays active |
+| Move through poses without commanding finger opening | Set `run.release_shot` to `false` | Motion and contacts continue; an unsupported shot can still slip |
 
 ```bash
 # Save initial geometry and a hand close-up.
@@ -266,7 +266,7 @@ On macOS:
 
 | Preset / Name | Config file | Physical condition & mechanics | Key metric / Focus | Primary interactive viewer command |
 | :--- | :--- | :--- | :--- | :--- |
-| **Balance Hold** | [`experiments/balance.json`](experiments/balance.json) | Stationary 2-foot standing hold at $x=0.0$; shot welded at right neck; release disabled | Static balance stability, CoP location, gravity torque compensation | `mjpython run_shotput.py --config configs/experiments/balance.json --paused` |
+| **Balance Hold** | [`experiments/balance.json`](experiments/balance.json) | Stationary 2-foot standing hold at $x=0.0$; palm-up contact grip; finger opening disabled | Static balance stability, CoP location, gravity torque compensation | `mjpython run_shotput.py --config configs/experiments/balance.json --paused` |
 | **Pelvis Supported** | [`experiments/pelvis_supported.json`](experiments/pelvis_supported.json) | Floating base fixed to world origin via weld equality constraint; arms and legs drive free | Upper-body thrust and release mechanics without balance constraints | `mjpython run_shotput.py --config configs/experiments/pelvis_supported.json --paused` |
 | **Arm-Only Throw** | [`experiments/arm_only.json`](experiments/arm_only.json) | Lower body locked in crouch; torso yaw and right arm extend (`push_duration_s: 0.32`, `release_fraction: 0.65`) | Arm and torso velocity contribution in isolation ($\approx 2.04\text{ m/s}$, $1.12\text{ m}$ flight) | `mjpython run_shotput.py --config configs/experiments/arm_only.json --paused --speed 0.5` |
 | **Full-Body Standing** | [`experiments/full_body.json`](experiments/full_body.json) | Standing throw starting at front of circle ($x=0.72\text{ m}$); legs extend synchronously with torso and arm | Full-body standing throw without approach ($\approx 2.53\text{ m/s}$, $1.52\text{ m}$ flight) | `mjpython run_shotput.py --config configs/experiments/full_body.json --paused --speed 0.25` |
@@ -274,14 +274,14 @@ On macOS:
 | **Optimized Glide** | [`experiments/optimized_glide.json`](experiments/optimized_glide.json) | Preserved 12-parameter optimized preset starting at $x=0.84\text{ m}$, deeper ankle/hip bend, timed release at fraction $0.825$ | Peak performance baseline ($\approx 3.01\text{ m/s}$, $1.89\text{ m}$ flight, $3.35\text{ m}$ from center) | `mjpython run_shotput.py --config configs/experiments/optimized_glide.json --paused --speed 0.25` |
 | **The Standing Technique** | [`experiments/the_standing_technique.json`](experiments/the_standing_technique.json) | Two-foot sideways stance facing $-y$ transitioning to turned power position facing $+x$ | Athletic delivery turn (hip yaw, knee drive, torso yaw $+45^\circ$, arm transition) | `mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --paused` |
 | **Pose Laboratory** | [`examples/pose_lab.json`](examples/pose_lab.json) | Interactive sandbox with symmetric knee flexion ($0.64\text{ rad}$) and upright torso; opens paused at $t=0$ | Test and preview custom initial joint angles and base placements | `mjpython run_shotput.py --config configs/examples/pose_lab.json --preview` |
-| **Slow 4-Pose Motion** | [`examples/slow_transition.json`](examples/slow_transition.json) | 4-second motion through 4 keyframes (initial $\rightarrow$ power $\rightarrow$ release $\rightarrow$ recovery); shot weld kept active | Watch full-body trajectory transitions and CoM shift under physics | `mjpython run_shotput.py --config configs/examples/slow_transition.json` |
+| **Slow 4-Pose Motion** | [`examples/slow_transition.json`](examples/slow_transition.json) | 4-second motion through 4 keyframes (initial $\rightarrow$ power $\rightarrow$ release $\rightarrow$ recovery); finger opening disabled; contacts determine retention | Watch full-body trajectory transitions and CoM shift under physics | `mjpython run_shotput.py --config configs/examples/slow_transition.json` |
 
 ---
 
 ### Command quick-reference by task
 
 #### 1. Inspecting starting poses (Interactive preview)
-Open paused at $t=0$ with the shot welded in hand. Use the mouse to rotate, pan, and inspect joint angles:
+Open paused at $t=0$ with the shot initialized without overlap near the hand. Use the mouse to rotate, pan, and inspect joint angles:
 ```bash
 # The standing technique setup (facing -y)
 mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --preview

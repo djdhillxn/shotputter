@@ -20,7 +20,7 @@ Simulation assumptions:
    M(q) qddot + C(q, qdot) = S^T tau + J_c(q)^T lambda_c + J_eq(q)^T lambda_eq
 2. Explicit hardware actuator torque limits (`model.actuator_ctrlrange`, including the
    strict +/-18 Nm elbow/shoulder-yaw and +/-40 Nm shoulder-pitch/roll bounds).
-3. Zero-impulse `<weld>` detachment (`data.eq_active[0] = 0`).
+3. Contact-only shot handling; measured separation after commanded finger opening.
 4. Approximate standing and front-foot checks; full-circle legality is not checked.
 """
 
@@ -142,39 +142,37 @@ class ShotPutTrajectoryOptimizer:
         params = self.vector_to_params(x, base)
         tel = self.ctrl.run_rollout(params, duration_s=duration_s)
 
-        if (
-            tel.release_state is None
-            or tel.simulated_landing_xy_m is None
-            or tel.simulated_origin_distance_m is None
-            or tel.simulated_flight_distance_m is None
-        ):
-            return objective["incomplete_reward"], tel
-
-        d_orig = float(tel.simulated_origin_distance_m)
-        d_flt = float(tel.simulated_flight_distance_m)
-        lx, ly = float(tel.simulated_landing_xy_m[0]), float(tel.simulated_landing_xy_m[1])
-        sector_angle = abs(float(np.arctan2(ly, max(lx, 1e-3))))
-        sector_excess = max(0.0, sector_angle - float(np.deg2rad(objective["half_sector_deg"])))
-
-        # Reward forward distance while penalizing lateral drift, sector fouls, falling, or toe-board fouls
-        reward = d_orig - objective["lateral_weight"] * abs(ly) - objective["sector_weight"] * (sector_excess**2)
-        if not tel.robot_remained_standing:
-            reward -= objective["fall_penalty"]
-        if tel.toeboard_foul:
-            reward -= objective["foul_penalty"]
-
+        complete = (tel.release_state is not None and tel.simulated_landing_xy_m is not None
+                    and tel.simulated_origin_distance_m is not None
+                    and tel.simulated_flight_distance_m is not None)
+        valid_throw = (complete and tel.contact_valid and tel.release_reason == "commanded_release"
+                       and not tel.post_release_robot_contact)
+        d_orig = tel.simulated_origin_distance_m
+        d_flt = tel.simulated_flight_distance_m
+        lx, ly = (map(float, tel.simulated_landing_xy_m) if tel.simulated_landing_xy_m is not None
+                  else (None, None))
+        reward = objective["incomplete_reward"]
+        if valid_throw:
+            sector_angle = abs(float(np.arctan2(ly, max(lx, 1e-3))))
+            sector_excess = max(0.0, sector_angle - float(np.deg2rad(objective["half_sector_deg"])))
+            reward = d_orig - objective["lateral_weight"] * abs(ly) - objective["sector_weight"] * sector_excess**2
+            if not tel.robot_remained_standing:
+                reward -= objective["fall_penalty"]
+            if tel.toeboard_foul:
+                reward -= objective["foul_penalty"]
+        # Failed grasps/invalid physics still count toward the evaluation budget.
         rec = OptimizationIterationRecord(
-            eval_idx=len(self.history) + 1,
-            objective_m=reward,
-            origin_distance_m=d_orig,
-            flight_distance_m=d_flt,
-            release_speed_m_s=tel.release_state.speed_m_s,
-            release_angle_deg=tel.release_state.release_angle_deg,
-            landing_x_m=lx,
-            landing_y_m=ly,
-            remained_standing=tel.robot_remained_standing,
-            toeboard_foul=tel.toeboard_foul,
+            eval_idx=len(self.history) + 1, objective_m=reward,
+            origin_distance_m=d_orig, flight_distance_m=d_flt,
+            release_speed_m_s=tel.release_state.speed_m_s if tel.release_state else None,
+            release_angle_deg=tel.release_state.release_angle_deg if tel.release_state else None,
+            landing_x_m=lx, landing_y_m=ly,
+            remained_standing=tel.robot_remained_standing, toeboard_foul=tel.toeboard_foul,
         )
+        rec.valid_throw = bool(valid_throw)
+        rec.release_reason = tel.release_reason
+        rec.contact_valid = tel.contact_valid
+        rec.contact_error = tel.contact_error
         self.history.append(rec)
         return reward, tel
 
@@ -260,6 +258,11 @@ class ShotPutTrajectoryOptimizer:
             history=self.history,
         )
 
+        summary.valid_throw_found = any(record.valid_throw for record in self.history)
+        summary.verification_valid_throw = bool(
+            final_tel.contact_valid and final_tel.release_reason == "commanded_release"
+            and final_tel.simulated_landing_xy_m is not None and not final_tel.post_release_robot_contact)
+        summary.status = "valid throw found" if summary.verification_valid_throw else "no verified throw"
         if save_json_path is not None:
             save_json_path.parent.mkdir(parents=True, exist_ok=True)
             payload = vars(summary).copy()

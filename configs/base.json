@@ -22,7 +22,7 @@
     "elbow_extend_rad": 0.35,
     "wrist_pitch_cocked_rad": 0.0,
     "wrist_pitch_extend_rad": 0.42,
-    "wrist_yaw_cocked_rad": 0.1,
+    "wrist_yaw_cocked_rad": -1.199577,
     "wrist_yaw_extend_rad": -0.25,
     "glide_load_ankle_pitch_rad": -0.5,
     "glide_load_knee_rad": 0.88,
@@ -43,10 +43,14 @@
     "pelvis_y_m": 0.0,
     "pelvis_yaw_rad": 0.0,
     "height_offset_m": 0.0,
-    "align_foot": "auto"
+    "align_foot": "auto",
+    "ground_datum": "pelvis",
+    "right_foot_pos": [-0.28, -0.15, 0.045],
+    "right_foot_yaw_rad": -1.5707963267948966,
+    "left_contact_mode": "flat"
   },
   "postures": {
-    "initial": {},
+    "initial": {"right_wrist_roll_joint": 2.687094},
     "power": {},
     "release": {},
     "recovery": {}
@@ -62,6 +66,7 @@
     "hold_pose": false,
     "preview": false,
     "release_shot": true,
+    "release_time_s": null,
     "camera_azimuth_deg": -90.0
   }
 }

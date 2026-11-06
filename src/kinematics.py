@@ -99,6 +99,7 @@ class H1Kinematics:
 
         # Total robot mass (pelvis subtree mass: 67.3676 kg with full dexterous hands)
         self.robot_mass_kg = float(model.body_subtreemass[self.pelvis_id])
+        self.SHOT_MASS_KG = float(model.body_mass[self.shot_body_id])
 
         # Build exact actuator -> joint qpos_adr and dof_adr lookup arrays for all nu actuators
         self.nu = int(model.nu)
@@ -228,8 +229,8 @@ class H1Kinematics:
         """
         Compute the composite Center of Mass (CoM) in world coordinates.
         Note: `data.subtree_com[pelvis_id]` gives the 67.368 kg robot subtree CoM.
-        Because `shot_ball` is a separate free body in `worldbody` linked via a weld
-        equality constraint, we explicitly include its 7.26 kg mass while held.
+        Because `shot_ball` is a separate free body in `worldbody`, callers
+        explicitly include its mass when physical contact carries its load.
         """
         robot_com = self.data.subtree_com[self.pelvis_id].copy()
         if not include_shot or self.shot_body_id < 0:

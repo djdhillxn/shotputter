@@ -50,6 +50,7 @@ class H1Dynamics:
         self.model = model
         self.data = data
         self.kinematics = kinematics if kinematics is not None else H1Kinematics(model, data)
+        self.SHOT_MASS_KG = float(model.body_mass[self.kinematics.shot_body_id])
         self._full_M = np.zeros((model.nv, model.nv))
 
     def get_mass_matrix(self):
@@ -69,7 +70,7 @@ class H1Dynamics:
           tau_shot_comp = - (J_p(q)^T * F_g)[act_dof_adr]
         """
         jacp, _ = self.kinematics.get_right_hand_jacobian()
-        f_grav = np.array([0.0, 0.0, -self.SHOT_MASS_KG * 9.81])
+        f_grav = self.SHOT_MASS_KG * self.model.opt.gravity
         tau_full = -jacp.T @ f_grav
         return tau_full[self.kinematics.act_dof_adr].copy()
 
@@ -108,7 +109,7 @@ class H1Dynamics:
         bias = self.get_bias_forces()
         if include_shot:
             jacp_h, _ = self.kinematics.get_right_hand_jacobian()
-            f_grav = np.array([0.0, 0.0, -self.SHOT_MASS_KG * 9.81])
+            f_grav = self.SHOT_MASS_KG * self.model.opt.gravity
             g_shot = -jacp_h.T @ f_grav
             g_total = bias + g_shot
         else:

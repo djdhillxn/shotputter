@@ -10,23 +10,25 @@ Standard Projectile Equations (with release height h0 > r_shot):
   z(t) = z0 + vz * t - 0.5 * g * t^2
 
 Impact occurs when the bottom of the shot touches the floor:
-  z(t_flight) = r_shot  (0.06 m)
+  z(t_flight) = r_shot  (0.055 m)
   => t_flight = (vz + sqrt(vz^2 + 2 * g * (z0 - r_shot))) / g
 """
+
+from .shot_contact import SHOT_MASS_KG, SHOT_RADIUS_M
 
 import math
 import numpy as np
 
 
 class ReleaseState:
-    """State of the 7.26 kg shot at the instant of weld detachment."""
+    """State of the 7.26 kg shot at the first measured separation from the hand."""
 
     def __init__(self, time_s, pos_m, vel_m_s, hand_jac_vel_m_s, spurious_impulse_m_s,):
         self.time_s = time_s
         self.pos_m = pos_m  # [x0, y0, z0] in world frame (m)
         self.vel_m_s = vel_m_s  # [vx, vy, vz] in world frame (m/s)
         self.hand_jac_vel_m_s = hand_jac_vel_m_s  # J_site(q) * qdot before detachment (m/s)
-        self.spurious_impulse_m_s = spurious_impulse_m_s  # ||v_post - v_pre|| across weld deactivation
+        self.spurious_impulse_m_s = spurious_impulse_m_s  # ||v_post - v_pre|| assigned at release (always zero; no velocity assignment)
 
     @property
     def speed_m_s(self):
@@ -73,20 +75,20 @@ class BallisticPlanner:
     Ballistic release planner and analyzer for the 7.26 kg shot put.
     """
 
-    SHOT_MASS_KG = 7.26
-    SHOT_RADIUS_M = 0.06
+    SHOT_MASS_KG = SHOT_MASS_KG
+    SHOT_RADIUS_M = SHOT_RADIUS_M
     GRAVITY_M_S2 = 9.81
     IAAF_CIRCLE_RADIUS_M = 1.0675
     IAAF_SECTOR_ANGLE_DEG = 34.92
 
-    def __init__(self, gravity=9.81, shot_radius=0.06):
+    def __init__(self, gravity=9.81, shot_radius=SHOT_RADIUS_M):
         self.g = gravity
         self.r_shot = shot_radius
 
     def predict_landing(self, pos_m, vel_m_s):
         """
         Compute exact analytical flight time, apex height, and landing coordinates
-        when the shot center reaches z = r_shot (0.06 m).
+        when the shot center reaches z = r_shot (0.055 m).
         """
         x0, y0, z0 = float(pos_m[0]), float(pos_m[1]), float(pos_m[2])
         vx, vy, vz = float(vel_m_s[0]), float(vel_m_s[1]), float(vel_m_s[2])

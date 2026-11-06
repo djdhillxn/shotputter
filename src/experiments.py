@@ -15,7 +15,7 @@ def params_for_mode(mode):
     return ThrowTrajectoryParams.from_config(mode)
 
 
-def phase_checkpoints(params, timestep=0.002):
+def phase_checkpoints(params, timestep=0.0005):
     """Named inspection times in seconds; these describe the current timed controller."""
     if params.holds_initial_pose:
         return [("Initial hold", 0.0), ("Settled hold", params.settle_duration_s)]
@@ -41,9 +41,9 @@ def phase_checkpoints(params, timestep=0.002):
         checkpoints.extend([(mid_label, settle + 0.5 * glide), (power_label, push)])
     checkpoints.extend([
         ("Push midpoint", push + 0.5 * params.release_fraction * params.push_duration_s),
-        # The release test runs BEFORE mj_step. One extra step makes detachment
-        # visible even when the scheduled time lies exactly on a step boundary.
-        ("Just after scheduled release" if params.settings["run"]["release_shot"]
+        # The release test runs BEFORE mj_step. One extra step makes finger opening
+        # observable even when the scheduled time lies exactly on a step boundary.
+        ("Just after hand-opening command" if params.settings["run"]["release_shot"]
          else "Delivery checkpoint (release disabled)", release + timestep),
         ("Recovery", push + params.push_duration_s + params.recovery_duration_s),
     ])
@@ -97,13 +97,21 @@ def inspect_state(ctrl, params):
     return data, {
         "time_s": float(data.time),
         "phase": phase_name(params, data.time),
-        "shot_held_by_weld": bool(data.eq_active[0]),
+        "shot_status": ctrl.shot_status,
+        "shot_contact": ctrl.shot_contact.summary(),
+        "release_requested": ctrl.release_requested,
+        "release_command_time_s": ctrl.release_command_time_s,
+        "release_reason": ctrl.release_reason,
+        "contact_valid": ctrl.physics_error is None,
+        "contact_error": ctrl.physics_error,
+        "shot_radius_m": ctrl.shot_contact.radius_m,
+        "shot_mass_kg": ctrl.shot_contact.mass_kg,
         "pelvis_pos_m": data.qpos[:3].tolist(),
         "left_foot_pos_m": data.xpos[kin.left_foot_body_id].tolist(),
         "right_foot_pos_m": data.xpos[kin.right_foot_body_id].tolist(),
         "left_foot_grf_n": feet.left_foot_normal_force_n,
         "right_foot_grf_n": feet.right_foot_normal_force_n,
-        "com_pos_m": kin.get_whole_body_com(include_shot=not ctrl.released).tolist(),
+        "com_pos_m": kin.get_whole_body_com(include_shot=ctrl.contact_info["hand_normal_force_n"] > 1e-3).tolist(),
         "shot_pos_m": shot_pos.tolist(),
         "shot_speed_m_s": float(np.linalg.norm(shot_vel)),
     }
@@ -151,7 +159,7 @@ def plot_motion_diagnostics(tel, model, output_path):
         ax.grid(alpha=0.25)
         if tel.release_state:
             ax.axvline(tel.release_state.time_s, color="black", linestyle="--", alpha=0.6)
-    fig.suptitle(f"{tel.params.mode}: dashed line = weld release")
+    fig.suptitle(f"{tel.params.mode}: dashed line = measured hand separation")
     fig.tight_layout()
     fig.savefig(output_path)
     plt.close(fig)

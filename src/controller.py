@@ -9,9 +9,9 @@ receive symmetric pitch targets when glide_stagger_rad is zero. There is no
 explicit swing-foot trajectory, touchdown-driven state machine, or independent
 leg/torso/arm timing yet. The README describes how to develop those next.
 
-The shot is held by a wrist-to-ball weld, independently of finger contact. Finger
-opening is interpolated throughout the push; release occurs at a scheduled time
-by disabling that weld. This controller does not search for peak hand speed.
+The shot is a free body supported only by physical contacts. A scheduled release
+opens the fingers; actual separation (including an early drop) is measured.
+Invalid contact steps are rejected, never repaired by teleporting the ball.
 """
 
 from copy import deepcopy
@@ -23,6 +23,7 @@ from .configuration import load_config, load_defaults, merge_config, validate_co
 from .ballistics import BallisticPlanner, ReleaseState
 from .kinematics import H1Kinematics, solve_planar_leg_ik
 from .dynamics import H1Dynamics
+from .shot_contact import ShotContact, ContactPhysicsError, SEPARATION_M
 
 
 class ThrowTrajectoryParams:
@@ -143,7 +144,12 @@ class WholeBodyShotPutController:
         self.kinematics = H1Kinematics(model, data)
         self.dynamics = H1Dynamics(model, data, self.kinematics)
         self.kd_calc = self.kinematics
-        self.planner = BallisticPlanner()
+        self.shot_contact = ShotContact(model, data, self.kinematics)
+        self.planner = BallisticPlanner(gravity=-float(model.opt.gravity[2]),
+                                        shot_radius=self.shot_contact.radius_m)
+        self._previous_data = mujoco.MjData(model)
+        self.pelvis_support_eq_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_EQUALITY, "pelvis_support_weld")
         self.nu = self.kinematics.nu
         self.joint_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(joint_id))
                             for joint_id in self.kinematics.act_joint_ids]
@@ -181,7 +187,7 @@ class WholeBodyShotPutController:
             q_vec[index] = angle
 
     def _set_cupped_finger_angles(self, q_vec, open_right_hand=False):
-        """Named visual finger targets from configs/controller/default.json."""
+        """Physical finger joint targets from configs/controller/default.json."""
         if self.nu < 51:
             return
         postures = self.control_settings["posture_defaults"]
@@ -274,8 +280,7 @@ class WholeBodyShotPutController:
         # Build q_extend (explosive release target)
         q_extend = q_glide_power.copy()
         if params.mode != "balance":
-            self._set_cupped_finger_angles(q_extend,
-                                           open_right_hand=params.settings["run"]["release_shot"])
+            self._set_cupped_finger_angles(q_extend, open_right_hand=False)
             if is_glide:
                 stag = 0.5 * params.glide_stagger_rad
                 q_extend[7] = params.glide_push_hip_pitch_rad + 0.5 * stag
@@ -326,8 +331,8 @@ class WholeBodyShotPutController:
     def reset(self, params):
         """
         Reset simulation state to the initial posture with the supporting foot/feet
-        resting flush on the floor (z = 0) and the 7.26 kg shot welded cleanly into
-        the cupped right hand (`right_hand_site`).
+        resting flush on the floor (z = 0) and a collision-free shot near the hand.
+        No equality constraint or external force holds the ball.
         """
         params.validate()
         mujoco.mj_resetData(self.model, self.data)
@@ -378,29 +383,31 @@ class WholeBodyShotPutController:
             self.data.qpos[2] += base["height_offset_m"]
             mujoco.mj_forward(self.model, self.data)
 
-        # Align shot_ball freejoint exactly with right_hand_site so weld has zero initial error
-        rh_pos = self.data.site_xpos[self.kinematics.right_hand_site_id].copy()
-        rw_quat = self.data.xquat[self.kinematics.right_wrist_body_id].copy()
-        qadr = self.kinematics.shot_qpos_adr
-        self.data.qpos[qadr : qadr + 3] = rh_pos
-        self.data.qpos[qadr + 3 : qadr + 7] = rw_quat
-
-        # Configure equality constraints:
-        # eq[0] = shot_hold_weld (active at start)
-        # eq[1] = pelvis_support_weld (active only if mode == "pelvis_supported")
-        self.data.eq_active[0] = 1
-        if self.model.neq > 1:
+        # Only the optional pelvis fixture is an equality constraint. Resolve it
+        # by name; XML equality ordering must not affect shot behavior.
+        eq_id = self.pelvis_support_eq_id
+        if eq_id >= 0:
+            self.data.eq_active[eq_id] = params.mode == "pelvis_supported"
             if params.mode == "pelvis_supported":
-                self.model.eq_data[1, 3:6] = self.data.qpos[0:3]
-                self.model.eq_data[1, 6:10] = self.data.qpos[3:7]
-                self.data.eq_active[1] = 1
-            else:
-                self.data.eq_active[1] = 0
-
-        mujoco.mj_forward(self.model, self.data)
+                self.model.eq_data[eq_id, 3:6] = self.data.qpos[0:3]
+                self.model.eq_data[eq_id, 6:10] = self.data.qpos[3:7]
+        self.shot_contact.validate_model()
+        self.contact_info = self.shot_contact.place_at_reset()
+        self.shot_contact.check(self.contact_info)
         self.released = False
+        self.release_requested = False
+        self.release_command_time_s = None
+        self.release_reason = None
         self.release_state = None
         self.release_vel_decomp = None
+        self.physics_error = None
+        self.max_shot_penetration_m = self.contact_info["max_penetration_m"]
+        self.max_shot_robot_penetration_m = self.contact_info["robot_penetration_m"]
+        self.post_release_robot_contact = False
+        self.max_contact_substeps = 1
+        self.step_shot_penetration_m = 0.0
+        self.step_shot_robot_penetration_m = 0.0
+        self._was_carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
         self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
 
     def _build_waypoints(self, params):
@@ -468,9 +475,10 @@ class WholeBodyShotPutController:
 
     def step(self, params):
         """
-        Compute 51-DOF whole-body control torques `data.ctrl`, manage weld release at the
-        planned instant, and advance physics by one timestep (`mj_step`).
+        Compute joint torques and finger opening, then advance one checked physics step.
         """
+        if self.physics_error:
+            raise ContactPhysicsError(self.physics_error)
         t = float(self.data.time)
         dt = float(self.model.opt.timestep)
         q, dq = self.kinematics.get_actuated_q_dq()
@@ -548,50 +556,46 @@ class WholeBodyShotPutController:
             q_des = (1.0 - s_rec) * self.q_extend + s_rec * self.q_recovery
             dq_des = np.zeros(self.nu)
 
-        # 2. Timed release. No velocity is assigned to the ball: its current
-        # momentum carries into flight when the holding constraint is removed.
+        # 2. The schedule commands finger opening, never detaches or kicks the
+        # ball. Its actual separation is measured after the contact solve.
         release_scheduled = False
-        if not params.holds_initial_pose and params.settings["run"]["release_shot"] and not self.released:
-            if "release_time_s" in params.settings["run"]:
-                release_scheduled = (t >= params.settings["run"]["release_time_s"])
+        if not params.holds_initial_pose and params.settings["run"]["release_shot"] and not self.release_requested:
+            if params.settings["run"].get("release_time_s") is not None:
+                release_scheduled = (t + 1e-10 >= params.settings["run"]["release_time_s"])
             elif self.trajectory_waypoints:
-                release_scheduled = (t >= self.trajectory_waypoints[-1]["time_s"])
+                release_scheduled = (t + 1e-10 >= self.trajectory_waypoints[-1]["time_s"])
             else:
-                release_scheduled = (t >= t_push_start + params.release_fraction * t_push)
+                release_scheduled = (t + 1e-10 >= t_push_start + params.release_fraction * t_push)
 
-        just_released = False
         if release_scheduled:
-            _, hand_jac_vel = self.kinematics.get_right_hand_state()
-            vel_decomp = self.kinematics.decompose_right_hand_velocity()
-            pos_pre, vel_pre = self.kinematics.get_shot_state()
-            self.data.eq_active[0] = 0
-            mujoco.mj_forward(self.model, self.data)
-            _, vel_post = self.kinematics.get_shot_state()
-            spurious_dv = float(np.linalg.norm(vel_post - vel_pre))
-            self.released = True
-            just_released = True
-            self.release_vel_decomp = vel_decomp
-            self.release_state = ReleaseState(
-                time_s=t,
-                pos_m=pos_pre,
-                vel_m_s=vel_post,
-                hand_jac_vel_m_s=hand_jac_vel,
-                spurious_impulse_m_s=spurious_dv,
-            )
+            self.release_requested = True
+            self.release_command_time_s = t
+            self._opening_start_q = q_des.copy()
+        if self.release_requested:
+            q_des, dq_des = q_des.copy(), dq_des.copy()
+            duration = 0.08
+            poly, dpoly = self._min_jerk((t - self.release_command_time_s) / duration, duration)
+            for name, angle in self.control_settings["posture_defaults"]["right_fingers_open"].items():
+                index = self.joint_indices[name]
+                delta = angle - self._opening_start_q[index]
+                q_des[index] = self._opening_start_q[index] + poly * delta
+                dq_des[index] = dpoly * delta
 
+        carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
         # 3. Whole-body Center of Mass (CoM) and gravity compensation
-        wb_com = self.kinematics.get_whole_body_com(include_shot=not self.released)
-        if just_released or self.prev_wb_com is None or t <= 0.0:
+        wb_com = self.kinematics.get_whole_body_com(include_shot=carrying_shot)
+        if carrying_shot != getattr(self, "_was_carrying_shot", carrying_shot) or self.prev_wb_com is None or t <= 0.0:
             wb_vel = np.zeros(3)
         else:
             wb_vel = (wb_com - self.prev_wb_com) / dt
         self.prev_wb_com = wb_com.copy()
+        self._was_carrying_shot = carrying_shot
 
         if params.mode == "pelvis_supported":
             bias_all = self.dynamics.get_bias_forces()[self.kinematics.act_dof_adr]
             tau_ff = np.zeros(self.nu)
             tau_ff[12:] = bias_all[12:]
-            if not self.released:
+            if carrying_shot:
                 tau_shot_comp = self.dynamics.compute_shot_gravity_joint_torques()
                 tau_ff[12:] += tau_shot_comp[12:]
             tau_ff[1] = bias_all[1]
@@ -602,7 +606,7 @@ class WholeBodyShotPutController:
             left_contact = params.settings.get("initial_base", {}).get("left_contact_mode", "flat")
             tau_ff = self.dynamics.compute_contact_consistent_static_torques(
                 support_ratio=current_support_ratio,
-                include_shot=not self.released,
+                include_shot=carrying_shot,
                 left_contact_type=left_contact,
             )
 
@@ -648,7 +652,7 @@ class WholeBodyShotPutController:
                 if current_support_ratio is not None:
                     alpha = float(np.clip(current_support_ratio, 0.0, 1.0))
                 else:
-                    alpha = self.kinematics.get_stance_com_projection(include_shot=not self.released)
+                    alpha = self.kinematics.get_stance_com_projection(include_shot=carrying_shot)
                 support_x = (1.0 - alpha) * rf_pos[0] + alpha * lf_pos[0]
                 support_y = (1.0 - alpha) * rf_pos[1] + alpha * lf_pos[1]
                 ref_x = support_x + balance["neutral_forward_offset_m"] * cos_y
@@ -703,7 +707,90 @@ class WholeBodyShotPutController:
             self.model.actuator_ctrlrange[:, 0],
             self.model.actuator_ctrlrange[:, 1],
         )
-        mujoco.mj_step(self.model, self.data)
+        # Keep the last accepted state for failure display. Never project the
+        # shot out of a collision and then continue with fabricated momentum.
+        mujoco.mj_copyData(self._previous_data, self.model, self.data)
+        try:
+            info, peak, robot_peak, separation, recontact = self._advance_contact_physics(dt)
+        except ContactPhysicsError as error:
+            self.physics_error = str(error)
+            mujoco.mj_copyData(self.data, self.model, self._previous_data)
+            raise
+        self.contact_info = info
+        self.max_shot_penetration_m = max(self.max_shot_penetration_m, peak)
+        self.max_shot_robot_penetration_m = max(self.max_shot_robot_penetration_m, robot_peak)
+        self.step_shot_penetration_m = peak
+        self.step_shot_robot_penetration_m = robot_peak
+        self.post_release_robot_contact |= recontact
+        if separation is not None:
+            self.released = True
+            self.release_reason = "commanded_release" if self.release_requested else "grip_loss"
+            self.release_state, self.release_vel_decomp = separation
+
+    def _advance_contact_physics(self, dt):
+        """Retry stiff impacts with smaller physical steps, using unchanged torques.
+
+        Every accepted substep is checked. Failed attempts are discarded in full;
+        no position/velocity projection or collision-mask change is permitted.
+        """
+        # Bound travel between collision queries to 2 mm, including motion of
+        # nearby robot surfaces. This prevents a fast shot skipping thin fingers.
+        velocity = np.zeros(6)
+        speed = float(np.linalg.norm(self.kinematics.get_shot_state()[1]))
+        robot_speed = 0.0
+        for g in self.shot_contact.robot_geoms:
+            mujoco.mj_objectVelocity(self.model, self.data, mujoco.mjtObj.mjOBJ_GEOM,
+                                    g, velocity, 0)
+            bound = np.linalg.norm(velocity[3:]) + np.linalg.norm(velocity[:3]) * self.model.geom_rbound[g]
+            robot_speed = max(robot_speed, float(bound))
+        minimum = max(1, int(np.ceil((speed + robot_speed) * dt / 0.002)))
+        subdivisions = 2 ** int(np.ceil(np.log2(minimum)))
+        failure = ContactPhysicsError("Motion exceeds the contact integration speed limit")
+        try:
+            while subdivisions <= 64:
+                mujoco.mj_copyData(self.data, self.model, self._previous_data)
+                self.model.opt.timestep = dt / subdivisions
+                peak = robot_peak = 0.0
+                separation = None
+                recontact = False
+                try:
+                    for _ in range(subdivisions):
+                        warnings = self.data.warning.number.copy()
+                        mujoco.mj_step(self.model, self.data)
+                        mujoco.mj_forward(self.model, self.data)
+                        if np.any(self.data.warning.number > warnings):
+                            raise ContactPhysicsError("MuJoCo reported a numerical warning; step rejected")
+                        info = self.shot_contact.summary()
+                        self.shot_contact.check(info)
+                        peak = max(peak, info["max_penetration_m"])
+                        robot_peak = max(robot_peak, info["robot_penetration_m"])
+                        if (self.released or separation is not None) and info["robot_contact_count"]:
+                            recontact = True
+                        if not self.released and separation is None and info["hand_distance_m"] > SEPARATION_M:
+                            pos, vel = self.kinematics.get_shot_state()
+                            _, hand_vel = self.kinematics.get_right_hand_state()
+                            separation = (ReleaseState(
+                                time_s=float(self.data.time), pos_m=pos, vel_m_s=vel,
+                                hand_jac_vel_m_s=hand_vel, spurious_impulse_m_s=0.0,
+                            ), self.kinematics.decompose_right_hand_velocity())
+                    self.max_contact_substeps = max(self.max_contact_substeps, subdivisions)
+                    return info, peak, robot_peak, separation, recontact
+                except ContactPhysicsError as error:
+                    failure = error
+                    subdivisions *= 2
+            raise failure
+        finally:
+            self.model.opt.timestep = dt
+
+    @property
+    def shot_status(self):
+        if self.physics_error:
+            return "invalid contact step"
+        if self.released:
+            return "grip lost" if self.release_reason == "grip_loss" else "released"
+        if self.release_requested:
+            return "opening hand"
+        return "hand contact" if self.contact_info["hand_contact_count"] else "separating"
 
     def run_rollout(
         self, params, duration_s=None
@@ -730,16 +817,26 @@ class WholeBodyShotPutController:
         grf_log = []
         l_grf_log = []
         r_grf_log = []
+        shot_penetration_log = []
+        shot_robot_penetration_log = []
+        shot_hand_force_log = []
+        shot_hand_contact_log = []
 
         sim_landing_xy = None
         max_foot_x = -1e9
 
         for _ in range(n_steps):
-            self.step(params)
+            try:
+                self.step(params)
+            except ContactPhysicsError:
+                # Record the last accepted state even if the first step fails.
+                if time_log:
+                    break
 
             t = float(self.data.time)
             s_pos, s_vel = self.kinematics.get_shot_state()
-            wb_com = self.kinematics.get_whole_body_com(include_shot=not self.released)
+            wb_com = self.kinematics.get_whole_body_com(
+                include_shot=self.contact_info["hand_normal_force_n"] > 1e-3)
             foot_info = self.dynamics.get_foot_contact_summary()
             q_act, dq_act = self.kinematics.get_actuated_q_dq()
 
@@ -760,14 +857,20 @@ class WholeBodyShotPutController:
             grf_log.append(foot_info.total_normal_force_n)
             l_grf_log.append(foot_info.left_foot_normal_force_n)
             r_grf_log.append(foot_info.right_foot_normal_force_n)
+            shot_penetration_log.append(getattr(self, "step_shot_penetration_m", 0.0))
+            shot_robot_penetration_log.append(getattr(self, "step_shot_robot_penetration_m", 0.0))
+            shot_hand_force_log.append(self.contact_info["hand_normal_force_n"])
+            shot_hand_contact_log.append(self.contact_info["hand_contact_count"])
 
             # Detect first ground impact of the shot after release
             if (
                 self.released
                 and sim_landing_xy is None
-                and s_pos[2] <= self.planner.SHOT_RADIUS_M + diagnostics["landing_height_tolerance_m"]
+                and self.contact_info["floor_contact"]
             ):
                 sim_landing_xy = s_pos[0:2].copy()
+            if self.physics_error:
+                break
 
         pred = None
         sim_flight_dist = None
@@ -795,7 +898,7 @@ class WholeBodyShotPutController:
         remained_standing = bool(np.min(pelvis_arr[:, 2]) > diagnostics["minimum_pelvis_height_m"])
         toeboard_foul = bool(max_foot_x > diagnostics["circle_radius_m"])
 
-        return RolloutTelemetry(
+        telemetry = RolloutTelemetry(
             params=params,
             time_s=np.array(time_log),
             pelvis_pos_m=pelvis_arr,
@@ -819,3 +922,18 @@ class WholeBodyShotPutController:
             toeboard_foul=toeboard_foul,
             max_torque_saturation_ratio=max_sat,
         )
+        telemetry.shot_radius_m = self.shot_contact.radius_m
+        telemetry.shot_mass_kg = self.shot_contact.mass_kg
+        telemetry.shot_penetration_m = np.array(shot_penetration_log)
+        telemetry.shot_robot_penetration_m = np.array(shot_robot_penetration_log)
+        telemetry.shot_hand_force_n = np.array(shot_hand_force_log)
+        telemetry.shot_hand_contact_count = np.array(shot_hand_contact_log)
+        telemetry.release_command_time_s = self.release_command_time_s
+        telemetry.release_reason = self.release_reason
+        telemetry.contact_valid = self.physics_error is None
+        telemetry.contact_error = self.physics_error
+        telemetry.max_shot_penetration_m = self.max_shot_penetration_m
+        telemetry.max_shot_robot_penetration_m = self.max_shot_robot_penetration_m
+        telemetry.post_release_robot_contact = self.post_release_robot_contact
+        telemetry.max_contact_substeps = self.max_contact_substeps
+        return telemetry

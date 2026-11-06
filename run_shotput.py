@@ -53,7 +53,7 @@ def print_rollout_summary(label, tel):
     print("=" * 98)
     print(f"ROLLOUT SUMMARY: {label} (mode={tel.params.mode})")
     print("=" * 98)
-    frequency = len(tel.time_s) / tel.time_s[-1]
+    frequency = len(tel.time_s) / tel.time_s[-1] if tel.time_s[-1] > 0 else 0
     print(f"  Duration Simulated       : {tel.time_s[-1]:.3f} s ({len(tel.time_s)} steps @ {frequency:.0f} Hz)")
     print(
         f"  Pelvis-Height Check      : {'PASS' if tel.robot_remained_standing else 'FAIL (below threshold)'} "
@@ -65,12 +65,19 @@ def print_rollout_summary(label, tel):
     print(f"  Peak GRF Normal Force    : {tel.grf_normal_n.max():.1f} N")
     print(f"  Max Actuator Sat. Ratio  : {tel.max_torque_saturation_ratio:.3f} (clamped at 1.000 of MJCF limits)")
 
+    print(f"  Shot Contact Check      : {'PASS' if tel.contact_valid else 'INVALID'}")
+    print(f"  Maximum Shot Overlap    : {1000 * tel.max_shot_penetration_m:.3f} mm (1 mm acceptance limit)")
+    print(f"  Hand Separation Result  : {tel.release_reason or 'no separation observed'}")
+    if tel.contact_error:
+        print(f"  Contact Error           : {tel.contact_error}")
+    if tel.post_release_robot_contact:
+        print("  Flight includes robot contact; free-flight prediction is only a reference.")
     if tel.release_state is not None and tel.ballistic_prediction is not None:
         rs = tel.release_state
         bp = tel.ballistic_prediction
         jac_err = float(np.linalg.norm(rs.vel_m_s - rs.hand_jac_vel_m_s))
         print("-" * 98)
-        print("  WELD RELEASE, JACOBIAN DECOMPOSITION & BALLISTIC FLIGHT VERIFICATION:")
+        print("  MEASURED SEPARATION, HAND VELOCITY & FREE-FLIGHT REFERENCE:")
         print(f"    Release Time (t_rel)        : {rs.time_s:.4f} s")
         print(
             f"    Release Position [x, y, z]  : [{rs.pos_m[0]:+.4f}, {rs.pos_m[1]:+.4f}, {rs.pos_m[2]:+.4f}] m"
@@ -91,11 +98,11 @@ def print_rollout_summary(label, tel):
                 f"RightArm=({vd.right_arm_vel_m_s[0]:+.2f},{vd.right_arm_vel_m_s[2]:+.2f}) m/s"
             )
         print(
-            f"    Velocity jump at weld toggle: {rs.spurious_impulse_m_s:.2e} m/s"
+            f"    Velocity artificially assigned at release: {rs.spurious_impulse_m_s:.2e} m/s"
         )
         print(
             f"    Release Speed & Launch Angle: {rs.speed_m_s:.3f} m/s @ {rs.release_angle_deg:.2f} deg elevation "
-            f"(optimal angle for v0={rs.speed_m_s:.2f} m/s, h0={rs.pos_m[2]-0.06:.2f} m is {bp.optimal_release_angle_deg:.2f} deg)"
+            f"(optimal angle for v0={rs.speed_m_s:.2f} m/s, h0={rs.pos_m[2]-tel.shot_radius_m:.2f} m is {bp.optimal_release_angle_deg:.2f} deg)"
         )
         print(f"    Apex Height                 : {bp.apex_height_m:.4f} m")
         print(
@@ -110,11 +117,32 @@ def print_rollout_summary(label, tel):
                 f"(flight = {tel.simulated_flight_distance_m:.4f} m, from origin = {tel.simulated_origin_distance_m:.4f} m)"
             )
             print(
-                f"    Ballistic Prediction Error  : {land_err * 1000:.2f} mm (< 1 timestep discretization)"
+                f"    Ballistic Prediction Error  : {land_err * 1000:.2f} mm (contacts after separation can change flight)"
             )
             radius = tel.params.settings["controller"]["diagnostics"]["circle_radius_m"]
             print(f"    Approx. distance from rim   : {tel.simulated_origin_distance_m - radius:.4f} m (center distance minus radius)")
     print("=" * 98)
+
+
+def distance_label(tel):
+    if not tel.contact_valid:
+        return "invalid contact"
+    if tel.release_reason == "grip_loss":
+        return "grip loss"
+    if tel.simulated_origin_distance_m is None:
+        return "no landing"
+    return f"{tel.simulated_origin_distance_m:.2f} m"
+
+
+def gain_percent(numerator, denominator, field):
+    if any(not t.contact_valid or t.release_reason != "commanded_release"
+           or t.post_release_robot_contact for t in (numerator, denominator)):
+        return None
+    if field == "speed":
+        a, b = numerator.release_state.speed_m_s, denominator.release_state.speed_m_s
+    else:
+        a, b = getattr(numerator, field), getattr(denominator, field)
+    return (a / b - 1.0) * 100.0 if a is not None and b else None
 
 
 def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, out_path,):
@@ -131,7 +159,7 @@ def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, ou
     # Panel A: Projectile Trajectory in Sagittal Plane (x vs z)
     ax = axes[0, 0]
     for label, tel, color, ls in throw_configs:
-        z_mask = tel.shot_pos_m[:, 2] >= 0.059
+        z_mask = tel.shot_pos_m[:, 2] >= tel.shot_radius_m - 0.001
         idx_end = int(np.argmax(~z_mask)) if not np.all(z_mask) else len(tel.time_s)
         if idx_end == 0:
             idx_end = len(tel.time_s)
@@ -141,7 +169,7 @@ def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, ou
             color=color,
             linestyle=ls,
             linewidth=2.3,
-            label=f"{label} (d={tel.simulated_origin_distance_m:.2f} m)",
+            label=f"{label} (d={distance_label(tel)})",
         )
         if tel.release_state is not None:
             ax.scatter(
@@ -152,7 +180,7 @@ def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, ou
                 zorder=5,
                 marker="o",
             )
-    ax.axhline(0.06, color="black", linestyle=":", alpha=0.6, label="Floor Contact (z=0.06 m)")
+    ax.axhline(arm_tel.shot_radius_m, color="black", linestyle=":", alpha=0.6, label=f"Floor Contact (z={arm_tel.shot_radius_m:g} m)")
     ax.axvline(1.0675, color="gray", linestyle="-.", alpha=0.7, label="IAAF Toe Board (x=1.0675 m)")
     ax.set_title("A. 7.26 kg Shot Put Sagittal Trajectories (x vs. z)", fontweight="bold")
     ax.set_xlabel("Forward Distance x from Circle Center (m)")
@@ -161,7 +189,7 @@ def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, ou
     ax.grid(True, alpha=0.3)
     ax.legend(fontsize=8, loc="upper right")
 
-    # Panel B: Shot Speed Profile (Acceleration -> Weld Release -> Ballistic Flight)
+    # Panel B: Shot Speed Profile (Acceleration -> Hand Separation -> Ballistic Flight)
     ax = axes[0, 1]
     for label, tel, color, ls in throw_configs:
         spd = np.linalg.norm(tel.shot_vel_m_s, axis=1)
@@ -175,7 +203,7 @@ def generate_comparison_plots(arm_tel, full_tel, glide_tel, opt_tel, bal_tel, ou
         )
         if tel.release_state is not None:
             ax.axvline(tel.release_state.time_s, color=color, linestyle=":", alpha=0.7)
-    ax.set_title("B. Shot Speed Profile & Zero-Impulse Weld Release", fontweight="bold")
+    ax.set_title("B. Shot Speed Profile & Zero-Impulse Hand Separation", fontweight="bold")
     ax.set_xlabel("Simulation Time (s)")
     ax.set_ylabel("Shot Speed ||v|| (m/s)")
     ax.set_xlim(0.0, 1.8)
@@ -243,12 +271,12 @@ def generate_optimization_and_decomposition_plot(arm_tel, full_tel, glide_tel, o
     # Panel A: Trajectory Optimization Convergence
     ax = axes[0, 0]
     eval_ids = [r.eval_idx for r in opt_summary.history]
-    orig_dists = [r.origin_distance_m for r in opt_summary.history]
-    best_so_far = np.maximum.accumulate(orig_dists)
-    rel_speeds = [r.release_speed_m_s for r in opt_summary.history]
+    orig_dists = [r.origin_distance_m if r.valid_throw else np.nan for r in opt_summary.history]
+    best_so_far = np.fmax.accumulate(orig_dists)
+    rel_speeds = [r.release_speed_m_s if r.valid_throw else np.nan for r in opt_summary.history]
 
     ax.scatter(eval_ids, orig_dists, color="#1f77b4", alpha=0.65, s=36, label="Rollout Throw Distance d_origin (m)")
-    ax.plot(eval_ids, best_so_far, color="#d62728", lw=2.4, label="Best Legal Distance So Far (m)")
+    ax.plot(eval_ids, best_so_far, color="#d62728", lw=2.4, label="Best Valid Contact Throw So Far (m)")
     ax2 = ax.twinx()
     ax2.plot(eval_ids, rel_speeds, color="#2ca02c", ls="--", lw=1.6, alpha=0.8, label="Release Speed ||v_rel|| (m/s)")
     ax2.set_ylabel("Release Speed (m/s)", color="#2ca02c")
@@ -264,10 +292,10 @@ def generate_optimization_and_decomposition_plot(arm_tel, full_tel, glide_tel, o
     # Panel B: Jacobian Release Velocity Decomposition (Forward vx & Vertical vz)
     ax = axes[0, 1]
     modes_labels = [
-        f"Arm-Only\n({arm_tel.simulated_origin_distance_m:.2f} m)",
-        f"Full-Body\n({full_tel.simulated_origin_distance_m:.2f} m)",
-        f"Glide Baseline\n({glide_tel.simulated_origin_distance_m:.2f} m)",
-        f"Optimized Glide\n({opt_tel.simulated_origin_distance_m:.2f} m)",
+        f"Arm-Only\n({distance_label(arm_tel)})",
+        f"Full-Body\n({distance_label(full_tel)})",
+        f"Glide Baseline\n({distance_label(glide_tel)})",
+        f"Optimized Glide\n({distance_label(opt_tel)})",
     ]
     tels = [arm_tel, full_tel, glide_tel, opt_tel]
 
@@ -305,10 +333,10 @@ def generate_optimization_and_decomposition_plot(arm_tel, full_tel, glide_tel, o
     ax.fill_between(x_sec, -x_sec * np.tan(sec_rad), x_sec * np.tan(sec_rad), color="#e8f5e9", alpha=0.45)
 
     for label, tel, color, marker in [
-        (f"Arm-Only ({arm_tel.simulated_origin_distance_m:.2f} m)", arm_tel, "#1f77b4", "^"),
-        (f"Full-Body ({full_tel.simulated_origin_distance_m:.2f} m)", full_tel, "#ff7f0e", "s"),
-        (f"Glide Baseline ({glide_tel.simulated_origin_distance_m:.2f} m)", glide_tel, "#2ca02c", "o"),
-        (f"Optimized Glide ({opt_tel.simulated_origin_distance_m:.2f} m)", opt_tel, "#d62728", "*"),
+        (f"Arm-Only ({distance_label(arm_tel)})", arm_tel, "#1f77b4", "^"),
+        (f"Full-Body ({distance_label(full_tel)})", full_tel, "#ff7f0e", "s"),
+        (f"Glide Baseline ({distance_label(glide_tel)})", glide_tel, "#2ca02c", "o"),
+        (f"Optimized Glide ({distance_label(opt_tel)})", opt_tel, "#d62728", "*"),
     ]:
         if tel.simulated_landing_xy_m is not None and tel.release_state is not None:
             rx, ry = tel.release_state.pos_m[0], tel.release_state.pos_m[1]
@@ -390,10 +418,10 @@ def render_keyframe_strip(model, data, ctrl, params, out_path, close_up_out_path
         t_rel + 0.48,
     ]
     target_labels = [
-        f"1. Initial Held Posture\n(t = {target_times[0]:.2f} s)",
+        f"1. Initial Contact Posture\n(t = {target_times[0]:.2f} s)",
         f"2. Reference Shift\n(t = {target_times[1]:.2f} s)",
         f"3. Push\n(t = {target_times[2]:.2f} s)",
-        f"4. After Weld Release\n(t = {target_times[3]:.2f} s)",
+        f"4. After Hand Separation\n(t = {target_times[3]:.2f} s)",
         f"5. Flight & Follow-Through\n(t = {target_times[4]:.2f} s)",
     ]
 
@@ -470,6 +498,19 @@ def serialize_rollout_metrics(tel):
     return {
         "mode": tel.params.mode,
         "initial_pelvis_x_m": tel.params.initial_pelvis_x_m,
+        "shot_mass_kg": tel.shot_mass_kg,
+        "shot_radius_m": tel.shot_radius_m,
+        "contact_valid": tel.contact_valid,
+        "contact_error": tel.contact_error,
+        "max_shot_penetration_m": tel.max_shot_penetration_m,
+        "max_shot_robot_penetration_m": tel.max_shot_robot_penetration_m,
+        "max_contact_substeps": tel.max_contact_substeps,
+        "release_command_time_s": tel.release_command_time_s,
+        "release_reason": tel.release_reason,
+        "post_release_robot_contact": tel.post_release_robot_contact,
+        "valid_throw": bool(tel.contact_valid and tel.release_reason == "commanded_release"
+                            and tel.simulated_landing_xy_m is not None
+                            and not tel.post_release_robot_contact),
         "release_time_s": tel.release_state.time_s if tel.release_state else None,
         "release_pos_m": tel.release_state.pos_m.tolist() if tel.release_state else None,
         "release_vel_m_s": tel.release_state.vel_m_s.tolist() if tel.release_state else None,
@@ -570,22 +611,22 @@ def run_comparison(model, data, ctrl, output_dir, max_evals, render=False):
         "optimized_glide": serialize_rollout_metrics(opt_tel),
         "improvement_factors": {
             "full_body_vs_arm_only_origin_gain_pct": (
-                (full_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
+                gain_percent(full_tel, arm_tel, "simulated_origin_distance_m")
             ),
             "glide_vs_full_body_origin_gain_pct": (
-                (glide_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
+                gain_percent(glide_tel, full_tel, "simulated_origin_distance_m")
             ),
             "optimized_glide_vs_full_body_origin_gain_pct": (
-                (opt_tel.simulated_origin_distance_m / full_tel.simulated_origin_distance_m - 1.0) * 100.0
+                gain_percent(opt_tel, full_tel, "simulated_origin_distance_m")
             ),
             "optimized_glide_vs_arm_only_origin_gain_pct": (
-                (opt_tel.simulated_origin_distance_m / arm_tel.simulated_origin_distance_m - 1.0) * 100.0
+                gain_percent(opt_tel, arm_tel, "simulated_origin_distance_m")
             ),
             "optimized_glide_vs_arm_only_flight_gain_pct": (
-                (opt_tel.simulated_flight_distance_m / arm_tel.simulated_flight_distance_m - 1.0) * 100.0
+                gain_percent(opt_tel, arm_tel, "simulated_flight_distance_m")
             ),
             "optimized_glide_vs_arm_only_speed_gain_pct": (
-                (opt_tel.release_state.speed_m_s / arm_tel.release_state.speed_m_s - 1.0) * 100.0
+                gain_percent(opt_tel, arm_tel, "speed")
             ),
         },
     }
@@ -727,6 +768,8 @@ def main():
         tel = ctrl.run_rollout(params, duration_s=run["duration_s"])
         print_rollout_summary(params.mode, tel)
         save_rollout(tel, model, output_dir, serialize_rollout_metrics(tel))
+        if not tel.contact_valid:
+            parser.exit(2, f"Contact physics rejected this run: {tel.contact_error}\n")
     if args.render or args.snapshot_times is not None or (args.headless and preview):
         times = [0.0] if preview else args.snapshot_times
         render_inspection_sequence(ctrl, params, output_dir / "phases", times)

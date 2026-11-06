@@ -153,6 +153,10 @@ def validate_config(config):
     if base.get("left_contact_mode") is not None and base["left_contact_mode"] not in ("flat", "toe"):
         raise ValueError("initial_base.left_contact_mode must be flat or toe")
     run = config["run"]
+    if run.get("release_time_s") is not None:
+        _number(run["release_time_s"], "run.release_time_s")
+        if run["release_time_s"] < 0:
+            raise ValueError("run.release_time_s must be nonnegative or null")
     for key in ("duration_s", "rollout_duration_s", "comparison_duration_s", "speed"):
         if run[key] <= 0:
             raise ValueError(f"run.{key} must be positive")
