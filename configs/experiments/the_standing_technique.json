@@ -9,6 +9,10 @@
   "parameters": {
     "initial_pelvis_x_m": 0
   },
+  "stance": {
+    "enabled": true,
+    "support_ratio": 0.5
+  },
   "initial_base": {
     "pelvis_y_m": 0,
     "pelvis_yaw_rad": -1.5707963267948966,

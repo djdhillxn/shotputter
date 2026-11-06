@@ -24,6 +24,7 @@ from .ballistics import BallisticPlanner, ReleaseState
 from .kinematics import H1Kinematics, solve_planar_leg_ik
 from .dynamics import H1Dynamics
 from .shot_contact import ShotContact, ContactPhysicsError, SEPARATION_M
+from .stance import StanceSolver
 
 
 class ThrowTrajectoryParams:
@@ -145,6 +146,9 @@ class WholeBodyShotPutController:
         self.dynamics = H1Dynamics(model, data, self.kinematics)
         self.kd_calc = self.kinematics
         self.shot_contact = ShotContact(model, data, self.kinematics)
+        self.stance = StanceSolver(model, data, self.kinematics)
+        self.stance_solution = None
+        self.stance_palm_tilt_deg = None
         self.planner = BallisticPlanner(gravity=-float(model.opt.gravity[2]),
                                         shot_radius=self.shot_contact.radius_m)
         self._previous_data = mujoco.MjData(model)
@@ -355,7 +359,8 @@ class WholeBodyShotPutController:
                 foot_target_pos=rf_pos,
                 foot_target_yaw=rf_yaw,
             )
-            if base.get("left_contact_mode", "flat") == "toe":
+            # A stance solve puts both soles flat, so it replaces the toe brace.
+            if base.get("left_contact_mode", "flat") == "toe" and not params.settings["stance"]["enabled"]:
                 tuned_lap = self.kinematics.ground_brace_toe(brace_foot="left", target_z=0.0)
                 lap_idx = self.joint_indices.get("left_ankle_pitch_joint")
                 if lap_idx is not None:
@@ -383,6 +388,8 @@ class WholeBodyShotPutController:
             self.data.qpos[2] += base["height_offset_m"]
             mujoco.mj_forward(self.model, self.data)
 
+        self._solve_initial_stance(params)
+
         # Only the optional pelvis fixture is an equality constraint. Resolve it
         # by name; XML equality ordering must not affect shot behavior.
         eq_id = self.pelvis_support_eq_id
@@ -409,6 +416,35 @@ class WholeBodyShotPutController:
         self.step_shot_robot_penetration_m = 0.0
         self._was_carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
         self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
+
+    def _solve_initial_stance(self, params):
+        """Replace the grounded human prior by the nearest balanced stance (see src/stance.py).
+
+        Runs only when the config's stance.enabled is true. Both soles end flat on
+        the floor with the CoM over the configured support point; the throwing hand
+        is turned palm-up so the free shot rests in it. Later waypoints that merely
+        inherited a joint from waypoint 0 inherit the solved value instead.
+        """
+        self.stance_solution = None
+        self.stance_palm_tilt_deg = None
+        settings = params.settings["stance"]
+        if not settings["enabled"] or params.mode == "pelvis_supported":
+            return
+        solution, palm_tilt = self.stance.solve_with_shot(
+            self.q_cocked, self.data.qpos[0:7].copy(),
+            support_ratio=settings["support_ratio"], cradle=settings["cradle_shot"],
+            stance_scale=settings["stance_scale"], joint_margin_rad=settings["joint_margin_rad"])
+        self.stance.apply(solution)
+        if self.trajectory_waypoints:
+            first = self.trajectory_waypoints[0]
+            old_first = first["q"].copy()
+            for wp in self.trajectory_waypoints:
+                inherited = np.isclose(wp["q"], old_first, atol=1e-12)
+                wp["q"][inherited] = solution.q[inherited]
+            first["support_ratio"] = solution.support_ratio
+        self.q_cocked = solution.q.copy()
+        self.stance_solution = solution
+        self.stance_palm_tilt_deg = palm_tilt
 
     def _build_waypoints(self, params):
         raw_waypoints = params.settings.get("waypoints")
@@ -604,6 +640,8 @@ class WholeBodyShotPutController:
             tau_ff[9] = bias_all[9]
         else:
             left_contact = params.settings.get("initial_base", {}).get("left_contact_mode", "flat")
+            if self.stance_solution is not None:
+                left_contact = "flat"   # the stance solve placed both soles flat
             tau_ff = self.dynamics.compute_contact_consistent_static_torques(
                 support_ratio=current_support_ratio,
                 include_shot=carrying_shot,
@@ -648,6 +686,12 @@ class WholeBodyShotPutController:
                     + balance["glide_right_support_weight"] * rf_pos[0])
                 ref_x = support_x + params.glide_forward_lean_offset_m * cos_y
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + params.glide_forward_lean_offset_m * sin_y
+            elif self.stance_solution is not None and (
+                    params.holds_initial_pose
+                    or (self.trajectory_waypoints and t <= self.trajectory_waypoints[0]["time_s"])):
+                # A solved stance is already balanced: hold its CoM exactly, with
+                # no ankle-midpoint or forward-offset heuristics.
+                ref_x, ref_y = self.stance_solution.com_xy
             elif self.trajectory_waypoints:
                 if current_support_ratio is not None:
                     alpha = float(np.clip(current_support_ratio, 0.0, 1.0))

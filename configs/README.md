@@ -73,6 +73,38 @@ Angles are **radians**, positions meters, and durations seconds. As a first expe
 
 Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../docs/shot_contact.md).
 
+## Make a pose stand: the `stance` section
+
+A hand-written pose is a *human prior*: it is usually not in static equilibrium on the robot (a foot tilts, the CoM is outside the feet, or the palm cannot carry a free 7.26 kg ball). Turn on the stance solve and reset replaces the prior with the **nearest pose that stands**:
+
+```json
+"stance": {
+  "enabled": true,
+  "support_ratio": 0.5,
+  "stance_scale": 1.0,
+  "cradle_shot": true,
+  "joint_margin_rad": 0.06
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | Off by default, so existing configs are unchanged. `the_standing_technique.json` turns it on. |
+| `support_ratio` | Fraction of body weight on the **left** foot (0 = all on the right/back foot). The CoM is placed on that point between the sole centres. Same meaning as a waypoint `support_ratio`. |
+| `stance_scale` | Scales the distance between the feet relative to the prior (1.0 keeps the prior's foot spacing). |
+| `cradle_shot` | Also adjust the right shoulder/elbow/wrist so the palm faces up, the ball clears the body, and every arm joint's static load stays under 60% of its actuator limit. Without this the ball rolls off any non-palm-up hand. |
+| `joint_margin_rad` | Leg joints stay at least this far inside their limits. |
+
+What it changes: the floating base, the 12 leg joints (both soles flat on z = 0, foot yaw and placement near the prior), and, with `cradle_shot`, the right arm. Torso, left arm and fingers stay at the prior. Later waypoints that inherited a joint from waypoint 0 inherit the solved value; joints a waypoint sets explicitly are kept. The left-foot toe brace (`initial_base.left_contact_mode: "toe"`) is skipped, since both feet end flat. While holding the initial pose the controller's balance loop holds the solved CoM.
+
+Print what the solve changed, joint by joint:
+
+```bash
+python -m src.stance configs/experiments/the_standing_technique.json
+```
+
+![Human prior vs stance solve](../docs/stance_solve/prior_vs_stance.png)
+
 ## Three ways to inspect the same file
 
 | Goal | Command / config setting | What happens |

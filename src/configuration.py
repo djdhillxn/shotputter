@@ -143,8 +143,13 @@ def validate_config(config):
             raise ValueError(f"parameters.{key} must be positive")
     if parameters["settle_duration_s"] < 0 or not 0 <= parameters["release_fraction"] <= 1:
         raise ValueError("settle_duration_s must be nonnegative and release_fraction must be in [0, 1]")
-    for section in ("controller", "run", "initial_base"):
+    for section in ("controller", "run", "initial_base", "stance"):
         _validate_tree(config[section], defaults[section], section)
+    stance = config["stance"]
+    if not 0 <= stance["support_ratio"] <= 1:
+        raise ValueError("stance.support_ratio must be in [0, 1] (fraction of weight on the left foot)")
+    if stance["stance_scale"] <= 0 or stance["joint_margin_rad"] < 0:
+        raise ValueError("stance.stance_scale must be positive and stance.joint_margin_rad nonnegative")
     base = config["initial_base"]
     if base.get("align_foot") is not None and base["align_foot"] not in ("auto", "left", "right", "lowest", "none"):
         raise ValueError("initial_base.align_foot must be auto, left, right, lowest, or none")

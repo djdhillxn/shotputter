@@ -55,6 +55,13 @@
     "release": {},
     "recovery": {}
   },
+  "stance": {
+    "enabled": false,
+    "support_ratio": 0.5,
+    "stance_scale": 1.0,
+    "cradle_shot": true,
+    "joint_margin_rad": 0.06
+  },
   "waypoints": [],
   "run": {
     "duration_s": 3.0,

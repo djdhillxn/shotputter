@@ -1,270 +1,464 @@
-"""Prototype (scratch only): contact-consistent stance solve + static-feedforward hold test.
-
-1. Start from the standing-technique waypoint[0] human prior.
-2. Solve for floating-base pose + 12 leg joints so BOTH soles are flat on z=0,
-   foot yaw/placement stay near the prior, and the CoM projects to a chosen
-   point inside the support polygon (support_ratio). Upper body is kept at the prior.
-3. Compute contact-consistent static torques tau* (S^T tau + Jc^T f = g(q)).
-4. Simulate tau = tau* + Kp (q* - q) + Kd (0 - qd) with only a light CoM correction, for 60 s.
 """
-import sys
-from pathlib import Path
-import numpy as np
+stance.py
+---------
+Contact-consistent stance solve for the H1-2 shot-put start position.
+
+A human prior (joint angles from a config's first waypoint, already grounded by
+the controller's reset) is rarely in static equilibrium on the robot: a foot may
+be tilted, a sole may float or sink, and the whole-body CoM (robot + 7.26 kg shot
+at the right hand) may fall outside the feet. StanceSolver.solve() makes the
+smallest change to the floating base and the 12 leg joints so that:
+
+  * both soles are flat (foot z-axis parallel to world z) and resting on z = 0,
+  * each foot keeps its prior yaw, and the inter-foot vector stays near the prior
+    (optionally scaled by stance_scale),
+  * the CoM projects onto the point (1 - support_ratio) * right_sole + support_ratio
+    * left_sole, i.e. support_ratio is the fraction of body weight on the LEFT foot
+    (same meaning as waypoint support_ratio and H1Dynamics),
+  * leg joints stay close to the prior and inside their limits (with a margin),
+  * the pelvis stays roughly level.
+
+The upper body (torso, arms, fingers) is kept exactly at the prior.
+
+static_contact_torques() then gives a closed-form feedforward tau* with
+S^T tau + J_c^T f = g(q), choosing the foot wrenches whose centre of pressure is
+at each sole centre. For a solved stance this needs no optimiser per step.
+
+The controller calls these from reset() when the config's "stance" section is
+enabled; see configs/README.md. Run this file directly for a report:
+
+    python -m src.stance configs/experiments/the_standing_technique.json
+"""
+
 import mujoco
+import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 
-ROOT = Path("/Users/dhillo/Garage/fall26/hwlatexspace/580/shotputter")
-sys.path.insert(0, str(ROOT))
-from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
-from src.configuration import apply_cli_overrides
-
-np.set_printoptions(precision=3, suppress=True)
-model = mujoco.MjModel.from_xml_path(str(ROOT / "assets/h1_2_shotput_scene.xml"))
-MODE = sys.argv[1] if len(sys.argv) > 1 else "default"
-if MODE in ("elliptic", "both"):
-    model.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
-    model.opt.impratio = 10.0
-if MODE in ("noslip", "both"):
-    model.opt.noslip_iterations = 10
-print("contact mode:", MODE, "cone", model.opt.cone, "impratio", model.opt.impratio, "noslip", model.opt.noslip_iterations)
-data = mujoco.MjData(model)
-ctrl = WholeBodyShotPutController(model, data)
-kin = ctrl.kinematics
-names = ctrl.joint_names
-SHOT_M = float(model.body_mass[kin.shot_body_id])
-
-params = ThrowTrajectoryParams.from_config(ROOT / "configs/experiments/the_standing_technique.json")
-apply_cli_overrides(params, {"hold": True})
-ctrl.reset(params)
-q_prior = ctrl.q_cocked.copy()
-base_prior = data.qpos[:7].copy()
-
-FEET = {"L": (kin.left_foot_geom_id, kin.left_foot_body_id), "R": (kin.right_foot_geom_id, kin.right_foot_body_id)}
+LEG_INDICES = np.arange(12)        # actuator order: left leg 0..5, right leg 6..11
+SIDES = ("left", "right")
 
 
-def sole_local(geom_id, body_id):
-    """Sole vertices expressed in the foot BODY frame (flat foot => these lie on a plane)."""
-    mid = int(model.geom_dataid[geom_id])
-    a, n = int(model.mesh_vertadr[mid]), int(model.mesh_vertnum[mid])
-    v = model.mesh_vert[a:a + n]
-    # geom frame -> body frame
-    Rg = np.zeros(9); mujoco.mju_quat2Mat(Rg, model.geom_quat[geom_id]); Rg = Rg.reshape(3, 3)
-    vb = v @ Rg.T + model.geom_pos[geom_id]
-    zmin = vb[:, 2].min()
-    sole = vb[vb[:, 2] < zmin + 0.002]
-    hull = ConvexHull(sole[:, :2])
-    return sole[hull.vertices], zmin
+class StanceSolution:
+    """Result of StanceSolver.solve(). Angles in radians, positions in metres.
+
+    q: full actuated-joint target vector (nu,); base_qpos: floating base
+    [x, y, z, qw, qx, qy, qz] with the soles on z = 0; support_ratio: fraction of
+    weight on the left foot; com_xy / com_target_xy: solved and requested
+    whole-body CoM (with shot) on the floor; sole_centers: side -> world sole
+    centre; foot_tilt_deg: side -> foot z-axis angle from vertical;
+    max_joint_change_rad: largest leg |q - q_prior|; q_prior: the human prior.
+    """
+
+    def __init__(self, q, base_qpos, support_ratio, com_xy, com_target_xy, sole_centers,
+                 foot_tilt_deg, max_joint_change_rad, success, message="", q_prior=None):
+        self.q = q
+        self.base_qpos = base_qpos
+        self.support_ratio = support_ratio
+        self.com_xy = com_xy
+        self.com_target_xy = com_target_xy
+        self.sole_centers = sole_centers
+        self.foot_tilt_deg = foot_tilt_deg
+        self.max_joint_change_rad = max_joint_change_rad
+        self.success = success
+        self.message = message
+        self.q_prior = q_prior
+
+    @property
+    def com_error_m(self):
+        return float(np.linalg.norm(self.com_xy - self.com_target_xy))
 
 
-SOLE = {k: sole_local(*FEET[k]) for k in FEET}
-for k, (poly, zmin) in SOLE.items():
-    print(f"{k} sole in foot frame: x in [{poly[:,0].min():.3f},{poly[:,0].max():.3f}] y in "
-          f"[{poly[:,1].min():.3f},{poly[:,1].max():.3f}], sole depth below ankle-roll origin {zmin:.3f} m")
+class StanceSolver:
+    """Stance solve and static feedforward torques for both feet flat on the floor."""
 
-LEG = list(range(12))
-UPPER_FIXED = q_prior.copy()
-lo = model.jnt_range[kin.act_joint_ids[LEG], 0]
-hi = model.jnt_range[kin.act_joint_ids[LEG], 1]
+    def __init__(self, model, data, kinematics):
+        self.model = model
+        self.data = data
+        self.kin = kinematics
+        self.shot_mass_kg = float(model.body_mass[kinematics.shot_body_id])
+        self.feet = {
+            "left": (kinematics.left_foot_geom_id, kinematics.left_foot_body_id),
+            "right": (kinematics.right_foot_geom_id, kinematics.right_foot_body_id),
+        }
+        # Sole polygon (convex hull of the lowest mesh vertices) in each foot BODY frame.
+        self.sole_polygon = {}
+        self.sole_center_local = {}
+        for side, (geom_id, body_id) in self.feet.items():
+            poly, z_sole = self._sole_local(geom_id)
+            self.sole_polygon[side] = poly
+            self.sole_center_local[side] = np.array([poly[:, 0].mean(), poly[:, 1].mean(), z_sole])
+        joint_ids = kinematics.act_joint_ids[LEG_INDICES]
+        self.leg_lower = model.jnt_range[joint_ids, 0].copy()
+        self.leg_upper = model.jnt_range[joint_ids, 1].copy()
+        names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(j)) for j in kinematics.act_joint_ids]
+        self.wrist_indices = np.array([names.index(f"right_wrist_{n}_joint") for n in ("roll", "pitch", "yaw")])
+        self.arm_indices = np.array([names.index(n) for n in (
+            "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint", "right_elbow_joint")])
+        # Robot geoms the shot must clear: everything colliding except the right hand itself.
+        self.shot_geom_id = model.geom("shot_geom").id
+        self.body_geoms = []
+        for g in range(model.ngeom):
+            body = int(model.geom_bodyid[g])
+            if model.body_rootid[body] != kinematics.pelvis_id or not (model.geom_contype[g] or model.geom_conaffinity[g]):
+                continue
+            ancestor = body
+            while ancestor and ancestor != kinematics.right_wrist_body_id:
+                ancestor = int(model.body_parentid[ancestor])
+            if not ancestor:
+                self.body_geoms.append(g)
+        self.cradle_indices = np.concatenate([self.arm_indices, self.wrist_indices])
+
+    # ------------------------------------------------------------ shot cradle
+    def palm_tilt_deg(self):
+        """Angle between the right palm normal (wrist-yaw link +y, where the shot sits) and world up."""
+        palm_normal = self.data.xmat[self.kin.right_wrist_body_id].reshape(3, 3)[:, 1]
+        return float(np.degrees(np.arccos(np.clip(palm_normal[2], -1.0, 1.0))))
+
+    def _shot_body_clearance(self):
+        """Signed distance from a shot centred at the hand site to the nearest non-hand robot geom."""
+        qadr = self.kin.shot_qpos_adr
+        self.data.qpos[qadr:qadr + 3] = self.data.site_xpos[self.kin.right_hand_site_id]
+        mujoco.mj_kinematics(self.model, self.data)
+        return min(mujoco.mj_geomDistance(self.model, self.data, self.shot_geom_id, g, 0.1, None)
+                   for g in self.body_geoms)
+
+    def arm_static_torques(self):
+        """Static right-arm torques (gravity + shot weight at the hand), in cradle index order.
+
+        The arm is a serial chain off the torso, so these do not depend on how the
+        feet share the load. Needs mj_kinematics; runs mj_comPos and mj_rne here.
+        """
+        mujoco.mj_comPos(self.model, self.data)
+        qvel = self.data.qvel.copy()
+        self.data.qvel[:] = 0.0
+        gravity = np.zeros(self.model.nv)
+        mujoco.mj_rne(self.model, self.data, 0, gravity)
+        self.data.qvel[:] = qvel
+        jac = np.zeros((3, self.model.nv))
+        mujoco.mj_jacSite(self.model, self.data, jac, None, self.kin.right_hand_site_id)
+        gravity += -jac.T @ (self.shot_mass_kg * self.model.opt.gravity)
+        return gravity[self.kin.act_dof_adr[self.cradle_indices]]
+
+    def cradle_shot(self, q_prior, base_qpos, q_current=None, joint_margin_rad=0.03, clearance_m=0.015,
+                    wrist_prior_weight=0.05, arm_prior_weight=0.5, max_torque_fraction=0.6):
+        """Turn the right palm up so the free 7.26 kg shot rests in it, nearest to the prior.
+
+        Nothing glues the shot to the hand, so it is only carried when the palm
+        faces up and the ball clears the torso/head. This adjusts the 3 right-wrist
+        joints freely and the right shoulder/elbow (weighted to stay near the prior)
+        to reach that, while keeping each joint's static load (arm + shot weight)
+        under max_torque_fraction of its actuator limit so the arm does not sag.
+        q_current (default q_prior) supplies the other joints, e.g. legs from a
+        stance solve. Returns (q, palm_tilt_deg, clearance_m, torque_fraction).
+        """
+        q_prior = np.asarray(q_prior, dtype=float)
+        idx = self.cradle_indices
+        limits = self.model.actuator_ctrlrange[idx, 1]
+        joint_ids = self.kin.act_joint_ids[idx]
+        lower = self.model.jnt_range[joint_ids, 0] + joint_margin_rad
+        upper = self.model.jnt_range[joint_ids, 1] - joint_margin_rad
+        weights = np.array([arm_prior_weight] * len(self.arm_indices) + [wrist_prior_weight] * 3)
+        self.data.qpos[0:7] = base_qpos
+        saved_shot = self.data.qpos[self.kin.shot_qpos_adr:self.kin.shot_qpos_adr + 7].copy()
+        q = (q_prior if q_current is None else np.asarray(q_current, dtype=float)).copy()
+
+        def residuals(x):
+            q[idx] = x
+            self.kin.set_actuated_q(q)
+            mujoco.mj_kinematics(self.model, self.data)
+            normal = self.data.xmat[self.kin.right_wrist_body_id].reshape(3, 3)[:, 1]
+            gap = self._shot_body_clearance()
+            overload = np.maximum(0.0, np.abs(self.arm_static_torques()) / limits - max_torque_fraction)
+            return np.concatenate([normal - [0.0, 0.0, 1.0],
+                                   [20.0 * max(0.0, clearance_m - gap)],
+                                   5.0 * overload,
+                                   weights * (x - q_prior[idx])])
+
+        best = None
+        # Wrist roll spans almost a full turn, so try several roll starts.
+        n_arm = len(self.arm_indices)
+        for roll in (q[idx[n_arm]], q_prior[idx[n_arm]], lower[n_arm], upper[n_arm]):
+            start = q[idx].copy()
+            start[n_arm] = roll
+            start = np.clip(start, lower + 1e-9, upper - 1e-9)
+            result = least_squares(residuals, start, bounds=(lower, upper), xtol=1e-10, ftol=1e-10)
+            if best is None or result.cost < best.cost:
+                best = result
+        q[idx] = best.x
+        self.kin.set_actuated_q(q)
+        clearance = self._shot_body_clearance()
+        torque_fraction = float(np.max(np.abs(self.arm_static_torques()) / limits))
+        self.data.qpos[self.kin.shot_qpos_adr:self.kin.shot_qpos_adr + 7] = saved_shot
+        mujoco.mj_kinematics(self.model, self.data)
+        return q.copy(), self.palm_tilt_deg(), clearance, torque_fraction
+
+    # ------------------------------------------------------------------ geometry
+    def _sole_local(self, geom_id, thickness_m=0.002):
+        """Sole vertices in the foot body frame. A flat foot keeps them on one plane."""
+        mesh_id = int(self.model.geom_dataid[geom_id])
+        adr, num = int(self.model.mesh_vertadr[mesh_id]), int(self.model.mesh_vertnum[mesh_id])
+        verts = self.model.mesh_vert[adr:adr + num]
+        rot = np.zeros(9)
+        mujoco.mju_quat2Mat(rot, self.model.geom_quat[geom_id])
+        verts_body = verts @ rot.reshape(3, 3).T + self.model.geom_pos[geom_id]
+        z_sole = float(verts_body[:, 2].min())
+        sole = verts_body[verts_body[:, 2] < z_sole + thickness_m]
+        hull = ConvexHull(sole[:, :2])
+        return sole[hull.vertices], z_sole
+
+    def sole_center_world(self, side):
+        body_id = self.feet[side][1]
+        return self.data.xpos[body_id] + self.data.xmat[body_id].reshape(3, 3) @ self.sole_center_local[side]
+
+    def foot_rotation(self, side):
+        return self.data.xmat[self.feet[side][1]].reshape(3, 3)
+
+    def lowest_sole_z(self):
+        """Lowest world z over both foot collision meshes."""
+        lowest = np.inf
+        for geom_id, _ in self.feet.values():
+            mesh_id = int(self.model.geom_dataid[geom_id])
+            adr, num = int(self.model.mesh_vertadr[mesh_id]), int(self.model.mesh_vertnum[mesh_id])
+            verts = self.model.mesh_vert[adr:adr + num]
+            world = verts @ self.data.geom_xmat[geom_id].reshape(3, 3).T + self.data.geom_xpos[geom_id]
+            lowest = min(lowest, float(world[:, 2].min()))
+        return lowest
+
+    def com_with_shot(self):
+        """Whole-body CoM with the shot's mass at the right-hand site (valid before contact settles)."""
+        robot_com = self.data.subtree_com[self.kin.pelvis_id]
+        hand = self.data.site_xpos[self.kin.right_hand_site_id]
+        total = self.kin.robot_mass_kg + self.shot_mass_kg
+        return (self.kin.robot_mass_kg * robot_com + self.shot_mass_kg * hand) / total
+
+    # --------------------------------------------------------------------- solve
+    def _set_state(self, x, q_fixed, quat_prior, free):
+        """x = [base xyz (3), base rotation vector relative to prior (3), q[free]]."""
+        self.data.qpos[0:3] = x[0:3]
+        delta = np.zeros(4)
+        angle = float(np.linalg.norm(x[3:6]))
+        if angle < 1e-12:
+            delta[:] = [1.0, 0.0, 0.0, 0.0]
+        else:
+            mujoco.mju_axisAngle2Quat(delta, x[3:6] / angle, angle)
+        quat = np.zeros(4)
+        mujoco.mju_mulQuat(quat, delta, quat_prior)   # world-frame rotation applied to the prior
+        self.data.qpos[3:7] = quat
+        q = q_fixed.copy()
+        q[free] = x[6:]
+        self.kin.set_actuated_q(q)
+        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_comPos(self.model, self.data)
+        return q
+
+    @staticmethod
+    def _yaw(rot):
+        return float(np.arctan2(rot[1, 0], rot[0, 0]))
+
+    def solve(self, q_prior, base_prior, support_ratio=0.5, stance_scale=1.0,
+              joint_margin_rad=0.06, cradle=False, q_start=None, weights=None,
+              clearance_m=0.015, max_torque_fraction=0.6, max_nfev=2000):
+        """Find the nearest statically balanced, both-feet-flat stance to the prior.
+
+        q_prior: actuated joint vector (nu,), e.g. the controller's q_cocked.
+        base_prior: floating-base qpos[0:7] that grounds the prior (from reset()).
+        cradle: also free the right shoulder/elbow/wrist and require a palm-up hand
+            that clears the body with arm torques under max_torque_fraction of their
+            limits (see cradle_shot). Everything is solved together, because the
+            hand's orientation depends on the base and the arm moves the CoM.
+        q_start: optional warm start for the free joints (defaults to q_prior).
+        Leaves data.qpos at the solution with soles on z = 0 (call mj_forward after).
+        """
+        w = {"flat": 30.0, "height": 100.0, "yaw": 3.0, "placement": 5.0, "com": 50.0,
+             "prior": 0.5, "level": 0.5, "palm": 10.0, "clearance": 20.0, "torque": 5.0,
+             "arm_prior": 0.5, "wrist_prior": 0.05}
+        if weights:
+            w.update(weights)
+        q_prior = np.asarray(q_prior, dtype=float).copy()
+        base_prior = np.asarray(base_prior, dtype=float).copy()
+        quat_prior = base_prior[3:7] / np.linalg.norm(base_prior[3:7])
+        support_ratio = float(np.clip(support_ratio, 0.0, 1.0))
+        free = np.concatenate([LEG_INDICES, self.cradle_indices]) if cradle else LEG_INDICES
+        free_ids = self.kin.act_joint_ids[free]
+        arm_margin = np.full(len(free) - len(LEG_INDICES), 0.03)
+        margins = np.concatenate([np.full(len(LEG_INDICES), joint_margin_rad), arm_margin])
+        n_arm = len(self.arm_indices)
+        prior_weights = np.array([w["prior"]] * len(LEG_INDICES)
+                                 + ([w["arm_prior"]] * n_arm + [w["wrist_prior"]] * 3 if cradle else []))
+        arm_limits = self.model.actuator_ctrlrange[self.cradle_indices, 1]
+        shot_adr = self.kin.shot_qpos_adr
+        saved_shot = self.data.qpos[shot_adr:shot_adr + 7].copy()
+
+        x_prior = np.concatenate([base_prior[0:3], np.zeros(3), q_prior[free]])
+        self._set_state(x_prior, q_prior, quat_prior, free)
+        foot_xy_prior = {s: self.sole_center_world(s)[:2].copy() for s in SIDES}
+        foot_yaw_prior = {s: self._yaw(self.foot_rotation(s)) for s in SIDES}
+        mid_prior = 0.5 * (foot_xy_prior["left"] + foot_xy_prior["right"])
+        place_target = {s: mid_prior + stance_scale * (foot_xy_prior[s] - mid_prior) for s in SIDES}
+
+        def residuals(x):
+            q = self._set_state(x, q_prior, quat_prior, free)
+            r = []
+            for side in SIDES:
+                rot = self.foot_rotation(side)
+                centre = self.sole_center_world(side)
+                yaw_err = self._yaw(rot) - foot_yaw_prior[side]
+                r += [w["flat"] * rot[2, 0], w["flat"] * rot[2, 1],
+                      w["height"] * centre[2],
+                      w["yaw"] * np.arctan2(np.sin(yaw_err), np.cos(yaw_err))]
+                r += list(w["placement"] * (centre[:2] - place_target[side]))
+            p_l = self.sole_center_world("left")[:2]
+            p_r = self.sole_center_world("right")[:2]
+            com_target = (1.0 - support_ratio) * p_r + support_ratio * p_l
+            r += list(w["com"] * (self.com_with_shot()[:2] - com_target))
+            r += list(prior_weights * (q[free] - q_prior[free]))
+            pelvis_up = self.data.xmat[self.kin.pelvis_id].reshape(3, 3)[:, 2]
+            r += [w["level"] * pelvis_up[0], w["level"] * pelvis_up[1]]
+            if cradle:
+                palm = self.data.xmat[self.kin.right_wrist_body_id].reshape(3, 3)[:, 1]
+                r += list(w["palm"] * (palm - [0.0, 0.0, 1.0]))
+                overload = np.maximum(0.0, np.abs(self.arm_static_torques()) / arm_limits - max_torque_fraction)
+                r += list(w["torque"] * overload)
+                r += [w["clearance"] * max(0.0, clearance_m - self._shot_body_clearance())]
+            return np.array(r)
+
+        lower = np.concatenate([[-np.inf] * 3, [-0.6] * 3, self.model.jnt_range[free_ids, 0] + margins])
+        upper = np.concatenate([[np.inf] * 3, [0.6] * 3, self.model.jnt_range[free_ids, 1] - margins])
+        x0 = x_prior.copy()
+        if q_start is not None:
+            x0[6:] = np.asarray(q_start, dtype=float)[free]
+        result = least_squares(residuals, np.clip(x0, lower + 1e-9, upper - 1e-9),
+                               bounds=(lower, upper), xtol=1e-10, ftol=1e-10, max_nfev=max_nfev)
+
+        q = self._set_state(result.x, q_prior, quat_prior, free)
+        self.data.qpos[shot_adr:shot_adr + 7] = saved_shot
+        self.data.qpos[2] -= self.lowest_sole_z()        # exact touch-down, no penetration
+        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_comPos(self.model, self.data)
+
+        centres = {s: self.sole_center_world(s).copy() for s in SIDES}
+        tilt = {s: float(np.degrees(np.arccos(np.clip(self.foot_rotation(s)[2, 2], -1.0, 1.0))))
+                for s in SIDES}
+        com_target = (1.0 - support_ratio) * centres["right"][:2] + support_ratio * centres["left"][:2]
+        com_xy = self.com_with_shot()[:2].copy()
+        ok = bool(result.success and max(tilt.values()) < 1.0
+                  and np.linalg.norm(com_xy - com_target) < 0.01
+                  and max(abs(c[2]) for c in centres.values()) < 0.003)
+        return StanceSolution(
+            q=q, base_qpos=self.data.qpos[0:7].copy(), support_ratio=support_ratio,
+            com_xy=com_xy, com_target_xy=com_target, sole_centers=centres, foot_tilt_deg=tilt,
+            max_joint_change_rad=float(np.abs(q[LEG_INDICES] - q_prior[LEG_INDICES]).max()),
+            success=ok, message=str(result.message), q_prior=q_prior,
+        )
+
+    def apply(self, solution):
+        """Put the robot at a solved stance (base + joints, zero velocity) and run mj_forward."""
+        self.data.qpos[0:7] = solution.base_qpos
+        self.kin.set_actuated_q(solution.q)
+        self.data.qvel[:] = 0.0
+        mujoco.mj_forward(self.model, self.data)
+
+    def solve_with_shot(self, q_prior, base_prior, support_ratio=0.5, cradle=True, **solve_options):
+        """Stance solve that also keeps the free shot resting in a palm-up hand.
+
+        cradle_shot() at the prior's base picks the wrist branch (the roll joint
+        spans nearly a full turn, so this needs a multi-start), then one coupled
+        solve() moves base, legs and right arm together. Returns
+        (StanceSolution, palm_tilt_deg). With cradle=False this is plain solve().
+        """
+        q_start = None
+        if cradle:
+            q_start, *_ = self.cradle_shot(q_prior, np.asarray(base_prior, dtype=float))
+        solution = self.solve(q_prior, base_prior, support_ratio, cradle=cradle, q_start=q_start,
+                              **solve_options)
+        return solution, self.palm_tilt_deg()
+
+    # ------------------------------------------------------------- feedforward
+    def static_contact_torques(self, include_shot=True):
+        """Closed-form static torques for two flat feet, CoP held at each sole centre.
+
+        Solves S^T tau + J_c^T f = g(q): the 6 floating-base rows fix the total foot
+        wrench; among those, choose the 12-D wrench with the smallest moments about
+        the sole centres (so the CoP sits mid-sole) plus a tiny torque regulariser.
+        Uses the current data (call mj_forward first). Returns (tau (nu,), wrench (12,)).
+        Wrench order: [F_left, M_left_about_sole, F_right, M_right_about_sole].
+        """
+        nv = self.model.nv
+        jacobians = []
+        for side in SIDES:
+            jac_p, jac_r = np.zeros((3, nv)), np.zeros((3, nv))
+            mujoco.mj_jacBody(self.model, self.data, jac_p, jac_r, self.feet[side][1])
+            jacobians += [jac_p, jac_r]
+        jac_c = np.vstack(jacobians)
+        g = self.data.qfrc_bias.copy()
+        if include_shot:
+            jac_h = np.zeros((3, nv))
+            mujoco.mj_jacSite(self.model, self.data, jac_h, None, self.kin.right_hand_site_id)
+            g += -jac_h.T @ (self.shot_mass_kg * self.model.opt.gravity)
+        # Re-express each foot wrench about its sole centre: M_body = M_sole + r x F.
+        transform = np.zeros((12, 12))
+        for i, side in enumerate(SIDES):
+            r = self.sole_center_world(side) - self.data.xpos[self.feet[side][1]]
+            skew = np.array([[0, -r[2], r[1]], [r[2], 0, -r[0]], [-r[1], r[0], 0]])
+            block = np.eye(6)
+            block[3:, :3] = skew
+            transform[6 * i:6 * i + 6, 6 * i:6 * i + 6] = block
+        act = self.kin.act_dof_adr
+        a_base = jac_c[:, 0:6].T @ transform
+        a_act = jac_c[:, act].T @ transform
+        moment_weight = np.diag([0, 0, 0, 1, 1, 0.1] * 2)
+        hessian = moment_weight + 1e-4 * a_act.T @ a_act + 1e-8 * np.eye(12)
+        kkt = np.block([[hessian, a_base.T], [a_base, np.zeros((6, 6))]])
+        rhs = np.concatenate([1e-4 * a_act.T @ g[act], g[0:6]])
+        wrench = np.linalg.solve(kkt, rhs)[:12]
+        return g[act] - a_act @ wrench, wrench
 
 
-def set_state(x):
-    data.qpos[:3] = x[:3]
-    quat = np.zeros(4); mujoco.mju_axisAngle2Quat(quat, np.array([0, 0, 1.0]), 0.0)
-    # base orientation from rotation vector x[3:6]
-    rv = x[3:6]; ang = np.linalg.norm(rv)
-    if ang < 1e-12:
-        quat = np.array([1.0, 0, 0, 0])
+def stance_settings_for(params):
+    """The config's "stance" section (empty dict when absent)."""
+    return params.settings.get("stance") or {}
+
+
+def format_report(solution, joint_names):
+    """Human-readable summary of a stance solve: residuals and per-joint changes."""
+    lines = [f"Stance solve: {'OK' if solution.success else 'NOT CONVERGED'} ({solution.message})",
+             f"  support_ratio (weight on left foot) = {solution.support_ratio:.2f}",
+             f"  CoM xy = {np.round(solution.com_xy, 4)}  target = {np.round(solution.com_target_xy, 4)}"
+             f"  error = {1000 * solution.com_error_m:.1f} mm",
+             f"  pelvis z = {solution.base_qpos[2]:.3f} m"]
+    for side in SIDES:
+        c = solution.sole_centers[side]
+        lines.append(f"  {side:5s} sole centre = ({c[0]:+.3f}, {c[1]:+.3f}, {1000 * c[2]:+.1f} mm), "
+                     f"tilt = {solution.foot_tilt_deg[side]:.2f} deg")
+    lines.append("  joint changes vs prior (every joint that moved more than 0.1 deg):")
+    for i in range(len(solution.q)):
+        d = np.degrees(solution.q[i] - solution.q_prior[i])
+        if abs(d) <= 0.1:
+            continue
+        lines.append(f"    {joint_names[i]:26s} {solution.q_prior[i]:+.3f} -> {solution.q[i]:+.3f} rad ({d:+6.1f})")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
+    from .configuration import apply_cli_overrides
+
+    root = Path(__file__).resolve().parents[1]
+    config = sys.argv[1] if len(sys.argv) > 1 else str(root / "configs/experiments/the_standing_technique.json")
+    model = mujoco.MjModel.from_xml_path(str(root / "assets/h1_2_shotput_scene.xml"))
+    data = mujoco.MjData(model)
+    ctrl = WholeBodyShotPutController(model, data)
+    params = ThrowTrajectoryParams.from_config(config)
+    apply_cli_overrides(params, {"hold": True})
+    ctrl.reset(params)
+    if ctrl.stance_solution is None:
+        print("Config has stance.enabled = false; solving with defaults for this report.")
+        solver = StanceSolver(model, data, ctrl.kinematics)
+        sol = solver.solve(ctrl.q_cocked, data.qpos[0:7].copy())
     else:
-        mujoco.mju_axisAngle2Quat(quat, rv / ang, ang)
-    data.qpos[3:7] = quat
-    q = UPPER_FIXED.copy(); q[LEG] = x[6:]
-    kin.set_actuated_q(q)
-    mujoco.mj_kinematics(model, data)
-    mujoco.mj_comPos(model, data)
-    # put shot at hand for CoM
-    qa = kin.shot_qpos_adr
-    data.qpos[qa:qa + 3] = data.site_xpos[kin.right_hand_site_id]
-    return q
-
-
-def com_with_shot():
-    # subtree_com needs mj_comPos (done); add shot at hand site
-    rc = data.subtree_com[kin.pelvis_id]
-    hand = data.site_xpos[kin.right_hand_site_id]
-    return (kin.robot_mass_kg * rc + SHOT_M * hand) / (kin.robot_mass_kg + SHOT_M)
-
-
-def foot_center_world(k):
-    poly, zmin = SOLE[k]
-    _, b = FEET[k]
-    c = np.array([poly[:, 0].mean(), poly[:, 1].mean(), zmin])
-    return data.xpos[b] + data.xmat[b].reshape(3, 3) @ c
-
-
-# Targets from the prior: keep foot yaws and xy roughly where the human prior put them
-set_state(np.concatenate([base_prior[:3], np.zeros(3), q_prior[LEG]]))
-# base_prior quaternion is pure yaw -pi/2
-yaw0 = -np.pi / 2
-x0 = np.concatenate([base_prior[:3], [0, 0, yaw0], q_prior[LEG]])
-set_state(x0)
-foot_xy_prior = {k: foot_center_world(k)[:2].copy() for k in FEET}
-foot_yaw_prior = {}
-for k in FEET:
-    R = data.xmat[FEET[k][1]].reshape(3, 3)
-    foot_yaw_prior[k] = np.arctan2(R[1, 0], R[0, 0])
-
-
-def residuals(x, support_ratio, stance_scale):
-    q = set_state(x)
-    r = []
-    for k in FEET:
-        _, b = FEET[k]
-        R = data.xmat[b].reshape(3, 3)
-        r += [30 * R[2, 0], 30 * R[2, 1]]                       # sole flat (foot z || world z)
-        r += [100 * foot_center_world(k)[2]]                     # sole on floor
-        yaw = np.arctan2(R[1, 0], R[0, 0])
-        r += [3 * np.arctan2(np.sin(yaw - foot_yaw_prior[k]), np.cos(yaw - foot_yaw_prior[k]))]
-    # stance: keep the inter-foot vector near the prior (scaled)
-    mid_prior = 0.5 * (foot_xy_prior["L"] + foot_xy_prior["R"])
-    for k in FEET:
-        tgt = mid_prior + stance_scale * (foot_xy_prior[k] - mid_prior)
-        r += list(5 * (foot_center_world(k)[:2] - tgt))
-    # CoM over a point between the feet: support_ratio = fraction toward LEFT foot (same as config)
-    c = com_with_shot()
-    pl, pr = foot_center_world("L")[:2], foot_center_world("R")[:2]
-    tgt = (1 - support_ratio) * pr + support_ratio * pl
-    r += list(50 * (c[:2] - tgt))
-    # stay close to the human prior
-    r += list(0.5 * (q[LEG] - q_prior[LEG]))
-    r += [0.5 * x[3], 0.5 * x[4]]                                # pelvis roughly level
-    return np.array(r)
-
-
-def solve(support_ratio, stance_scale=1.0):
-    margin = 0.06  # keep every leg joint >= ~3.4 deg away from its limit
-    lb = np.concatenate([[-np.inf] * 3, [-0.6, -0.6, -np.inf], lo + margin])
-    ub = np.concatenate([[np.inf] * 3, [0.6, 0.6, np.inf], hi - margin])
-    sol = least_squares(residuals, np.clip(x0, lb, ub), bounds=(lb, ub), args=(support_ratio, stance_scale),
-                        xtol=1e-10, ftol=1e-10, max_nfev=2000)
-    return sol.x
-
-
-def contact_static_torques(q_full_set=True):
-    mujoco.mj_forward(model, data)
-    nv = model.nv
-    J = []
-    for k in FEET:
-        jp = np.zeros((3, nv)); jr = np.zeros((3, nv))
-        mujoco.mj_jacBody(model, data, jp, jr, FEET[k][1]); J += [jp, jr]
-    Jc = np.vstack(J)
-    # gravity of the robot only (exclude the free shot dofs) + shot weight at the hand
-    g = data.qfrc_bias.copy()
-    jph = np.zeros((3, nv)); mujoco.mj_jacSite(model, data, jph, None, kin.right_hand_site_id)
-    g += -jph.T @ np.array([0, 0, -SHOT_M * 9.81])
-    base = np.arange(6); act = kin.act_dof_adr
-    # Re-express each foot wrench about its sole centre so 'moment' == CoP offset * Fz.
-    T = np.zeros((12, 12))
-    for i, k in enumerate(FEET):
-        r = foot_center_world(k) - data.xpos[FEET[k][1]]
-        S = np.array([[0, -r[2], r[1]], [r[2], 0, -r[0]], [-r[1], r[0], 0]])
-        blk = np.eye(6); blk[3:, :3] = S   # moment about body origin = m_c + r x F
-        T[6*i:6*i+6, 6*i:6*i+6] = blk
-    A_b, A_a = (Jc[:, base].T) @ T, (Jc[:, act].T) @ T
-    # cost: moments about sole centres (=> centred CoP) + tiny torque regulariser
-    Wm = np.diag([0, 0, 0, 1, 1, 0.1] * 2)
-    H = Wm + 1e-4 * A_a.T @ A_a + 1e-8 * np.eye(12)
-    K = np.block([[H, A_b.T], [A_b, np.zeros((6, 6))]])
-    w = np.linalg.solve(K, np.concatenate([1e-4 * A_a.T @ g[act], g[base]]))[:12]
-    return g[act] - A_a @ w, w
-
-
-verbose_cop = True
-def hold_test(x, T=600.0, com_fb=True, label=""):
-    mujoco.mj_resetData(model, data)
-    q_star = set_state(x)
-    # drop to exact contact: lowest sole point to z=0
-    mujoco.mj_forward(model, data)
-    zmin = min(foot_center_world(k)[2] for k in FEET)
-    data.qpos[2] -= zmin
-    mujoco.mj_forward(model, data)
-    qa = kin.shot_qpos_adr
-    data.qpos[qa:qa + 3] = data.site_xpos[kin.right_hand_site_id]
-    data.qpos[qa + 3:qa + 7] = data.xquat[kin.right_wrist_body_id]
-    data.eq_active[0] = 1
-    if model.neq > 1:
-        data.eq_active[1] = 0
-    mujoco.mj_forward(model, data)
-    tau_star, f = contact_static_torques()
-    c0 = com_with_shot().copy()
-    feet0 = {k: data.xpos[FEET[k][1]].copy() for k in FEET}
-    print(f"\n--- hold test {label}: static wrench split Fz L/R = {f[2]:.0f}/{f[8]:.0f} N; "
-          f"tau* ankles L(p,r)=({tau_star[4]:+.1f},{tau_star[5]:+.1f}) R(p,r)=({tau_star[10]:+.1f},{tau_star[11]:+.1f}) Nm")
-    n = int(T / model.opt.timestep)
-    worst = 0.0
-    for k in range(n):
-        q, dq = kin.get_actuated_q_dq()
-        tau = tau_star + ctrl.kp * (q_star - q) - ctrl.kd * dq
-        if com_fb:
-            # light whole-body CoM feedback through the ankles, in the WORLD frame mapped to each foot frame
-            mujoco.mj_comPos(model, data)
-            c = com_with_shot()
-            e = c[:2] - c0[:2]
-            for side, (ip, ir) in (("L", (4, 5)), ("R", (10, 11))):
-                R = data.xmat[FEET[side][1]].reshape(3, 3)
-                e_f = R[:2, :2].T @ e            # error in foot frame (x fwd, y left)
-                tau[ip] += 300 * e_f[0]
-                tau[ir] += -300 * e_f[1]
-        data.ctrl[:] = np.clip(tau, model.actuator_ctrlrange[:, 0], model.actuator_ctrlrange[:, 1])
-        mujoco.mj_step(model, data)
-        worst = max(worst, float(np.abs(np.degrees(q[:13] - q_star[:13])).max()))
-        if data.qpos[2] < 0.6 or (k % 50000 == 0 and k > 0 and verbose_cop):
-            mujoco.mj_comPos(model, data)
-            cops = []
-            for side in FEET:
-                gid, bid = FEET[side]
-                fz = 0.0; m = np.zeros(2)
-                for ci in range(data.ncon):
-                    con = data.contact[ci]
-                    if gid in (con.geom1, con.geom2):
-                        cf = np.zeros(6); mujoco.mj_contactForce(model, data, ci, cf)
-                        fw = con.frame.reshape(3, 3).T @ cf[:3]
-                        fz += abs(fw[2]); m += abs(fw[2]) * con.pos[:2]
-                if fz > 1:
-                    cop = m / fz
-                    R = data.xmat[bid].reshape(3, 3)
-                    loc = R[:2, :2].T @ (cop - data.xpos[bid][:2])
-                    cops.append(f"{side}: Fz={fz:4.0f} CoP(foot frame)=({100*loc[0]:+.1f},{100*loc[1]:+.1f}) cm")
-                else:
-                    cops.append(f"{side}: airborne")
-            slip = " ".join(f"{k}slip={1000*np.linalg.norm(data.xpos[FEET[k][1]][:2]-feet0[k][:2]):.1f}mm" for k in FEET)
-            print(f"   t={data.time:5.2f} z={data.qpos[2]:.3f} {slip} | " + " | ".join(cops))
-        if data.qpos[2] < 0.6:
-            break
-        if k % int(10 / model.opt.timestep) == 0:
-            mujoco.mj_comPos(model, data)
-            print(f"   t={data.time:5.1f}s pelvis z={data.qpos[2]:.3f} CoM drift={100*np.linalg.norm(com_with_shot()[:2]-c0[:2]):.2f} cm "
-                  f"max leg/torso tracking err so far={worst:.2f} deg")
-    print(f"   RESULT: t={data.time:.1f}s pelvis z={data.qpos[2]:.3f} -> {'FELL' if data.qpos[2] < 0.72 else 'HELD'}")
-    return q_star
-
-
-for sr in (0.35, 0.5):
-    x = solve(sr)
-    q_star = set_state(x)
-    print(f"\n=== Solved stance for support_ratio={sr} (fraction of CoM toward LEFT/front foot) ===")
-    res = residuals(x, sr, 1.0)
-    for k in FEET:
-        R = data.xmat[FEET[k][1]].reshape(3, 3)
-        print(f"  {k} foot tilt={np.degrees(np.arccos(np.clip(R[2,2],-1,1))):.2f} deg, sole z={1000*foot_center_world(k)[2]:+.1f} mm, "
-              f"yaw={np.degrees(np.arctan2(R[1,0],R[0,0])):+.1f} deg")
-    print("  joint changes vs human prior (deg):")
-    for i in LEG:
-        d = np.degrees(q_star[i] - q_prior[i])
-        print(f"    {names[i]:26s} prior {q_prior[i]:+.3f} -> {q_star[i]:+.3f}  ({d:+.1f})")
-    print(f"  pelvis roll/pitch = {np.degrees(x[3]):+.1f}/{np.degrees(x[4]):+.1f} deg")
-    hold_test(x, T=600.0, com_fb=True, label=f"sr={sr}, tau* + PD + light CoM fb")
-
-
-# Contrast: the existing human prior but with correct contact feedforward only (no stance solve)
-
+        sol = ctrl.stance_solution
+    print(format_report(sol, ctrl.joint_names))
