@@ -49,11 +49,96 @@ def _read_json(path):
     return data
 
 
+# Old key names (before configs/POSE_GUIDE.md) and where they live now. Each old key
+# maps on its own, so a file that sets only some of them still merges correctly.
+LEGACY_STANCE_KEYS = {"enabled": "on", "support_ratio": "left_foot_weight",
+                      "stance_scale": "foot_spacing_scale", "cradle_shot": "shot_in_palm",
+                      "joint_margin_rad": "leg_joint_margin_rad"}
+FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
+
+
+def translate_legacy(data, label="config"):
+    """Rewrite one raw config file's old "initial_base" / "stance" sections in place
+    into "start_pose" / "balance_solve" (see configs/POSE_GUIDE.md). Values are
+    unchanged except radians -> degrees for headings. Returns True if anything moved."""
+    changed = False
+    if "initial_base" in data:
+        if "start_pose" in data:
+            raise ValueError(f"{label}: use start_pose or the old initial_base, not both")
+        old = data.pop("initial_base")
+        if not isinstance(old, dict):
+            raise ValueError(f"{label}: initial_base must be an object")
+        new, pelvis = {}, {}
+        for key, value in old.items():
+            if key == "ground_datum":
+                planted = {"right_foot": "right", "left_foot": "left", "pelvis": "none"}.get(value)
+                if planted is None:
+                    raise ValueError(f"{label}: initial_base.ground_datum must be pelvis, right_foot, or left_foot")
+                new["planted_foot"] = planted
+            elif key == "right_foot_pos":
+                # Despite its name, this was the position of whichever foot ground_datum named.
+                if not isinstance(value, list) or len(value) != 3:
+                    raise ValueError(f"{label}: initial_base.right_foot_pos must be [x, y, z]")
+                if abs(value[2] - FOOT_ORIGIN_HEIGHT_M) > 1e-9:
+                    raise ValueError(f"{label}: initial_base.right_foot_pos z other than {FOOT_ORIGIN_HEIGHT_M} "
+                                     "is not supported; use start_pose.raise_m")
+                new["planted_foot_xy_m"] = [value[0], value[1]]
+            elif key == "right_foot_yaw_rad":
+                new["planted_foot_heading_deg"] = _deg(value)
+            elif key == "left_contact_mode":
+                if value not in ("flat", "toe"):
+                    raise ValueError(f"{label}: initial_base.left_contact_mode must be flat or toe")
+                new["other_foot"] = "toe" if value == "toe" else "free"
+            elif key == "height_offset_m":
+                new["raise_m"] = value
+            elif key == "pelvis_y_m":
+                pelvis["y_m"] = value
+            elif key == "pelvis_yaw_rad":
+                pelvis["heading_deg"] = _deg(value)
+            elif key == "align_foot":
+                pelvis["lower_onto"] = value
+            else:
+                raise ValueError(f"Unknown {label} initial_base field: {key}")
+        if pelvis:
+            new["pelvis_placement"] = pelvis
+        data["start_pose"] = new
+        changed = True
+    if "stance" in data:
+        if "balance_solve" in data:
+            raise ValueError(f"{label}: use balance_solve or the old stance section, not both")
+        old = data.pop("stance")
+        if not isinstance(old, dict):
+            raise ValueError(f"{label}: stance must be an object")
+        unknown = set(old) - set(LEGACY_STANCE_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown {label} stance field(s): {', '.join(sorted(unknown))}")
+        data["balance_solve"] = {LEGACY_STANCE_KEYS[k]: v for k, v in old.items()}
+        changed = True
+    return changed
+
+
+def _deg(rad):
+    if isinstance(rad, bool) or not isinstance(rad, (int, float)):
+        raise ValueError("heading must be a number")
+    return round(math.degrees(rad), 6)
+
+
+def start_heading_rad(settings):
+    """World heading (rad) of the start pose: the planted foot's, or the pelvis's when
+    no foot is planted (old pelvis placement). Used to aim cameras and, for configs
+    without waypoints, the balance controller's forward direction."""
+    pose = settings["start_pose"]
+    if pose["planted_foot"] == "none":
+        return math.radians(pose["pelvis_placement"]["heading_deg"])
+    return math.radians(pose["planted_foot_heading_deg"])
+
+
 def _read_inherited(path, stack=()):
     path = Path(path).resolve()
     if path in stack:
         raise ValueError("Config inheritance cycle: " + " → ".join(str(p) for p in (*stack, path)))
     data = _read_json(path)
+    translate_legacy(data, str(path.name))
     parent = data.pop("extends", None)
     if parent is not None and not isinstance(parent, str):
         raise ValueError(f"extends in {path} must be a relative or absolute file path")
@@ -143,20 +228,22 @@ def validate_config(config):
             raise ValueError(f"parameters.{key} must be positive")
     if parameters["settle_duration_s"] < 0 or not 0 <= parameters["release_fraction"] <= 1:
         raise ValueError("settle_duration_s must be nonnegative and release_fraction must be in [0, 1]")
-    for section in ("controller", "run", "initial_base", "stance"):
+    for section in ("controller", "run", "start_pose", "balance_solve"):
         _validate_tree(config[section], defaults[section], section)
-    stance = config["stance"]
-    if not 0 <= stance["support_ratio"] <= 1:
-        raise ValueError("stance.support_ratio must be in [0, 1] (fraction of weight on the left foot)")
-    if stance["stance_scale"] <= 0 or stance["joint_margin_rad"] < 0:
-        raise ValueError("stance.stance_scale must be positive and stance.joint_margin_rad nonnegative")
-    base = config["initial_base"]
-    if base.get("align_foot") is not None and base["align_foot"] not in ("auto", "left", "right", "lowest", "none"):
-        raise ValueError("initial_base.align_foot must be auto, left, right, lowest, or none")
-    if base.get("ground_datum") is not None and base["ground_datum"] not in ("pelvis", "right_foot", "left_foot"):
-        raise ValueError("initial_base.ground_datum must be pelvis, right_foot, or left_foot")
-    if base.get("left_contact_mode") is not None and base["left_contact_mode"] not in ("flat", "toe"):
-        raise ValueError("initial_base.left_contact_mode must be flat or toe")
+    solve = config["balance_solve"]
+    if not 0 <= solve["left_foot_weight"] <= 1:
+        raise ValueError("balance_solve.left_foot_weight must be in [0, 1] (fraction of weight on the left foot)")
+    if solve["foot_spacing_scale"] <= 0 or solve["leg_joint_margin_rad"] < 0:
+        raise ValueError("balance_solve.foot_spacing_scale must be positive and leg_joint_margin_rad nonnegative")
+    pose = config["start_pose"]
+    if pose["planted_foot"] not in ("right", "left", "none"):
+        raise ValueError("start_pose.planted_foot must be right, left, or none")
+    if len(pose["planted_foot_xy_m"]) != 2:
+        raise ValueError("start_pose.planted_foot_xy_m must be [x, y]")
+    if pose["other_foot"] not in ("free", "toe"):
+        raise ValueError("start_pose.other_foot must be free or toe")
+    if pose["pelvis_placement"]["lower_onto"] not in ("auto", "left", "right", "lowest", "none"):
+        raise ValueError("start_pose.pelvis_placement.lower_onto must be auto, left, right, lowest, or none")
     run = config["run"]
     if run.get("release_time_s") is not None:
         _number(run["release_time_s"], "run.release_time_s")

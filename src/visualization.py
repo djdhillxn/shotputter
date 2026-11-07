@@ -10,7 +10,7 @@ import mujoco
 import numpy as np
 
 from .shot_contact import ContactPhysicsError
-from .configuration import apply_cli_overrides, get_config_dependencies
+from .configuration import apply_cli_overrides, get_config_dependencies, start_heading_rad
 from .experiments import advance_to_time, inspect_state, phase_checkpoints, phase_name
 
 
@@ -377,7 +377,7 @@ def run_viewer(
             viewer.cam.distance = 3.4
             viewer.cam.azimuth = (
                 params.settings["run"]["camera_azimuth_deg"]
-                + np.degrees(params.settings["initial_base"]["pelvis_yaw_rad"])
+                + np.degrees(start_heading_rad(params.settings))
             )
             viewer.cam.elevation = -12.0
 
@@ -406,7 +406,7 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
     camera = mujoco.MjvCamera()
     mujoco.mjv_defaultCamera(camera)
     camera.azimuth = (params.settings["run"]["camera_azimuth_deg"]
-                      + np.degrees(params.settings["initial_base"]["pelvis_yaw_rad"]))
+                      + np.degrees(start_heading_rad(params.settings)))
     camera.elevation = -12.0
     records = []
     # Each column is one actual physics state, with a matching close-up below.

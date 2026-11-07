@@ -24,8 +24,8 @@ static_contact_torques() then gives a closed-form feedforward tau* with
 S^T tau + J_c^T f = g(q), choosing the foot wrenches whose centre of pressure is
 at each sole centre. For a solved stance this needs no optimiser per step.
 
-The controller calls these from reset() when the config's "stance" section is
-enabled; see configs/README.md. Run this file directly for a report:
+The controller calls these from reset() when the config's "balance_solve" section
+is on; see configs/POSE_GUIDE.md. Run this file directly for a report:
 
     python -m src.stance configs/experiments/the_standing_technique.json
 """
@@ -749,8 +749,8 @@ class StanceSolver:
 
 
 def stance_settings_for(params):
-    """The config's "stance" section (empty dict when absent)."""
-    return params.settings.get("stance") or {}
+    """The config's "balance_solve" section (empty dict when absent)."""
+    return params.settings.get("balance_solve") or {}
 
 
 def format_report(solution, joint_names):
@@ -865,7 +865,7 @@ def turn_waypoints(ctrl, phases=TURN_PHASES, rest_s=100.0, strict=True):
     """
     start = ctrl.stance_solution
     if start is None:
-        raise ValueError("turn_waypoints needs stance.enabled = true in the config")
+        raise ValueError("turn_waypoints needs balance_solve.on = true in the config")
     stance = ctrl.stance
     stance.apply(start)
     edges = foot_edges([{s: phase[s] for s in SIDES if s in phase} for phase in phases])
@@ -1063,7 +1063,7 @@ if __name__ == "__main__":
     ctrl.reset(params)
     if not args.write_turn:
         if ctrl.stance_solution is None:
-            print("Config has stance.enabled = false; solving with defaults for this report.")
+            print("Config has balance_solve.on = false; solving with defaults for this report.")
             solver = StanceSolver(model, data, ctrl.kinematics)
             sol = solver.solve(ctrl.q_cocked, data.qpos[0:7].copy())
         else:

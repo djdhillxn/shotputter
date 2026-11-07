@@ -333,21 +333,19 @@ class H1Kinematics:
             toe_mask = b_verts[:, 0] > 0.05
             return float(w_verts[toe_mask, 2].min())
 
+        prior_q = float(self.data.qpos[ap_qpos_adr])
         test_angles = np.linspace(q_min + 0.05, q_max - 0.05, 30)
         z_vals = np.array([get_toe_z(a) - target_z for a in test_angles])
 
-        bracket = None
-        for i in range(len(test_angles) - 1):
-            if z_vals[i] * z_vals[i + 1] <= 0:
-                bracket = [test_angles[i], test_angles[i + 1]]
-                break
+        brackets = [[test_angles[i], test_angles[i + 1]] for i in range(len(test_angles) - 1)
+                    if z_vals[i] * z_vals[i + 1] <= 0]
 
         import scipy.optimize
-        if bracket is not None:
-            sol = scipy.optimize.root_scalar(
-                lambda a: get_toe_z(a) - target_z, bracket=bracket, method="brentq"
-            )
-            tuned_q = float(sol.root)
+        if brackets:
+            # Several ankle angles can touch the toe down; keep the one nearest the pose as given.
+            roots = [float(scipy.optimize.root_scalar(lambda a: get_toe_z(a) - target_z,
+                                                      bracket=b, method="brentq").root) for b in brackets]
+            tuned_q = min(roots, key=lambda r: abs(r - prior_q))
         else:
             sol = scipy.optimize.minimize_scalar(
                 lambda a: abs(get_toe_z(a) - target_z),

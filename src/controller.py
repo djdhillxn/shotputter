@@ -19,7 +19,7 @@ from copy import deepcopy
 import mujoco
 import numpy as np
 
-from .configuration import load_config, load_defaults, merge_config, validate_config
+from .configuration import FOOT_ORIGIN_HEIGHT_M, load_config, load_defaults, merge_config, start_heading_rad, validate_config
 from .ballistics import BallisticPlanner, ReleaseState
 from .kinematics import H1Kinematics, solve_planar_leg_ik
 from .dynamics import H1Dynamics
@@ -347,35 +347,43 @@ class WholeBodyShotPutController:
             self.q_cocked = self.trajectory_waypoints[0]["q"].copy()
         self.kinematics.set_actuated_q(self.q_cocked)
         is_glide = params.mode in ("glide", "optimized_glide")
-        self.data.qpos[0] = params.initial_pelvis_x_m
-        base = params.settings["initial_base"]
-        ground_datum = base.get("ground_datum", "pelvis")
+        pose = params.settings["start_pose"]   # see configs/POSE_GUIDE.md
+        planted = pose["planted_foot"]
 
-        if ground_datum in ("right_foot", "left_foot"):
-            rf_pos = base.get("right_foot_pos", [-0.28, -0.15, 0.045])
-            rf_yaw = base.get("right_foot_yaw_rad", -1.5707963267948966)
+        if planted in ("right", "left"):
+            # Hang the robot from the planted foot: that sole flat on z = 0 at the
+            # given floor point and heading; everything else follows from the joints.
+            x, y = pose["planted_foot_xy_m"]
             self.kinematics.ground_from_stance_foot(
-                stance_foot="right" if ground_datum == "right_foot" else "left",
-                foot_target_pos=rf_pos,
-                foot_target_yaw=rf_yaw,
+                stance_foot=planted,
+                foot_target_pos=[x, y, FOOT_ORIGIN_HEIGHT_M],
+                foot_target_yaw=np.radians(pose["planted_foot_heading_deg"]),
             )
-            # A stance solve puts both soles flat, so it replaces the toe brace.
-            if base.get("left_contact_mode", "flat") == "toe" and not params.settings["stance"]["enabled"]:
-                tuned_lap = self.kinematics.ground_brace_toe(brace_foot="left", target_z=0.0)
-                lap_idx = self.joint_indices.get("left_ankle_pitch_joint")
-                if lap_idx is not None:
-                    self.q_cocked[lap_idx] = tuned_lap
-                    if self.trajectory_waypoints:
-                        self.trajectory_waypoints[0]["q"][lap_idx] = tuned_lap
-            self.data.qpos[2] += base.get("height_offset_m", 0.0)
+            # Toe kiss for the other foot. The balance solve puts both soles flat instead.
+            if pose["other_foot"] == "toe" and not params.settings["balance_solve"]["on"]:
+                other = "left" if planted == "right" else "right"
+                tuned = self.kinematics.ground_brace_toe(brace_foot=other, target_z=0.0)
+                idx = self.joint_indices[f"{other}_ankle_pitch_joint"]
+                self.q_cocked[idx] = tuned
+                if self.trajectory_waypoints:
+                    first = self.trajectory_waypoints[0]["q"]
+                    old_value = first[idx]
+                    for wp in self.trajectory_waypoints:   # later waypoints that inherited it follow
+                        if np.isclose(wp["q"][idx], old_value, atol=1e-12):
+                            wp["q"][idx] = tuned
+            self.data.qpos[2] += pose["raise_m"]
             mujoco.mj_forward(self.model, self.data)
         else:
-            self.data.qpos[1] = base["pelvis_y_m"]
-            if base["pelvis_yaw_rad"]:
-                half_yaw = 0.5 * base["pelvis_yaw_rad"]
+            # Old pelvis placement (glide-era configs): pelvis at (initial_pelvis_x_m, y),
+            # then lowered until a foot touches the floor.
+            placement = pose["pelvis_placement"]
+            self.data.qpos[0] = params.initial_pelvis_x_m
+            self.data.qpos[1] = placement["y_m"]
+            if placement["heading_deg"]:
+                half_yaw = 0.5 * np.radians(placement["heading_deg"])
                 self.data.qpos[3:7] = [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)]
             mujoco.mj_forward(self.model, self.data)
-            alignment = base["align_foot"]
+            alignment = placement["lower_onto"]
             if alignment == "auto":
                 alignment = "right" if is_glide else "left"
             geoms = {"left": self.kinematics.left_foot_geom_id,
@@ -385,7 +393,7 @@ class WholeBodyShotPutController:
                 self.data.qpos[2] -= min_z
             elif alignment != "none":
                 self.data.qpos[2] -= self._foot_minimum_z(geoms[alignment])
-            self.data.qpos[2] += base["height_offset_m"]
+            self.data.qpos[2] += pose["raise_m"]
             mujoco.mj_forward(self.model, self.data)
 
         self._solve_initial_stance(params)
@@ -422,20 +430,20 @@ class WholeBodyShotPutController:
     def _solve_initial_stance(self, params):
         """Replace the grounded human prior by the nearest balanced stance (see src/stance.py).
 
-        Runs only when the config's stance.enabled is true. Both soles end flat on
+        Runs only when the config's balance_solve.on is true. Both soles end flat on
         the floor with the CoM over the configured support point; the throwing hand
         is turned palm-up so the free shot rests in it. Later waypoints that merely
         inherited a joint from waypoint 0 inherit the solved value instead.
         """
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
-        settings = params.settings["stance"]
-        if not settings["enabled"] or params.mode == "pelvis_supported":
+        settings = params.settings["balance_solve"]
+        if not settings["on"] or params.mode == "pelvis_supported":
             return
         solution, palm_tilt = self.stance.solve_with_shot(
             self.q_cocked, self.data.qpos[0:7].copy(),
-            support_ratio=settings["support_ratio"], cradle=settings["cradle_shot"],
-            stance_scale=settings["stance_scale"], joint_margin_rad=settings["joint_margin_rad"])
+            support_ratio=settings["left_foot_weight"], cradle=settings["shot_in_palm"],
+            stance_scale=settings["foot_spacing_scale"], joint_margin_rad=settings["leg_joint_margin_rad"])
         self.stance.apply(solution)
         if self.trajectory_waypoints:
             first = self.trajectory_waypoints[0]
@@ -524,7 +532,7 @@ class WholeBodyShotPutController:
             old_target = wps[i]["q"].copy()
             alphas, path = self.stance.contact_path(
                 current, feet_current, old_target, feet_target, ratio, nodes=nodes,
-                joint_margin_rad=params.settings["stance"]["joint_margin_rad"])
+                joint_margin_rad=params.settings["balance_solve"]["leg_joint_margin_rad"])
             end = path[-1]
             for wp in wps[i:]:
                 inherited = np.isclose(wp["q"], old_target, atol=1e-12)
@@ -760,11 +768,15 @@ class WholeBodyShotPutController:
             # load at its real support point (mid-sole, or toe edge with the heel up).
             tau_ff, _ = self.stance.static_contact_torques(include_shot=carrying_shot, heel=heel_now)
         else:
-            left_contact = params.settings.get("initial_base", {}).get("left_contact_mode", "flat")
+            pose = params.settings["start_pose"]
+            toe_foot = None
+            if pose["other_foot"] == "toe" and pose["planted_foot"] in ("right", "left"):
+                toe_foot = "left" if pose["planted_foot"] == "right" else "right"
             tau_ff = self.dynamics.compute_contact_consistent_static_torques(
                 support_ratio=current_support_ratio,
                 include_shot=carrying_shot,
-                left_contact_type=left_contact,
+                left_contact_type="toe" if toe_foot == "left" else "flat",
+                right_contact_type="toe" if toe_foot == "right" else "flat",
             )
 
         # 4. Joint PD + Phase-Aware CoM ankle/hip balance regulator
@@ -812,7 +824,7 @@ class WholeBodyShotPutController:
                 mat_p = self.data.xmat[pelvis_id].reshape(3, 3)
                 yaw = float(np.arctan2(mat_p[1, 0], mat_p[0, 0]))
             else:
-                yaw = params.settings["initial_base"]["pelvis_yaw_rad"]
+                yaw = start_heading_rad(params.settings)
 
             if not yaw:
                 cos_y = 1.0
