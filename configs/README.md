@@ -105,6 +105,59 @@ python -m src.stance configs/experiments/the_standing_technique.json
 
 ![Human prior vs stance solve](../docs/stance_solve/prior_vs_stance.png)
 
+### Moving after the stance: `feet_planted` and `feet`
+
+Mark a waypoint `"feet_planted": true` (the explorer's **Planted** pill) and, with the stance solve on, the controller plans a contact-consistent move into it. H1-2's sole is one rigid plate, so a foot that is not flat rests on an edge: its front (toe) edge with the heel lifted, or its back (heel) edge with the toe lifted. That edge is the foot's pivot and stays where the stance put it. An optional `feet` entry moves a foot relative to the stance:
+
+```json
+"feet": {"left": {"turn_deg": 40, "toe_deg": 8}, "right": {"turn_deg": 25, "heel_deg": 10}}
+```
+
+`turn_deg` turns the foot about its pivot edge (+ = toward the sector from a sideways start). `toe_deg` lifts the toe, so the foot stands on its heel edge; `heel_deg` lifts the heel, so it stands on its toe edge (0 = flat). A foot that is ever given `toe_deg` pivots on its heel for the whole motion, so it can't use both. Keys left out keep the previous waypoint's value. The waypoint's `support_ratio` is the left-foot weight share its pose is solved for.
+
+`python -m src.stance ... --write-turn` also writes a read-only `"solved"` entry into each generated waypoint: the solved world yaw of the pelvis, chest and both feet, and the weight share. The explorer shows these in each waypoint header; a waypoint that was never solved shows "—", and editing a joint clears the stale values. The controller ignores `solved`.
+
+Straight joint interpolation cannot do this: with two feet on the floor the legs form a closed chain, and between two valid poses the feet drift, tilt or dig in. Instead, reset solves balanced in-between poses (`StanceSolver.contact_path`): feet on their contact targets, the shot cradled, the pelvis following the target pose's yaw, and every leg/torso joint's static torque within its cap. The robot follows them on a spline with minimum-jerk timing; the feedforward puts each foot's load at its real support point (mid-sole, or the toe edge with the heel up), and the balance loop tracks the planned CoM through each foot in proportion to its load. The waypoint's joints are projected onto its contacts, so editing them in the explorer keeps the feet consistent. Planning takes a few seconds at reset (skipped for `--hold` / `--preview`).
+
+These poses are balanced *at rest*, so keep moves slow: shifting the CoM quickly moves the centre of pressure the opposite way first and can unload a foot. Putting a foot onto an edge moves that foot's load point (the heel edge is ~13 cm behind mid-sole), so the CoM target moves too. That is why the toe-up phases take 2.5–3 s: faster, and the moving CoM briefly saturates the other foot's ankle.
+
+### The turn to the sector (`turn_*` waypoints)
+
+`the_standing_technique.json` turns from the start stance toward the sector and stops at rest, holding the shot. First the left foot turns, then the right, each on its heel:
+
+| Phase | Time | Left-foot weight | Feet | Pelvis / chest yaw (solved) |
+| --- | --- | --- | --- | --- |
+| start (waypoint 0) | 1.0 s hold | 15% | both flat: left -113, right -122 deg | -98 / -131 deg |
+| `turn_left_load` | 2.5 s | 45% | flat | -98 / -125 |
+| `turn_left_toe_up` | 2.5 s | 45% | left toe up 8 deg, on its heel | -98 / -125 |
+| `turn_left_turn` | 2.5 s | 45% | left turned 40 deg on its heel (-73) | -90 / -109 |
+| `turn_left_toe_down` | 1.0 s | 45% | left flat | -90 / -110 |
+| `turn_right_toe_up` | 3.0 s | 45% | right toe up 8 deg, on its heel | -92 / -110 |
+| `turn_right_turn` | 3.0 s | 45% | right turned 30 deg on its heel (-92) | -91 / -32 |
+| `turn_right_toe_down` | 1.5 s | 55% | right flat | -72 / -11 |
+| `turn_settle` | 2.5 s | 50% | both flat | -72 / -12 |
+| `turn_rest` | 100 s hold | 50% | both flat | |
+
+In full physics (`tests/test_stance_solve.py`) the robot ends with the pelvis at -74 deg (24 deg more open than the start), the chest at -15 deg, feet at -75 / -93 deg, at rest at 51% / 49%, with the shot in the hand. No actuator saturates: the peaks are the right elbow at 90% and the left ankle pitch at 81%. The heels drift ~2 cm (left) and ~1 cm (right) over the whole turn: the heel edge is a 10 cm line rather than a point, so turning on it scrubs its ends.
+
+Why it is done this way, all from the real H1-2 limits:
+- **The left foot can't turn while it is unloaded.** In the wide start stance the straight left leg leans in toward the hips, so the left ankle roll (±15 deg) is already at its limit. Turning that toe toward the sector needs more roll. Putting ~45% of the weight on the left foot brings the hips over it and frees the ankle; below ~30% it can't turn at all.
+- **Feet turn on the heel, not the toe.** A loaded flat foot can't twist (friction), so a foot turns on an edge. The heel edge sits ~8 cm behind the ankle, against ~17 cm for the toe edge, so standing on it costs the 60 Nm ankle about half the torque: the right ankle peaks near 50% of its limit, against 65% on the toe. Lifting the toe also moves the ankle away from its pitch limit instead of toward it.
+- **Turning the left foot is what lets the hips open.** With the left foot fixed, the left hip yaw (±24.6 deg) sat at its limit and the pelvis opened only ~14 deg. Turning the left foot frees it, and the pelvis opens ~26 deg.
+- **The trunk stays within 25 deg of vertical** (`TRUNK_TILT_CAP_DEG`), and the torso joint turns the chest the rest of the way to the sector.
+
+Margins: both ankle rolls finish near their joint limits (the stance is wide), and the trunk ends at about the 25 deg tilt cap.
+
+![The turn to the sector](../docs/stance_solve/standing_turn_sequence.png)
+
+The picture is rendered from a physics rollout; the bottom row shows the soles from above (faded = standing on an edge, dot = heel pivot, arrow = where the pelvis faces).
+
+Regenerate after changing waypoint 0 (replaces the `turn_*` waypoints, keeps every other waypoint; the phases are `TURN_PHASES` in `src/stance.py`):
+
+```bash
+python -m src.stance configs/experiments/the_standing_technique.json --write-turn
+```
+
 ## Three ways to inspect the same file
 
 | Goal | Command / config setting | What happens |

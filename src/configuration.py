@@ -180,7 +180,21 @@ def validate_config(config):
         if not isinstance(wp, dict):
             raise ValueError(f"waypoint[{i}] must be an object")
         _known_keys(wp, ("name", "time_s", "duration_s", "hold_duration_s", "transition_duration_s",
-                         "posture", "velocity", "acceleration", "support_ratio"), f"waypoint[{i}]")
+                         "posture", "velocity", "acceleration", "support_ratio", "feet_planted", "feet",
+                         "solved"), f"waypoint[{i}]")
+        if "feet_planted" in wp and not isinstance(wp["feet_planted"], bool):
+            raise ValueError(f"waypoint[{i}].feet_planted must be true or false")
+        feet = wp.get("feet", {})
+        _known_keys(feet, ("left", "right"), f"waypoint[{i}].feet")
+        for side, change in feet.items():
+            _known_keys(change, ("turn_deg", "heel_deg", "toe_deg"), f"waypoint[{i}].feet.{side}")
+            for key, value in change.items():
+                _number(value, f"waypoint[{i}].feet.{side}.{key}")
+            for key in ("heel_deg", "toe_deg"):
+                if not 0 <= change.get(key, 0) <= 30:
+                    raise ValueError(f"waypoint[{i}].feet.{side}.{key} must be in [0, 30]")
+            if change.get("heel_deg", 0) and change.get("toe_deg", 0):
+                raise ValueError(f"waypoint[{i}].feet.{side}: lift the heel or the toe, not both")
         if "support_ratio" in wp and wp["support_ratio"] is not None and wp["support_ratio"] != "auto":
             _number(wp["support_ratio"], f"waypoint[{i}].support_ratio")
         for section in ("posture", "velocity", "acceleration"):

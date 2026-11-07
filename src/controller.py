@@ -389,6 +389,7 @@ class WholeBodyShotPutController:
             mujoco.mj_forward(self.model, self.data)
 
         self._solve_initial_stance(params)
+        self._plan_planted_transitions(params)
 
         # Only the optional pelvis fixture is an equality constraint. Resolve it
         # by name; XML equality ordering must not affect shot behavior.
@@ -415,6 +416,7 @@ class WholeBodyShotPutController:
         self.step_shot_penetration_m = 0.0
         self.step_shot_robot_penetration_m = 0.0
         self._was_carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
+        self._last_hand_contact_s = 0.0 if self._was_carrying_shot else None
         self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
 
     def _solve_initial_stance(self, params):
@@ -445,6 +447,100 @@ class WholeBodyShotPutController:
         self.q_cocked = solution.q.copy()
         self.stance_solution = solution
         self.stance_palm_tilt_deg = palm_tilt
+
+    CARRY_RADIUS_M = 0.04   # shot centre within this of the hand site ...
+    CARRY_MEMORY_S = 0.05   # ... and in palm contact within this long ago counts as carried
+
+    def _shot_in_hand(self):
+        """Whether the hand is carrying the shot: contact with a short memory, near the hand.
+
+        The instantaneous palm contact force flickers to zero on micro-bounces; using
+        it alone drops the shot's weight from the arm feedforward for single steps,
+        which jerks the arm and causes the next bounce. Contact within the last
+        CARRY_MEMORY_S rides through those gaps, and still lets go promptly after a
+        real release. It does not depend on the release command itself. Used with
+        the stance solve (keyframe control); other modes use the contact force alone.
+        """
+        if self.stance_solution is None:
+            # Throw / preset modes keep the original contact-force test unchanged.
+            return self.contact_info["hand_normal_force_n"] > 1e-3
+        t = float(self.data.time)
+        if self.contact_info["hand_normal_force_n"] > 1e-3:
+            self._last_hand_contact_s = t
+        last = getattr(self, "_last_hand_contact_s", None)
+        if last is None or t - last > self.CARRY_MEMORY_S:
+            return False
+        shot = self.data.qpos[self.kinematics.shot_qpos_adr:self.kinematics.shot_qpos_adr + 3]
+        hand = self.data.site_xpos[self.kinematics.right_hand_site_id]
+        return bool(np.linalg.norm(shot - hand) < self.CARRY_RADIUS_M)
+
+    def _plan_planted_transitions(self, params):
+        """Contact-consistent paths into waypoints marked "feet_planted": true (needs the stance solve).
+
+        Each foot keeps its pivot edge where the stance put it. A waypoint's optional
+        "feet" entry moves a foot relative to the stance: {"right": {"turn_deg": 45,
+        "heel_deg": 10}} pivots it about its toe edge with the heel lifted;
+        {"left": {"turn_deg": 40, "toe_deg": 10}} pivots it about its heel edge with the
+        toe lifted (see stance.foot_edges). Keys left out keep the previous waypoint's
+        value (so heel_deg / toe_deg 0 later puts the foot back down flat).
+        The transition is replaced by statically balanced in-between poses
+        (StanceSolver.contact_path) followed on a cubic spline with minimum-jerk
+        timing; the target's joints are projected onto its contacts, and later
+        waypoints that inherited them follow. Solved waypoints carry their CoM
+        ("com_xy") and heel lifts ("heel") for the balance loop and feedforward.
+        """
+        self.planted_paths = {}
+        wps = self.trajectory_waypoints
+        if self.stance_solution is None or not wps or params.holds_initial_pose:
+            return   # holding / previewing uses waypoint 0 only
+        from scipy.interpolate import CubicSpline
+        raw = params.settings.get("waypoints", [])
+        sides = ("left", "right")
+        from .stance import feet_from_spec, foot_edges
+        self.stance.apply(self.stance_solution)
+        feet_stance = self.stance.foot_targets(foot_edges([wp.get("feet") for wp in raw]))
+        for side in sides:
+            feet_stance[side]["heel"] = 0.0
+        spec = {side: {} for side in sides}
+        feet_current = feet_stance
+        wps[0]["com_xy"] = self.stance_solution.com_xy.copy()
+        wps[0]["heel"] = {side: 0.0 for side in sides}
+        current = self.stance_solution
+        for i in range(1, len(wps)):
+            if not raw[i].get("feet_planted", False):
+                if not np.allclose(wps[i]["q"], current.q, atol=1e-9):
+                    break   # an unplanned move: later poses are not solved keyframes
+                wps[i]["com_xy"] = current.com_xy.copy()   # a hold of the solved pose
+                wps[i]["heel"] = {side: feet_current[side]["heel"] for side in sides}
+                continue
+            for side, change in (raw[i].get("feet") or {}).items():
+                spec[side].update({k: float(v) for k, v in change.items()})
+            feet_target = feet_from_spec(feet_stance, spec)
+            ratio = wps[i]["support_ratio"]
+            if ratio is None:
+                ratio = current.support_ratio
+            turn = max(abs(feet_target[s]["yaw"] - feet_current[s]["yaw"]) for s in sides)
+            nodes = max(8, int(np.ceil(np.degrees(turn) / 4.0)))   # <= 4 deg of foot turn per node
+            old_target = wps[i]["q"].copy()
+            alphas, path = self.stance.contact_path(
+                current, feet_current, old_target, feet_target, ratio, nodes=nodes,
+                joint_margin_rad=params.settings["stance"]["joint_margin_rad"])
+            end = path[-1]
+            for wp in wps[i:]:
+                inherited = np.isclose(wp["q"], old_target, atol=1e-12)
+                wp["q"][inherited] = end.q[inherited]
+            wps[i]["support_ratio"] = ratio
+            wps[i]["com_xy"] = end.com_xy.copy()
+            wps[i]["heel"] = {side: feet_target[side]["heel"] for side in sides}
+            heel_nodes = np.array([[(1 - a) * feet_current[side]["heel"] + a * feet_target[side]["heel"]
+                                    for side in sides] for a in alphas])
+            self.planted_paths[i] = {
+                "q": CubicSpline(alphas, np.array([n.q for n in path]), bc_type="clamped"),
+                "com": CubicSpline(alphas, np.array([n.com_xy for n in path]), bc_type="clamped"),
+                "alphas": alphas, "heel": heel_nodes, "solutions": path, "feet": feet_target,
+            }
+            current, feet_current = end, feet_target
+        self.stance.apply(self.stance_solution)
 
     def _build_waypoints(self, params):
         raw_waypoints = params.settings.get("waypoints")
@@ -528,21 +624,29 @@ class WholeBodyShotPutController:
 
         # 1. Reference trajectory generation
         current_support_ratio = None if self.trajectory_waypoints else 0.5
+        com_ref_xy = None   # set when following solved (stance / feet-planted) keyframes
+        com_ref_vel = np.zeros(2)
+        heel_now = {"left": 0.0, "right": 0.0}
         if params.holds_initial_pose:
             q_des = self.q_cocked
             dq_des = np.zeros(self.nu)
             if self.trajectory_waypoints:
                 current_support_ratio = self.trajectory_waypoints[0].get("support_ratio", None)
+            if self.stance_solution is not None:
+                com_ref_xy = self.stance_solution.com_xy
         elif self.trajectory_waypoints:
             wps = self.trajectory_waypoints
             if t <= wps[0]["time_s"]:
                 q_des = self.q_cocked
                 dq_des = np.zeros(self.nu)
                 current_support_ratio = wps[0].get("support_ratio", None)
+                com_ref_xy = wps[0].get("com_xy")
             elif t >= wps[-1]["time_s"]:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
                 current_support_ratio = wps[-1].get("support_ratio", None)
+                com_ref_xy = wps[-1].get("com_xy")
+                heel_now = wps[-1].get("heel", heel_now)
             else:
                 q_des = wps[-1]["q"]
                 dq_des = wps[-1]["v"]
@@ -552,12 +656,25 @@ class WholeBodyShotPutController:
                     if w0["time_s"] <= t <= w1["time_s"]:
                         duration = w1["time_s"] - w0["time_s"]
                         elapsed = t - w0["time_s"]
-                        q_des, dq_des = self._eval_quintic(
-                            w0["q"], w0["v"], w0["a"],
-                            w1["q"], w1["v"], w1["a"],
-                            duration, elapsed
-                        )
-                        s_r = elapsed / max(duration, 1e-4)
+                        path = self.planted_paths.get(i + 1)
+                        if path is not None:
+                            s_r, ds_dt = self._min_jerk(elapsed / max(duration, 1e-4), duration)
+                            q_des = path["q"](s_r)
+                            dq_des = path["q"](s_r, 1) * ds_dt
+                            com_ref_xy = path["com"](s_r)
+                            com_ref_vel = path["com"](s_r, 1) * ds_dt
+                            heel_now = {side: float(np.interp(s_r, path["alphas"], path["heel"][:, j]))
+                                        for j, side in enumerate(("left", "right"))}
+                        else:
+                            q_des, dq_des = self._eval_quintic(
+                                w0["q"], w0["v"], w0["a"],
+                                w1["q"], w1["v"], w1["a"],
+                                duration, elapsed
+                            )
+                            s_r = elapsed / max(duration, 1e-4)
+                            if "com_xy" in w0 and "com_xy" in w1:
+                                com_ref_xy = (1.0 - s_r) * w0["com_xy"] + s_r * w1["com_xy"]
+                                heel_now = w1.get("heel", heel_now)
                         sr0 = w0.get("support_ratio", None)
                         sr1 = w1.get("support_ratio", None)
                         if sr0 is not None and sr1 is not None:
@@ -617,7 +734,7 @@ class WholeBodyShotPutController:
                 q_des[index] = self._opening_start_q[index] + poly * delta
                 dq_des[index] = dpoly * delta
 
-        carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
+        carrying_shot = self._shot_in_hand()
         # 3. Whole-body Center of Mass (CoM) and gravity compensation
         wb_com = self.kinematics.get_whole_body_com(include_shot=carrying_shot)
         if carrying_shot != getattr(self, "_was_carrying_shot", carrying_shot) or self.prev_wb_com is None or t <= 0.0:
@@ -638,10 +755,12 @@ class WholeBodyShotPutController:
             tau_ff[3] = bias_all[3]
             tau_ff[7] = bias_all[7]
             tau_ff[9] = bias_all[9]
+        elif self.stance_solution is not None and com_ref_xy is not None:
+            # Solved keyframes: closed-form contact-consistent statics with each foot's
+            # load at its real support point (mid-sole, or toe edge with the heel up).
+            tau_ff, _ = self.stance.static_contact_torques(include_shot=carrying_shot, heel=heel_now)
         else:
             left_contact = params.settings.get("initial_base", {}).get("left_contact_mode", "flat")
-            if self.stance_solution is not None:
-                left_contact = "flat"   # the stance solve placed both soles flat
             tau_ff = self.dynamics.compute_contact_consistent_static_torques(
                 support_ratio=current_support_ratio,
                 include_shot=carrying_shot,
@@ -652,11 +771,41 @@ class WholeBodyShotPutController:
         # kp corrects angle error; kd corrects speed error; tau_ff offsets load.
         # This is joint tracking plus a balance heuristic, not a contact-force QP.
         tau = self.kp * (q_des - q) + self.kd * (dq_des - dq) + tau_ff
+        # Diagnostics only: the parts of the last command (feedforward, joint PD, balance).
+        self.last_torque_terms = {"ff": tau_ff.copy(), "pd": tau - tau_ff, "q_des": np.array(q_des, copy=True)}
 
-        if params.mode != "pelvis_supported":
+        if params.mode != "pelvis_supported" and self.stance_solution is not None and com_ref_xy is not None:
+            # Following solved keyframes: CoM position/velocity feedback about the
+            # planned CoM, applied through each foot's ankle in that foot's own frame.
+            # An ankle can only move its centre of pressure in proportion to the load
+            # on that foot, so the feedback is split by the planned weight share
+            # (and a foot on an edge, which cannot move its CoP, gets none). Equal
+            # shares reproduce the full gain on each foot. The other foot is NOT
+            # scaled up to make up for a foot on its edge: its ankle torque must stay
+            # within what its own load can hold, or that foot tips onto its edge.
             balance = self.control_settings["balance"]
-            lf_pos = self.data.xpos[self.kinematics.left_foot_body_id]
-            rf_pos = self.data.xpos[self.kinematics.right_foot_body_id]
+            err = wb_com[:2] - np.asarray(com_ref_xy)
+            err_vel = wb_vel[:2] - com_ref_vel
+            left_share = 0.5 if current_support_ratio is None else float(np.clip(current_support_ratio, 0.0, 1.0))
+            share = {side: (left_share if side == "left" else 1.0 - left_share)
+                     * (1.0 - self.stance.toe_load_blend(heel_now[side])) for side in ("left", "right")}
+            for side, (pitch_i, roll_i) in (("left", (4, 5)), ("right", (10, 11))):
+                flat = 2.0 * share[side]
+                rot = self.stance.foot_rotation(side)[:2, :2]
+                e_f, v_f = rot.T @ err, rot.T @ err_vel
+                tau[pitch_i] += flat * (balance["standing_sagittal"]["kp"] * e_f[0]
+                                        + balance["standing_sagittal"]["kd"] * v_f[0])
+                tau[roll_i] -= flat * (balance["ankle_roll"]["kp"] * e_f[1]
+                                       + balance["ankle_roll"]["kd"] * v_f[1])
+        elif params.mode != "pelvis_supported":
+            balance = self.control_settings["balance"]
+            if self.stance_solution is not None:
+                # Solved keyframes place the CoM between sole centres, not ankle joints.
+                lf_pos = self.stance.sole_center_world("left")
+                rf_pos = self.stance.sole_center_world("right")
+            else:
+                lf_pos = self.data.xpos[self.kinematics.left_foot_body_id]
+                rf_pos = self.data.xpos[self.kinematics.right_foot_body_id]
 
             if self.trajectory_waypoints:
                 pelvis_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
@@ -686,12 +835,6 @@ class WholeBodyShotPutController:
                     + balance["glide_right_support_weight"] * rf_pos[0])
                 ref_x = support_x + params.glide_forward_lean_offset_m * cos_y
                 ref_y = 0.5 * (lf_pos[1] + rf_pos[1]) + params.glide_forward_lean_offset_m * sin_y
-            elif self.stance_solution is not None and (
-                    params.holds_initial_pose
-                    or (self.trajectory_waypoints and t <= self.trajectory_waypoints[0]["time_s"])):
-                # A solved stance is already balanced: hold its CoM exactly, with
-                # no ankle-midpoint or forward-offset heuristics.
-                ref_x, ref_y = self.stance_solution.com_xy
             elif self.trajectory_waypoints:
                 if current_support_ratio is not None:
                     alpha = float(np.clip(current_support_ratio, 0.0, 1.0))
@@ -745,6 +888,7 @@ class WholeBodyShotPutController:
             tau[2] += tau_hip_roll
             tau[8] += tau_hip_roll
 
+        self.last_torque_terms["balance"] = tau - self.last_torque_terms["ff"] - self.last_torque_terms["pd"]
         # 5. Enforce actuator torque limits (`ctrlrange`) and advance MuJoCo step
         self.data.ctrl[:] = np.clip(
             tau,

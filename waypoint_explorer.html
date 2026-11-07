@@ -890,6 +890,8 @@
       margin-right: 4px;
     }
     .support-manual-pill { display: inline-flex; align-items: center; gap: 3px; }
+    .planted-pill { cursor: pointer; font: inherit; color: var(--text-subtle); }
+    .planted-pill.on { color: #047857; background: #ecfdf5; border-color: #a7f3d0; font-weight: 700; }
     .pill-x {
       border: none; background: none; cursor: pointer; padding: 0 2px;
       font-size: 11px; line-height: 1; color: var(--text-muted);
@@ -897,17 +899,22 @@
     .pill-x:hover { color: #e11d48; }
     .wp-stance-yaw-row {
       display: flex;
+      flex-wrap: wrap;
       gap: 4px;
       margin-bottom: 6px;
       font-size: 9.5px;
     }
     .stance-pill {
+      white-space: nowrap;
       flex: 1;
       padding: 2px 4px;
       background: #f8fafc;
       border: 1px solid #e2e8f0;
       border-radius: 4px;
       text-align: center;
+      color: var(--text-muted);
+    }
+    .stance-pill.unsolved-pill strong {
       color: var(--text-muted);
     }
     .stance-pill strong {
@@ -1518,7 +1525,7 @@
       { id: 16, name: "left_shoulder_yaw_joint", label: "L Shoulder Yaw", category: "arms", side: "left", axis: "[0,0,1]", min: -2.66, max: 3.01, default: 0.0 },
       { id: 17, name: "left_elbow_joint", label: "L Elbow", category: "arms", side: "left", axis: "[0,1,0]", min: -0.95, max: 3.18, default: 0.0 },
       { id: 18, name: "left_wrist_roll_joint", label: "L Wrist Roll", category: "arms", side: "left", axis: "[1,0,0]", min: -3.01, max: 2.75, default: 0.0 },
-      { id: 19, name: "left_wrist_pitch_joint", label: "L Wrist Pitch", category: "arms", side: "left", axis: "[0,4625", max: 0.4625, default: 0.0 },
+      { id: 19, name: "left_wrist_pitch_joint", label: "L Wrist Pitch", category: "arms", side: "left", axis: "[0,1,0]", min: -0.4625, max: 0.4625, default: 0.0 },
       { id: 20, name: "left_wrist_yaw_joint", label: "L Wrist Yaw", category: "arms", side: "left", axis: "[0,0,1]", min: -1.27, max: 1.27, default: 0.0 },
 
       // Left Hand (21-32)
@@ -1541,7 +1548,7 @@
       { id: 35, name: "right_shoulder_yaw_joint", label: "R Shoulder Yaw", category: "arms", side: "right", axis: "[0,0,1]", min: -3.01, max: 2.66, default: 0.0 },
       { id: 36, name: "right_elbow_joint", label: "R Elbow", category: "arms", side: "right", axis: "[0,1,0]", min: -0.95, max: 3.18, default: 0.0 },
       { id: 37, name: "right_wrist_roll_joint", label: "R Wrist Roll", category: "arms", side: "right", axis: "[1,0,0]", min: -2.75, max: 3.01, default: 0.0 },
-      { id: 38, name: "right_wrist_pitch_joint", label: "R Wrist Pitch", category: "arms", side: "right", axis: "[0,4625", max: 0.4625, default: 0.0 },
+      { id: 38, name: "right_wrist_pitch_joint", label: "R Wrist Pitch", category: "arms", side: "right", axis: "[0,1,0]", min: -0.4625, max: 0.4625, default: 0.0 },
       { id: 39, name: "right_wrist_yaw_joint", label: "R Wrist Yaw", category: "arms", side: "right", axis: "[0,0,1]", min: -1.27, max: 1.27, default: 0.0 },
 
       // Right Hand (40-51)
@@ -2110,20 +2117,11 @@
         // alpha = 1.0 -> 100% Left; alpha = 0.0 -> 100% Right
         const leftPct = Math.round(supRatio * 100);
 
-        // Kinematic Pelvis & Torso World Yaw
-        const baseYaw = (currentConfig.initial_base && currentConfig.initial_base.right_foot_yaw_rad !== undefined)
-          ? Number(currentConfig.initial_base.right_foot_yaw_rad)
-          : ((currentConfig.initial_base && currentConfig.initial_base.pelvis_yaw_rad !== undefined)
-              ? Number(currentConfig.initial_base.pelvis_yaw_rad)
-              : -1.5707963267948966);
-        const qR0 = (resolved[0] && resolved[0]["right_hip_yaw_joint"]) ? resolved[0]["right_hip_yaw_joint"].val : -0.7854;
-        const qR = (resolved[idx] && resolved[idx]["right_hip_yaw_joint"]) ? resolved[idx]["right_hip_yaw_joint"].val : qR0;
-        const qTorso = (resolved[idx] && resolved[idx]["torso_joint"]) ? resolved[idx]["torso_joint"].val : 0.0;
-
-        const estPelvisYawRad = baseYaw - (qR - qR0);
-        const estTorsoYawRad = estPelvisYawRad + qTorso;
-        const estPelvisYawDeg = estPelvisYawRad * 180.0 / Math.PI;
-        const estTorsoYawDeg = estTorsoYawRad * 180.0 / Math.PI;
+        // World yaws come from the stance solver (python -m src.stance --write-turn writes
+        // a read-only "solved" entry per waypoint). They depend on the balance solve, so
+        // the explorer does not guess them: a waypoint without "solved" shows a dash.
+        const solved = wp.solved || null;
+        const fmtYaw = (v) => (v === undefined || v === null) ? "—" : `${Number(v).toFixed(1)}°`;
 
         headHtml += `<th id="wp-col-${idx}">
           <div class="wp-header-card">
@@ -2143,10 +2141,17 @@
               <input type="number" class="wp-dur-input" step="0.05" min="0.01" value="${dur.toFixed(2)}" data-wp-index="${idx}" title="Duration in seconds" />
             </div>
 
-            <div class="wp-stance-yaw-row" title="World Frame Orientation: Pelvis rotation (from right hip pivot) and Upper Torso rotation">
-              <span class="stance-pill" title="Estimated Pelvis World Yaw (0° = facing toe board)">Pelvis: <strong>${estPelvisYawDeg.toFixed(1)}°</strong></span>
-              <span class="stance-pill" title="Estimated Torso World Yaw (0° = chest facing toe board)">Torso: <strong>${estTorsoYawDeg.toFixed(1)}°</strong></span>
-              ${isAutoSupport ? '' : `<span class="stance-pill support-manual-pill" title="Manual support_ratio from the JSON: left-foot weight share. Click × to return to adaptive.">L ${leftPct}% <button class="pill-x" onclick="resetSupportToAuto(${idx})" title="Return to adaptive">×</button></span>`}
+            <div class="wp-stance-yaw-row" title="World yaw from the stance solve (0° = facing the sector)">
+              <span class="stance-pill ${solved ? '' : 'unsolved-pill'}" title="${solved ? 'Solved pelvis world yaw (0° = facing the sector)' : 'Not solved: written by python -m src.stance --write-turn'}">Pelvis: <strong>${fmtYaw(solved && solved.pelvis_yaw_deg)}</strong></span>
+              <span class="stance-pill ${solved ? '' : 'unsolved-pill'}" title="${solved ? 'Solved chest (torso link) world yaw' : 'Not solved'}">Chest: <strong>${fmtYaw(solved && solved.chest_yaw_deg)}</strong></span>
+              ${solved ? `<span class="stance-pill" title="Solved foot world yaws, left / right">Feet: <strong>${fmtYaw(solved.left_foot_yaw_deg)} / ${fmtYaw(solved.right_foot_yaw_deg)}</strong></span>` : ''}
+              ${Object.entries(wp.feet || {}).map(([side, f]) => {
+                  const lift = f.toe_deg !== undefined ? `toe ${f.toe_deg}°` : `heel ${f.heel_deg || 0}°`;
+                  const edge = f.toe_deg !== undefined ? 'heel edge, toe lifted' : 'toe edge, heel lifted';
+                  return `<span class="stance-pill" title="feet.${side}: foot turned ${f.turn_deg || 0} deg about its ${edge} (relative to the stance)">${side[0].toUpperCase()} ${f.turn_deg || 0}° · ${lift}</span>`;
+                }).join('')}
+              ${idx === 0 ? '' : `<button class="stance-pill planted-pill ${wp.feet_planted ? 'on' : ''}" onclick="toggleFeetPlanted(${idx})" title="feet_planted: move into this pose with both feet kept planted (needs the stance solve). Click to toggle.">Planted</button>`}
+              ${isAutoSupport ? '' : `<span class="stance-pill support-manual-pill" title="${wp.feet_planted ? 'Left-foot weight share this planted pose is solved for' : 'Manual support_ratio from the JSON: left-foot weight share'}. Click × to return to adaptive.">L ${leftPct}% <button class="pill-x" onclick="resetSupportToAuto(${idx})" title="Return to adaptive">×</button></span>`}
             </div>
 
             <div class="wp-actions">
@@ -2322,6 +2327,13 @@
       });
     }
 
+    window.toggleFeetPlanted = function(idx) {
+      const wp = currentConfig.waypoints[idx];
+      if (!wp) return;
+      if (wp.feet_planted) delete wp.feet_planted; else wp.feet_planted = true;
+      renderApp();
+    };
+
     window.resetSupportToAuto = function(idx) {
       const wp = currentConfig.waypoints[idx];
       if (!wp) return;
@@ -2387,6 +2399,7 @@
 
       const wp = currentConfig.waypoints[wpIndex];
       if (!wp.posture) wp.posture = {};
+      if (wp.posture[jointName] !== rounded) delete wp.solved;   // the solved yaws no longer apply
       wp.posture[jointName] = rounded;
 
       document.getElementById("popRadInput").value = rounded.toFixed(3);
@@ -2441,6 +2454,7 @@
       const wp = currentConfig.waypoints[wpIndex];
       if (wp.posture && jointName in wp.posture) {
         delete wp.posture[jointName];
+        delete wp.solved;
         renderApp();
         closePopover();
       }
@@ -2500,6 +2514,9 @@
         transition_duration_s: 0.25,
         posture: newPosture
       };
+      if (waypoints[idx].feet_planted) {
+        newWp.feet_planted = true;
+      }
       if (waypoints[idx].support_ratio !== undefined) {
         newWp.support_ratio = waypoints[idx].support_ratio;
       }
@@ -2621,7 +2638,26 @@
       showToast(`Viewing offline template: ${path}`, "info");
     }
 
+    // Joint values outside the robot's real limits (official H1-2 URDF), as readable strings.
+    function findLimitViolations(config) {
+      const out = [];
+      (config.waypoints || []).forEach((wp, i) => {
+        Object.entries(wp.posture || {}).forEach(([name, val]) => {
+          const j = ROBOT_JOINTS.find(x => x.name === name);
+          if (j && (val < j.min - 1e-9 || val > j.max + 1e-9)) {
+            out.push(`#${i + 1} ${name} = ${val} (limit [${j.min}, ${j.max}])`);
+          }
+        });
+      });
+      return out;
+    }
+
     async function saveCurrentConfig() {
+      const violations = findLimitViolations(currentConfig);
+      if (violations.length) {
+        showToast(`Not saved: ${violations.length} joint value(s) outside the robot's limits. ${violations.slice(0, 3).join("; ")}`, "error");
+        return;
+      }
       const jsonStr = JSON.stringify(currentConfig, null, 2);
 
       if (isServerConnected) {
