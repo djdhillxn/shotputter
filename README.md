@@ -13,22 +13,28 @@ and all joints share the same push timing. Develop the movement before spending 
 
 This guide uses your **second, glide-specific transcript** as the movement reference. The earlier transcript is excluded. The roadmap distinguishes existing features from proposed development. -->
 
-The shot now uses physical hand/robot contact throughout. The default is **7.26 kg, 110 mm diameter**, with a palm-up starting grip. There is no ball-to-wrist weld. Read [the contact model and validation notes](docs/shot_contact.md) before interpreting old distance results: previous reports used a welded ball and are historical.
+<!-- The shot now uses physical hand/robot contact throughout. The default is **7.26 kg, 110 mm diameter**, with a palm-up starting grip. There is no ball-to-wrist weld. Read [the contact model and validation notes](docs/shot_contact.md) before interpreting old distance results: previous reports used a welded ball and are historical. -->
 
 ## The Setup
 
 <!-- From `hwlatexspace`, create the environment once and activate it: -->
-
+For the code, we have,
 ```bash
 git clone https://github.com/djdhillxn/shotputter
 cd shotputter
 conda env create --file environment.yml
 conda activate shotputter
 ```
-
-`environment.yml` installs the pinned packages from `requirements.txt`.
-All commands below run from this folder with the environment active.
-
+where `environment.yml` installs packages from `requirements.txt`, 
+in a new conda environment `shotputter` which is what we use to run
+commands from the project root directory.
+<!-- `environment.yml` installs the pinned packages from `requirements.txt`.
+All commands below run from this folder with the environment active. -->
+For programmatically defining the forward kinematics, the shot, 
+the shotput arena, and more, we follow the Unifed Robot Description Format (URDF)
+by developing the XML file
+[assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml). 
+<!-- describing the machine and throwing arena. -->
 ## The Standing Technique
 
 This technique, the standing technique, will be our baseline. 
@@ -73,6 +79,8 @@ We describe in rigorous detail about the humanoid and its joints here in the
 
 <!-- | [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing | -->
 
+## 
+
 ## The Prior Inputs
 
 We make use of the helpful visualizer
@@ -102,7 +110,7 @@ hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/pha
 
 
 <!-- Both XML and Python are necessary. ** -->
-We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) describing the machine and throwing arena.
+<!-- We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) describing the machine and throwing arena. -->
 <!-- Python decides how it moves over time. -->
 <!-- The runner loads [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml), which contains its **own robot definition**.  -->
 <!-- It does not include `h1_2_description/h1_2.xml`. Editing that other XML does not change this scene. -->
