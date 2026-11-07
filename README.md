@@ -73,6 +73,13 @@ We describe in rigorous detail about the humanoid and its joints here in the
 
 <!-- | [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing | -->
 
+## The Prior Inputs
+
+We make use of the helpful visualizer
+<https://guillaumemingant.github.io/ERMINE-Robot_Viewer/>,
+to set prior values for our robot for key positions like the initial stance, the release position,
+and several intermediate positions.
+
 <!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
 ## The Throwing Arena
 
