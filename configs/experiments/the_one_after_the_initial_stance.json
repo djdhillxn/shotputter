@@ -4,8 +4,8 @@
   "start_pose": {
     "planted_foot": "left",
     "planted_foot_xy_m": [
-      0.6,
-      -0.15
+      0.73,
+      0.23
     ],
     "planted_foot_heading_deg": -20.0,
     "other_foot": "toe"
