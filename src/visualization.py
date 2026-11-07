@@ -190,6 +190,9 @@ class Playback:
             if start_t > 0:
                 advance_to_time(self.ctrl, self.params, start_t)
 
+            from .stance import store_solved_for_run
+            store_solved_for_run(self.ctrl, new_params, self.config_source, self.cli_overrides)
+
             if self.watcher:
                 self.watcher.refresh_tracked_files()
 

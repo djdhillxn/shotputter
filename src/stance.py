@@ -923,6 +923,102 @@ def solved_summary(ctrl, solution):
     return out
 
 
+def solved_entries(ctrl):
+    """One read-only "solved" entry per waypoint, after ctrl.reset(params) (not hold/preview).
+
+    Every entry has "posture": all 51 actuated joints (rad) the controller actually
+    targets at that waypoint, with inherited values filled in. "stance_solved" says
+    whether that posture came out of the stance solve: waypoint 0's balanced start, a
+    "feet_planted" waypoint (end of its contact path), or a hold of such a pose. Those
+    also carry the world yaws, left-foot share and floating base ("base_pos" [x, y, z] m,
+    "base_quat" [w, x, y, z]). Other waypoints (after the first unplanned move) are not
+    solved: their posture is just the raw targets resolved over earlier waypoints."""
+    wps = ctrl.trajectory_waypoints or []
+    paths = getattr(ctrl, "planted_paths", {}) or {}
+    saved_qpos, saved_qvel = ctrl.data.qpos.copy(), ctrl.data.qvel.copy()
+    current = ctrl.stance_solution
+    entries = []
+    for i, wp in enumerate(wps):
+        if i == 0:
+            solution = current
+        elif i in paths:
+            solution = current = paths[i]["solutions"][-1]
+        elif current is not None and "com_xy" in wp:
+            solution = current   # a hold of the last solved pose
+        else:
+            solution = current = None
+        q = solution.q if solution is not None else wp["q"]
+        posture = {name: round(float(q[j]), 4) for j, name in enumerate(ctrl.joint_names)}
+        if solution is None:
+            entries.append({"stance_solved": False, "posture": posture})
+            continue
+        entry = {"stance_solved": True, **solved_summary(ctrl, solution)}
+        entry["base_pos"] = [round(float(v), 4) for v in solution.base_qpos[0:3]]
+        entry["base_quat"] = [round(float(v), 5) for v in solution.base_qpos[3:7]]
+        entry["posture"] = posture
+        entries.append(entry)
+    ctrl.data.qpos[:], ctrl.data.qvel[:] = saved_qpos, saved_qvel   # leave the simulation as it was
+    mujoco.mj_forward(ctrl.model, ctrl.data)
+    return entries
+
+
+def write_solved(config_path, ctrl=None, model=None):
+    """Store every waypoint's "solved" entry (see solved_entries) in a config file.
+
+    Only the "solved" keys change; the raw waypoints are left as written. Pass a ctrl
+    that was just reset() from this same file without hold/preview/--set overrides to
+    reuse its solve; otherwise the file is re-solved on a fresh MjData (~30 s).
+    Returns True when the file changed (it is not rewritten when nothing changed)."""
+    import json
+    from pathlib import Path
+
+    from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
+
+    path = Path(config_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not raw.get("waypoints"):
+        return False
+    if ctrl is None:
+        if model is None:
+            model = mujoco.MjModel.from_xml_path(str(Path(__file__).resolve().parents[1] / "assets/h1_2_shotput_scene.xml"))
+        ctrl = WholeBodyShotPutController(model, mujoco.MjData(model))
+        params = ThrowTrajectoryParams.from_config(path)
+        params.settings["run"].update(hold_pose=False, preview=False)   # plan every waypoint, not just the start
+        ctrl.reset(params)
+    entries = solved_entries(ctrl)
+    if len(entries) != len(raw["waypoints"]):
+        raise ValueError(f"{path}: {len(raw['waypoints'])} waypoints in the file, {len(entries)} resolved")
+    for wp, entry in zip(raw["waypoints"], entries):
+        wp["solved"] = entry
+    text = json.dumps(raw, indent=2) + "\n"
+    if text == path.read_text(encoding="utf-8"):
+        return False
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def store_solved_for_run(ctrl, params, config_source, cli_overrides=None):
+    """Called by run_shotput (start and hot-reload) right after ctrl.reset(params): keep
+    the config file's "solved" entries in step with the solve this run just did. Skipped
+    when the run was changed from the command line (hold/preview only plan waypoint 0;
+    --set changes parameters), since the file would then get numbers it does not produce."""
+    from pathlib import Path
+    if config_source is None or Path(str(config_source)).suffix != ".json" or not Path(str(config_source)).is_file():
+        return
+    overrides = cli_overrides or {}
+    if params.holds_initial_pose or overrides.get("set"):
+        print(f"[solved] Not updating {Path(str(config_source)).name}: hold/preview/--set run. "
+              f"Use: python -m src.stance {config_source} --write-solved")
+        return
+    try:
+        changed = write_solved(config_source, ctrl=ctrl)
+    except Exception as error:   # never stop a simulation over this bookkeeping
+        print(f"[solved] Could not store solved postures: {error}")
+        return
+    if changed:
+        print(f"[solved] Stored every waypoint's solved posture (all joints) in {config_source}")
+
+
 def insert_turn(config, waypoints, start_hold_s=1.0, solved=None):
     """Put generated turn waypoints right after waypoint 0 of a raw config dict,
     replacing earlier generated ones (names starting with TURN_PREFIX). Other
@@ -951,7 +1047,13 @@ if __name__ == "__main__":
     parser.add_argument("config", nargs="?", default=str(root / "configs/experiments/the_standing_technique.json"))
     parser.add_argument("--write-turn", action="store_true",
                         help="Write the turn-to-the-sector waypoints into the config, after waypoint 0")
+    parser.add_argument("--write-solved", action="store_true",
+                        help="Store every waypoint's solved posture (all 51 joints) in the config's \"solved\" entries")
     args = parser.parse_args()
+    if args.write_solved and not args.write_turn:
+        changed = write_solved(args.config)
+        print(f"{'Updated' if changed else 'Unchanged'}: solved postures in {args.config}")
+        raise SystemExit(0)
 
     model = mujoco.MjModel.from_xml_path(str(root / "assets/h1_2_shotput_scene.xml"))
     data = mujoco.MjData(model)
@@ -976,3 +1078,5 @@ if __name__ == "__main__":
                              solved=solved_summary(ctrl, ctrl.stance_solution))
         path.write_text(json.dumps(config, indent=2) + "\n")
         print(f"Wrote {len(waypoints)} turn waypoints into {path} after waypoint 0")
+        write_solved(path)
+        print(f"Stored solved postures (all joints) for every waypoint in {path}")
