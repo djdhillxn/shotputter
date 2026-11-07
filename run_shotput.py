@@ -40,6 +40,7 @@ from src.trajectory_optimizer import ShotPutTrajectoryOptimizer
 
 from src.configuration import MODES, apply_cli_overrides, save_resolved_config
 from src.experiments import inspect_state, params_for_mode, save_rollout
+from src.stance import store_solved_for_run
 from src.visualization import render_inspection_sequence, run_viewer
 
 
@@ -745,6 +746,8 @@ def main():
         output_dir = prepare_output_dir(args.output_dir, name, args.overwrite)
     except ValueError as error:
         parser.error(str(error))
+    if args.config:
+        store_solved_for_run(ctrl, params, args.config, cli_overrides)
     print(f"Results: {output_dir}")
     save_run_info(output_dir, args.config or mode)
     if mode == "compare":
