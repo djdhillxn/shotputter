@@ -80,6 +80,9 @@ We make use of the helpful visualizer
 to set prior values for our robot for key positions like the initial stance, the release position,
 and several intermediate positions.
 
+<img src="./assets/the_keyframes/the_initial_stance.png" width="50%"/>
+<img src="./assets/the_keyframes/the_release_position.png" width="50%"/>
+
 <!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
 ## The Throwing Arena
 
