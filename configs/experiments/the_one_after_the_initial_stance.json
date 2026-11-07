@@ -1,0 +1,123 @@
+{
+  "extends": "../base.json",
+  "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
+  "controller": {
+    "balance": {
+      "neutral_forward_offset_m": 0
+    }
+  },
+  "parameters": {
+    "initial_pelvis_x_m": -0.2
+  },
+  "initial_base": {
+    "pelvis_y_m": 0,
+    "pelvis_yaw_rad": -0.3490658503988659,
+    "height_offset_m": 0,
+    "align_foot": "left",
+    "ground_datum": "left_foot",
+    "right_foot_pos": [
+      0.6,
+      -0.15,
+      0.045
+    ],
+    "right_foot_yaw_rad": -0.3490658503988659
+  },
+  "waypoints": [
+    {
+      "name": "the_intermediate_one",
+      "hold_duration_s": 1,
+      "posture": {
+        "left_hip_yaw_joint": 0.17,
+        "left_hip_pitch_joint": -0.65,
+        "left_hip_roll_joint": 0.22,
+        "left_knee_joint": 0.42,
+        "left_ankle_pitch_joint": 0.25,
+        "left_ankle_roll_joint": -0.17,
+        "right_hip_yaw_joint": 0.43,
+        "right_hip_pitch_joint": 0.77,
+        "right_hip_roll_joint": -0.17,
+        "right_knee_joint": -0.12,
+        "right_ankle_pitch_joint": 0.03,
+        "right_ankle_roll_joint": -0.26,
+        "torso_joint": 0.15,
+        "left_shoulder_pitch_joint": -1.56,
+        "left_shoulder_roll_joint": 0.34,
+        "left_shoulder_yaw_joint": -0.06,
+        "left_elbow_joint": 1.28,
+        "left_wrist_roll_joint": 0.0,
+        "left_wrist_pitch_joint": 0.0,
+        "left_wrist_yaw_joint": 0.0,
+        "right_shoulder_pitch_joint": -1.11,
+        "right_shoulder_roll_joint": -1.05,
+        "right_shoulder_yaw_joint": 0.25,
+        "right_elbow_joint": -0.69,
+        "right_wrist_roll_joint": -1.2,
+        "right_wrist_pitch_joint": -0.46,
+        "right_wrist_yaw_joint": -1.06
+      },
+      "solved": {
+        "stance_solved": false,
+        "posture": {
+          "left_hip_yaw_joint": 0.17,
+          "left_hip_pitch_joint": -0.65,
+          "left_hip_roll_joint": 0.22,
+          "left_knee_joint": 0.42,
+          "left_ankle_pitch_joint": 0.25,
+          "left_ankle_roll_joint": -0.17,
+          "right_hip_yaw_joint": 0.43,
+          "right_hip_pitch_joint": 0.77,
+          "right_hip_roll_joint": -0.17,
+          "right_knee_joint": -0.12,
+          "right_ankle_pitch_joint": 0.03,
+          "right_ankle_roll_joint": -0.26,
+          "torso_joint": 0.15,
+          "left_shoulder_pitch_joint": -1.56,
+          "left_shoulder_roll_joint": 0.34,
+          "left_shoulder_yaw_joint": -0.06,
+          "left_elbow_joint": 1.28,
+          "left_wrist_roll_joint": 0.0,
+          "left_wrist_pitch_joint": 0.0,
+          "left_wrist_yaw_joint": 0.0,
+          "right_shoulder_pitch_joint": -1.11,
+          "right_shoulder_roll_joint": -1.05,
+          "right_shoulder_yaw_joint": 0.25,
+          "right_elbow_joint": -0.69,
+          "right_wrist_roll_joint": -1.2,
+          "right_wrist_pitch_joint": -0.46,
+          "right_wrist_yaw_joint": -1.06,
+          "L_index_proximal_joint": 0.4,
+          "L_index_intermediate_joint": 0.4,
+          "L_middle_proximal_joint": 0.4,
+          "L_middle_intermediate_joint": 0.4,
+          "L_ring_proximal_joint": 0.4,
+          "L_ring_intermediate_joint": 0.4,
+          "L_pinky_proximal_joint": 0.4,
+          "L_pinky_intermediate_joint": 0.4,
+          "L_thumb_proximal_yaw_joint": 0.3,
+          "L_thumb_proximal_pitch_joint": 0.3,
+          "L_thumb_intermediate_joint": 0.3,
+          "L_thumb_distal_joint": 0.3,
+          "R_index_proximal_joint": 0.72,
+          "R_index_intermediate_joint": 0.72,
+          "R_middle_proximal_joint": 0.72,
+          "R_middle_intermediate_joint": 0.72,
+          "R_ring_proximal_joint": 0.72,
+          "R_ring_intermediate_joint": 0.72,
+          "R_pinky_proximal_joint": 0.72,
+          "R_pinky_intermediate_joint": 0.72,
+          "R_thumb_proximal_yaw_joint": 0.55,
+          "R_thumb_proximal_pitch_joint": 0.45,
+          "R_thumb_intermediate_joint": 0.45,
+          "R_thumb_distal_joint": 0.45
+        }
+      }
+    }
+  ],
+  "run": {
+    "duration_s": 2,
+    "paused": false,
+    "speed": 1,
+    "release_shot": false,
+    "camera_azimuth_deg": 45
+  }
+}
