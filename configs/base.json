@@ -39,15 +39,17 @@
   },
   "controller": "controller/default.json",
   "optimizer": "optimizer/glide_search.json",
-  "initial_base": {
-    "pelvis_y_m": 0.0,
-    "pelvis_yaw_rad": 0.0,
-    "height_offset_m": 0.0,
-    "align_foot": "auto",
-    "ground_datum": "pelvis",
-    "right_foot_pos": [-0.28, -0.15, 0.045],
-    "right_foot_yaw_rad": -1.5707963267948966,
-    "left_contact_mode": "flat"
+  "start_pose": {
+    "planted_foot": "none",
+    "planted_foot_xy_m": [-0.28, -0.15],
+    "planted_foot_heading_deg": -90.0,
+    "other_foot": "free",
+    "raise_m": 0.0,
+    "pelvis_placement": {
+      "y_m": 0.0,
+      "heading_deg": 0.0,
+      "lower_onto": "auto"
+    }
   },
   "postures": {
     "initial": {"right_wrist_roll_joint": 2.687094},
@@ -55,12 +57,12 @@
     "release": {},
     "recovery": {}
   },
-  "stance": {
-    "enabled": false,
-    "support_ratio": 0.5,
-    "stance_scale": 1.0,
-    "cradle_shot": true,
-    "joint_margin_rad": 0.06
+  "balance_solve": {
+    "on": false,
+    "left_foot_weight": 0.5,
+    "foot_spacing_scale": 1.0,
+    "shot_in_palm": true,
+    "leg_joint_margin_rad": 0.06
   },
   "waypoints": [],
   "run": {

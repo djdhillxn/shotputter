@@ -1,0 +1,20 @@
+{
+  "extends": "base.json",
+  "description": "Shared settings for the keyframe pose files (01_start_stance, 02_turned_load, 03_release, the_standing_technique). Each of those files only states what differs. See POSE_GUIDE.md.",
+  "controller": {
+    "balance": {
+      "neutral_forward_offset_m": 0.0
+    }
+  },
+  "start_pose": {
+    "planted_foot": "right",
+    "other_foot": "free"
+  },
+  "run": {
+    "duration_s": 2.0,
+    "paused": false,
+    "speed": 1.0,
+    "release_shot": false,
+    "camera_azimuth_deg": 45.0
+  }
+}

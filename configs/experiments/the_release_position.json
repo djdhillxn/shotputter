@@ -1,27 +1,19 @@
 {
-  "extends": "../base.json",
-  "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
-  "controller": {
-    "balance": {
-      "neutral_forward_offset_m": 0
-    }
-  },
-  "parameters": {
-    "initial_pelvis_x_m": -0.2
-  },
-  "initial_base": {
-    "pelvis_y_m": 0,
-    "pelvis_yaw_rad": -0.2617993877991494,
-    "height_offset_m": 0,
-    "align_foot": "lowest",
-    "ground_datum": "left_foot",
-    "left_contact_mode": "flat",
-    "right_foot_pos": [
+  "extends": "../keyframe_base.json",
+  "description": "Release (keyframe 3): the instant before the shot leaves the hand. Left foot planted flat at (0.69, 0.15) heading -15 deg, throwing arm extended. Footwork and upper body are close; the hand orientation is a rough estimate. The right foot hangs about 3 cm above the floor in this pose.",
+  "start_pose": {
+    "planted_foot": "left",
+    "planted_foot_xy_m": [
       0.69,
-      0.15,
-      0.045
+      0.15
     ],
-    "right_foot_yaw_rad": -0.2617993877991494
+    "planted_foot_heading_deg": -15.0,
+    "other_foot": "free"
+  },
+  "balance_solve": {
+    "on": false,
+    "left_foot_weight": 0.85,
+    "foot_spacing_scale": 1
   },
   "waypoints": [
     {
@@ -55,19 +47,63 @@
         "right_wrist_roll_joint": 0.52,
         "right_wrist_pitch_joint": -0.15,
         "right_wrist_yaw_joint": 0.16
+      },
+      "solved": {
+        "stance_solved": false,
+        "posture": {
+          "left_hip_yaw_joint": -0.43,
+          "left_hip_pitch_joint": -0.37,
+          "left_hip_roll_joint": 0.24,
+          "left_knee_joint": 0.24,
+          "left_ankle_pitch_joint": 0.11,
+          "left_ankle_roll_joint": -0.23,
+          "right_hip_yaw_joint": -0.43,
+          "right_hip_pitch_joint": 0.42,
+          "right_hip_roll_joint": -0.12,
+          "right_knee_joint": 0.46,
+          "right_ankle_pitch_joint": 0.2,
+          "right_ankle_roll_joint": -0.08,
+          "torso_joint": -0.04,
+          "left_shoulder_pitch_joint": -0.7,
+          "left_shoulder_roll_joint": 0.39,
+          "left_shoulder_yaw_joint": -0.27,
+          "left_elbow_joint": 1.29,
+          "left_wrist_roll_joint": -0.01,
+          "left_wrist_pitch_joint": -0.46,
+          "left_wrist_yaw_joint": -0.27,
+          "right_shoulder_pitch_joint": -1.76,
+          "right_shoulder_roll_joint": -0.35,
+          "right_shoulder_yaw_joint": -0.22,
+          "right_elbow_joint": 1.45,
+          "right_wrist_roll_joint": 0.52,
+          "right_wrist_pitch_joint": -0.15,
+          "right_wrist_yaw_joint": 0.16,
+          "L_index_proximal_joint": 0.4,
+          "L_index_intermediate_joint": 0.4,
+          "L_middle_proximal_joint": 0.4,
+          "L_middle_intermediate_joint": 0.4,
+          "L_ring_proximal_joint": 0.4,
+          "L_ring_intermediate_joint": 0.4,
+          "L_pinky_proximal_joint": 0.4,
+          "L_pinky_intermediate_joint": 0.4,
+          "L_thumb_proximal_yaw_joint": 0.3,
+          "L_thumb_proximal_pitch_joint": 0.3,
+          "L_thumb_intermediate_joint": 0.3,
+          "L_thumb_distal_joint": 0.3,
+          "R_index_proximal_joint": 0.72,
+          "R_index_intermediate_joint": 0.72,
+          "R_middle_proximal_joint": 0.72,
+          "R_middle_intermediate_joint": 0.72,
+          "R_ring_proximal_joint": 0.72,
+          "R_ring_intermediate_joint": 0.72,
+          "R_pinky_proximal_joint": 0.72,
+          "R_pinky_intermediate_joint": 0.72,
+          "R_thumb_proximal_yaw_joint": 0.55,
+          "R_thumb_proximal_pitch_joint": 0.45,
+          "R_thumb_intermediate_joint": 0.45,
+          "R_thumb_distal_joint": 0.45
+        }
       }
     }
-  ],
-  "run": {
-    "duration_s": 2,
-    "paused": false,
-    "speed": 1,
-    "release_shot": false,
-    "camera_azimuth_deg": 45
-  },
-  "stance": {
-    "enabled": false,
-    "support_ratio": 0.85,
-    "stance_scale": 1
-  }
+  ]
 }
