@@ -93,6 +93,115 @@ and several intermediate positions.
 <img src="./assets/the_keyframes/the_one_after_the_initial_stance.png" width="50%"/>
 <img src="./assets/the_keyframes/the_release_position.png" width="50%"/>
 
+## The Shot
+
+<!-- # Shot/hand contact model -->
+The scene uses a **7.26 kg shot with 110 mm diameter** (55 mm radius). World
+Athletics TR33.5 permits outdoor 7.260 kg shots from **110 to 130 mm** diameter;
+there are not just two allowed sizes. The smaller regulation diameter is used
+here. The equivalent uniform-sphere rotational inertia is
+`I = 2/5 m r² = 0.0087846 kg m²` about each axis. Equivalent bulk density is
+approximately 10,417 kg/m³; the gold rendering material is cosmetic, not a claim
+that the ball is solid brass. A real layered implement may have different inertia.
+
+Source: [World Athletics technical rules, TR33.4–33.5](https://worldathletics.org/download/download?filename=9bc01db7-f30e-4929-8888-c3db9016f3ed.pdf&urlslug=C1.1+%26+C2.1+-+Competition+Rules+%26+Technical+Rules).
+
+<!-- ### What was wrong -->
+### The mechanism that was wrong earlier on
+
+The old shot was welded to the wrist. Its collision mask excluded robot geometry,
+so even the hand's existing collision meshes could not push it back. The starting
+shot intersected several hand parts; the standing-technique starting pose also
+placed it inside the torso. A weld can preserve an impossible relative pose and
+cannot model a physical grasp. Historical plots and distance fixtures from that
+model are not evidence of contact-valid throws.
+
+
+### Current behavior
+
+- `assets/h1_2_shotput_scene.xml` defines mass, radius, inertia, collision masks,
+  friction and solver settings. Every visual robot mesh has a corresponding shot
+  collision surface, including the wrist shells and logo. MuJoCo uses convex
+  mesh collision hulls, which conservatively fill concavities. No invisible
+  enlarged hand or artificial shot attachment is added.
+- `src/shot_contact.py` fits the initial sphere near `right_hand_site`, checking
+  all robot surfaces and the floor. It rejects poses with no feasible placement
+  within 60 mm. Reset is the only code path that assigns the shot pose.
+- The default wrist roll/yaw now turns the palm upward. The standing-technique's
+  first shoulder-roll target changes from -0.158 to -0.65 rad to clear the torso;
+  other authored waypoints retain their targets. Arbitrary edited poses can
+  still be infeasible and will report an error.
+- Subsequent motion is driven by joint torques, gravity and MuJoCo contacts.
+  Hardware force limits remain unchanged. An unsupported ball is allowed to
+  slip or fall, including in `--hold` and with `run.release_shot: false`.
+- The scheduled release commands 80 ms of smooth finger opening. No shot
+  position, velocity, applied force or collision mask changes at release.
+  Actual separation is recorded when the shot is more than 1 mm from all
+  right-hand collision surfaces. Separation before opening is `grip_loss`.
+- The optional `pelvis_supported` fixture still exists, addressed by name.
+  It supports the pelvis, not the shot.
+
+
+### Numerical tolerance and failure handling
+
+MuJoCo uses compliant contact, not exact mathematical nonpenetration. The model
+uses a 0.5 ms nominal timestep, an elliptic friction cone, Newton solving,
+`solref="0.001 1"`, `solimp="0.99 0.9999 0.001 0.5 2"` and a 0.5 mm contact
+margin. The initial placement respects that margin to avoid an artificial
+repulsive impulse from spawning inside the contact layer. Friction coefficients
+are modeling assumptions, not experimentally calibrated hand/shot material data.
+
+Every accepted integration substep checks actual shot contact distances. The
+maximum permitted penetration is **1 mm**, including floor impacts. Motion
+speed sets an initial subdivision count (at most 2 mm estimated relative travel
+per collision query). Difficult steps retry at smaller timesteps, up to 64
+substeps. These retries integrate the same forces from the saved starting state;
+they never project the ball out of an overlap or synthesize momentum. Nonfinite
+states, MuJoCo warnings or unresolved contact violations reject the entire step.
+
+An interactive run then pauses on its last accepted state with an error. A
+headless run saves `contact_valid: false` and the reason, and exits unsuccessfully.
+The optimizer gives invalid contact, missing landings, early drops and robot
+recontact after separation the incomplete-result score. These evaluations still
+count toward the search budget. `no verified throw` means exactly that, even if
+a numerical best parameter set was saved. A contact-valid run is not necessarily
+a legal or successful athletic throw.
+
+See [MuJoCo contact modeling](https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters)
+and [collision detection](https://mujoco.readthedocs.io/en/stable/computation/index.html#collision-detection).
+The checks apply to the supplied runner/controller, including GUI, snapshots,
+hold, waypoints, comparisons and optimization. Loading the XML in a separate
+program retains collisions but does not run the Python placement/validity checks.
+Finite timesteps, convex collision approximations and uncalibrated materials do
+not establish perfect real-world contact fidelity for arbitrary motions.
+
+### Inspect and reproduce
+
+```bash
+# A contact-supported palm-up hold; inspect hand forces and separation status.
+python run_shotput.py --headless --mode balance --duration 1 \
+  --render --snapshot-times 0 0.5 1 --output-dir /tmp/shot-contact-hold
+
+# Interactive inspection on macOS; P to run, N for one nominal physics step.
+mjpython run_shotput.py --mode balance --paused
+
+# Contact regression tests and complete project suite.
+python -m unittest discover -s tests -p 'test_shot_contact.py' -v
+python -m unittest discover -s tests -v
+```
+
+`metrics.json` reports the shot dimensions, maximum total/robot penetration,
+validity/error, maximum substeps, opening-command time, actual separation time,
+release reason and subsequent robot contact. `telemetry.npz` adds per-step
+penetration maxima, hand contact counts and normal forces. Snapshots and viewer
+overlays report measured contact status. Old throw trajectories may lose the
+shot during their push and need subsequent motion/grasp tuning; the physics
+must expose that failure rather than keeping the ball attached artificially.
+
+
+<!-- we now have finished talking about the shot/hand contact model and everything related to it 
+that was earlier present in the shot_contact.md file -->
+
 ## The Throw Optimization
 
 The keyframes are priors, not a motion: followed directly, the shot slides off the palm, the
@@ -159,65 +268,6 @@ optimizer plans up to 5.2–5.3 m, but those plans could not yet be followed in 
 Open: after release the robot topples forward (the planned final stance leans too far for soft
 feet), and a foot reaches 2.5 mm past the circle edge, so this put would still be a foul.
 
-<!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
-## The Throwing Arena
-
-Let us look at how the throwing arena looks like.
-
-<img src="./docs/shotput_arena_layout.svg" alt="Alt Text" width=""/>
-
- <!-- height="100" /> -->
-
-In our standing technique, we can see that the
-body initially faces world −y, sideways to the +x sector, with an untwisted torso.
-The right elbow is raised and the left arm reaches toward the sector.
-
-<!-- It opens paused so you can adjust the named joint angles before testing the
-hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png). -->
-
-
-
-<!-- Both XML and Python are necessary. ** -->
-<!-- We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) describing the machine and throwing arena. -->
-<!-- Python decides how it moves over time. -->
-<!-- The runner loads [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml), which contains its **own robot definition**.  -->
-<!-- It does not include `h1_2_description/h1_2.xml`. Editing that other XML does not change this scene. -->
-
-| Scene element | Meaning | Typical task |
-| --- | --- | --- |
-| `<compiler>` | Angle units, mesh paths | Keep radians and asset paths consistent |
-| `<option>` | Timestep, gravity, integrator | Numerical-accuracy experiments |
-| `<body>` / `<inertial>` | Link hierarchy, frames, mass, inertia | Audit the physical model |
-| `<joint>` | Rotation axis, range, damping, force bounds | Check available motion and limits |
-| `<geom>` | Collision/visual shape, friction, collision masks | Ground and shot/robot interaction; physical grasp |
-| `<site>` | Reference point attached to a body | Hand/foot targets and Jacobians; a site is not a grasp |
-| `<actuator><motor>` | Joint drive and control range | Audit torque bounds |
-| `<equality><weld>` | Relative-pose attachment | Optional pelvis support only |
-| `<sensor>` | Model measurements | Observations; code also reads simulator state directly |
-| `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
-
-We refer to the [XML readthedocs](https://mujoco.readthedocs.io/en/stable/XMLreference.html) by MuJoCo
-while defines these elements and contact-filter bitmasks.
-We obtain the following details for our scene.
-<!-- [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) -->
-- The shot is a free body. All palm/finger and robot collision meshes accept shot contact; collisions remain enabled after separation. Visual duplicates remain non-colliding.
-- `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
-- `pelvis_support_weld` is resolved by name and is enabled only for the supported experiment. No equality constraint holds the shot.
-- A release time commands an 80 ms finger-opening motion. `release_time_s` in results is measured separation; early separation is `grip_loss`, even when `run.release_shot` is false.
-- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](docs/shot_contact.md).
-- The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
-- Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
-
-`assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
-
-Audit the actual scene separately from the existing robot-only audit:
-
-```bash
-python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
-  --save-json docs/runs/scene_audit.json
-```
-
-<!-- `shotputter_on_webots/worlds/TheThrowingCircle.wbt` is a separate early arena without a running H1-2 shot-put controller. These commands do not launch it. The course brief in `cs580_final_project.pdf` names Webots as the default; settle the MuJoCo platform choice with the instructor early if that has not already been arranged. -->
 
 ## ballistics.py
 i see that we have ballistics.py file. what is it good for? absolutely nothing.

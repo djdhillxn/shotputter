@@ -3,11 +3,208 @@
 
 We can change starting position, joint targets, phase timings, control gains, optimizer settings,
 and more, through our own JSON config.
+For the Unitree H1-2 robot, we have the following figure describing the major joint
+positions.
+<!-- ## The Joints -->
 
-## The Joints
+<!-- ![Project Screenshot](./../assets/unitree_h1_2_joints.png) -->
 
-![Project Screenshot](./../assets/unitree_h1_2_joints.png)
+<p align="center">
+<img src="./../assets/unitree_h1_2_joints.png" width="50%"/>
+</p>
+
 Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
+
+<!-- # Pose file guide -->
+We describe here the way we write the keyframe configuration that we give 
+input as our human prior before we do our trajectory optimization runs.
+The keyframes or poses that we develop lie in the `configs/experiments` folder.
+
+<!-- How to write a keyframe/pose file in `configs/experiments/`.  -->
+<!-- Short on purpose; the older `README.md` here is out of date. -->
+
+## The World with the Throwing Arena
+
+| | |
+|---|---|
+| x | toward the sector (forward). Ring centre at x = 0; stop board at x = +1.0675 m |
+| y | to the left when facing the sector |
+| z | up; the floor is z = 0 |
+| heading | angle in the floor plane, in degrees. 0° = toes toward the sector; + = counter-clockwise (toward +y). −90° = toes pointing right (−y) |
+
+<!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
+<!-- ## The Throwing Arena -->
+Joint angles are in radians, as in the robot's URDF and the Waypoint Explorer.
+Let us look at how the throwing arena looks like.
+
+<p align="center">
+<img src="./../docs/shotput_arena_layout.svg" alt="Alt Text" width="80%"/>
+</p>
+ <!-- height="100" /> -->
+
+In our standing technique, we can see that the
+body initially faces world −y, sideways to the +x sector, with an untwisted torso.
+The right elbow is raised and the left arm reaches toward the sector.
+
+<!-- It opens paused so you can adjust the named joint angles before testing the
+hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/phase_sequence.png). -->
+
+
+
+<!-- Both XML and Python are necessary. ** -->
+<!-- We have XML [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml) describing the machine and throwing arena. -->
+<!-- Python decides how it moves over time. -->
+<!-- The runner loads [assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml), which contains its **own robot definition**.  -->
+<!-- It does not include `h1_2_description/h1_2.xml`. Editing that other XML does not change this scene. -->
+
+| Scene element | Meaning | Typical task |
+| --- | --- | --- |
+| `<compiler>` | Angle units, mesh paths | Keep radians and asset paths consistent |
+| `<option>` | Timestep, gravity, integrator | Numerical-accuracy experiments |
+| `<body>` / `<inertial>` | Link hierarchy, frames, mass, inertia | Audit the physical model |
+| `<joint>` | Rotation axis, range, damping, force bounds | Check available motion and limits |
+| `<geom>` | Collision/visual shape, friction, collision masks | Ground and shot/robot interaction; physical grasp |
+| `<site>` | Reference point attached to a body | Hand/foot targets and Jacobians; a site is not a grasp |
+| `<actuator><motor>` | Joint drive and control range | Audit torque bounds |
+| `<equality><weld>` | Relative-pose attachment | Optional pelvis support only |
+| `<sensor>` | Model measurements | Observations; code also reads simulator state directly |
+| `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
+
+We refer to the [XML readthedocs](https://mujoco.readthedocs.io/en/stable/XMLreference.html) by MuJoCo
+while defines these elements and contact-filter bitmasks.
+We obtain the following details for our scene.
+<!-- [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) -->
+- The shot is a free body. All palm/finger and robot collision meshes accept shot contact; collisions remain enabled after separation. Visual duplicates remain non-colliding.
+- `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
+- `pelvis_support_weld` is resolved by name and is enabled only for the supported experiment. No equality constraint holds the shot.
+- A release time commands an 80 ms finger-opening motion. `release_time_s` in results is measured separation; early separation is `grip_loss`, even when `run.release_shot` is false.
+- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](docs/shot_contact.md).
+- The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
+- Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
+
+`assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
+
+Audit the actual scene separately from the existing robot-only audit:
+
+```bash
+python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
+  --save-json docs/runs/scene_audit.json
+```
+
+<!-- `shotputter_on_webots/worlds/TheThrowingCircle.wbt` is a separate early arena without a running H1-2 shot-put controller. These commands do not launch it. The course brief in `cs580_final_project.pdf` names Webots as the default; settle the MuJoCo platform choice with the instructor early if that has not already been arranged. -->
+
+<!-- above is the description of the world for the throwing arena which we previouysly had the main readme file but now we detail it here -->
+
+## A minimal file
+
+```json
+{
+  "extends": "../keyframe_base.json",
+  "description": "What this pose is.",
+  "start_pose": {
+    "planted_foot": "left",
+    "planted_foot_xy_m": [0.60, -0.15],
+    "planted_foot_heading_deg": -20.0,
+    "other_foot": "toe"
+  },
+  "waypoints": [
+    { "name": "my_pose", "hold_duration_s": 1.0, "posture": { "left_knee_joint": 0.42 } }
+  ]
+}
+```
+
+`keyframe_base.json` supplies everything else (run length, camera, balance tuning). A file
+only states what differs from it. Joints you leave out of the first posture take the old
+baseline pose's value (not zero), so list every joint you care about.
+
+## `start_pose`: where the robot stands at t = 0
+
+The robot is placed by **one planted foot**: that sole is put flat on the floor at the
+given point and heading, and the rest of the body follows from the joint angles of
+waypoint 1. There is no separate pelvis position: it is whatever the legs make it.
+
+| Key | Meaning | Default (keyframe_base) |
+|---|---|---|
+| `planted_foot` | `"right"` or `"left"`: the foot placed flat on the floor. (`"none"` = old pelvis placement, below) | `"right"` |
+| `planted_foot_xy_m` | `[x, y]` of that foot on the floor (its ankle point), m | `[-0.28, -0.15]` |
+| `planted_foot_heading_deg` | which way that foot's toes point | `-90.0` |
+| `other_foot` | `"free"`: wherever the joint angles put it (may hover or dip into the floor). `"toe"`: its ankle pitch is bent until the toe just touches the floor, heel up (the closest such angle to the one you gave) | `"free"` |
+| `raise_m` | lift the whole robot by this much (m), e.g. to start a few mm above the floor | `0.0` |
+
+With `balance_solve.on`, both feet end flat, so `other_foot` is not used.
+
+### Old pelvis placement (`planted_foot: "none"`, glide-era configs only)
+
+| Key | Meaning |
+|---|---|
+| `parameters.initial_pelvis_x_m` | pelvis x (m); stays in `parameters` because the glide optimiser tunes it |
+| `start_pose.pelvis_placement.y_m` | pelvis y (m) |
+| `start_pose.pelvis_placement.heading_deg` | pelvis heading |
+| `start_pose.pelvis_placement.lower_onto` | then lower the robot until this foot touches: `auto`, `lowest`, `left`, `right`, `none` |
+
+These keys do nothing when a foot is planted.
+
+## `balance_solve`: settle the start pose so it can stand
+
+Off unless you turn it on. When on, the solver (`src/stance.py`) moves the **legs, the
+base and the throwing arm** as little as it can from your pose until both soles are flat,
+the centre of mass is over the chosen weight split and the shot rests palm-up. The planted
+foot may move too (by 10 cm for the standing technique's start). The result is written back as each waypoint's `solved.posture`.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `on` | run the solve | `false` |
+| `left_foot_weight` | share of body weight on the left foot, 0 to 1 (0.15 = 15% left, 85% right) | `0.5` |
+| `foot_spacing_scale` | scale the distance between the feet (1 = as posed) | `1.0` |
+| `shot_in_palm` | also turn the right hand palm-up under the shot | `true` |
+| `leg_joint_margin_rad` | keep leg joints this far inside their limits | `0.06` |
+
+## `waypoints`
+
+Each waypoint is a pose the robot moves to. Only the first one is needed for a keyframe file.
+
+| Key | Meaning |
+|---|---|
+| `name` | label |
+| `hold_duration_s` / `transition_duration_s` / `duration_s` | all three mean the same thing: seconds from the previous waypoint to this one (the first waypoint is held this long) |
+| `posture` | `{joint_name: radians}`; joints left out keep the previous waypoint's value |
+| `support_ratio` | share of weight on the left foot at this waypoint (same meaning as `left_foot_weight`); omit for automatic |
+| `feet_planted` | `true`: move here with both feet kept on the floor, solved by the balance solver (needs `balance_solve.on`) |
+| `feet` | with `feet_planted`: move a foot relative to the start stance, e.g. `{"right": {"turn_deg": 45, "heel_deg": 15}}` (`heel_deg` = heel up, on the toe; `toe_deg` = toe up, on the heel; 0 to 30) |
+| `velocity`, `acceleration` | optional joint rates at this waypoint, `{joint: rad/s}` / `{joint: rad/s²}` |
+| `solved` | **written by the code, do not edit.** All 51 joint angles the robot actually targets here (`posture`), and for balance-solved waypoints the pelvis pose and foot headings. Rewritten on every `run_shotput.py` run |
+
+## Other sections you may meet
+
+| Key | Meaning |
+|---|---|
+| `extends` | parent file; this file only overrides what it states |
+| `run` | viewer/run options: `duration_s`, `speed`, `paused`, `release_shot` (let go of the shot), `camera_azimuth_deg` (relative to the start heading) |
+| `controller.balance.neutral_forward_offset_m` | balance controller tuning: how far ahead of the feet (along the facing direction) it holds the centre of mass. 0 in `keyframe_base.json`, 0.035 for the old configs |
+| `parameters`, `postures`, `optimizer` | the old glide/throw baseline; not used by keyframe files |
+
+## The keyframe files
+
+| File | Pose |
+|---|---|
+| `01_start_stance.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
+| `02_turned_load.json` | turned toward the sector, weight on the left foot, right foot on its toe |
+| `03_release.json` | the instant before the shot leaves the hand |
+| `the_standing_technique.json` | the full working sequence: start stance, solved turn, drafts |
+
+Only `01_start_stance` is a pose the robot holds at rest, so it must stand and keep the
+shot in the hand. `02` and `03` are snapshots of a pose passed through in motion (with
+real velocities and accelerations), so when one is simulated on its own the shot may fall
+from the hand: that is expected, not a fault of the pose.
+
+Files still using the old `initial_base` / `stance` keys load fine: they are translated to
+these names when read, and the Waypoint Explorer saves them in the new form.
+
+
+<!-- ABOVE ARE THE CONTENTS FROM THE POSE GUIDE -->
+<!-- THIS IS WHERE THE OLD CONFIGS README FILE STARTS -->
+
+
 
 ### Interactive Waypoint Explorer
 To inspect, visualize, and edit trajectory waypoints (such as `the_standing_technique.json`) through an interactive visual matrix:
@@ -429,12 +626,11 @@ python run_shotput.py --headless --mode compare --max-evals 35 --render \
 
 #### 6. Handy viewer shortcuts (While inside `mjpython`)
 
-| Key | Action |
-| :--- | :--- |
-| **`P`** | Play / Pause physics simulation |
-| **`N`** | Advance physics by one timestep ($0.002\text{ s}$) |
-| **`F`** | Advance physics by approximately $0.05\text{ s}$ |
-| **`G`** | Jump to next inspection phase checkpoint |
-| **`R`** | Reset simulation to $t=0$ initial posture and pause |
-| **`Esc`** | Exit viewer |
+<!-- | Key | Action | -->
+
+**`P`** for Playing / Pausing physics simulation,
+**`N`** to advance physics by one timestep ($0.002\text{ s}$).
+**`F`** advances physics by approximately $0.05\text{ s}$.
+**`G`** allows for jumping to the next inspection phase checkpoint.
+Finally, we have **`R`** to reset simulation to $t=0$ initial posture and pause. **`Esc`** is to exit the MuJoCo viewer.
 
