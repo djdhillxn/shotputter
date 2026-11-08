@@ -901,6 +901,15 @@ class WholeBodyShotPutController:
             tau[8] += tau_hip_roll
 
         self.last_torque_terms["balance"] = tau - self.last_torque_terms["ff"] - self.last_torque_terms["pd"]
+        self.apply_torques(tau)
+
+    def apply_torques(self, tau):
+        """Clip tau to the actuator limits and advance one contact-checked physics step.
+
+        Records the shot's separation from the hand (release, or grip loss when no release
+        was requested). step() uses it; so does a planned throw (src/throw_optimization.py).
+        """
+        dt = float(self.model.opt.timestep)
         # 5. Enforce actuator torque limits (`ctrlrange`) and advance MuJoCo step
         self.data.ctrl[:] = np.clip(
             tau,
