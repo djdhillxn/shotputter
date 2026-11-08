@@ -1,0 +1,72 @@
+{
+  "extends": "../base.json",
+  "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
+  "controller": {
+    "balance": {
+      "neutral_forward_offset_m": 0
+    }
+  },
+  "parameters": {
+    "initial_pelvis_x_m": 0
+  },
+  "waypoints": [
+    {
+      "name": "the_final_resting_one",
+      "hold_duration_s": 1,
+      "posture": {
+        "left_hip_yaw_joint": 0.17,
+        "left_hip_pitch_joint": -0.65,
+        "left_hip_roll_joint": 0.25,
+        "left_knee_joint": 0.33,
+        "left_ankle_pitch_joint": 0.32,
+        "left_ankle_roll_joint": -0.17,
+        "right_hip_yaw_joint": 0.43,
+        "right_hip_pitch_joint": 0.62,
+        "right_hip_roll_joint": -0.13,
+        "right_knee_joint": -0.12,
+        "right_ankle_pitch_joint": -0.53,
+        "right_ankle_roll_joint": 0.25,
+        "torso_joint": 0.61,
+        "left_shoulder_pitch_joint": 0.07,
+        "left_shoulder_roll_joint": 0.25,
+        "left_shoulder_yaw_joint": -0.10,
+        "left_elbow_joint": 1.65,
+        "left_wrist_roll_joint": -0.34,
+        "left_wrist_pitch_joint": -0.21,
+        "left_wrist_yaw_joint": 0,
+        "right_shoulder_pitch_joint": -0.16,
+        "right_shoulder_roll_joint": -0.20,
+        "right_shoulder_yaw_joint": -1.37,
+        "right_elbow_joint": 1.78,
+        "right_wrist_roll_joint": -1.06,
+        "right_wrist_pitch_joint": -0.21,
+        "right_wrist_yaw_joint": 0.12
+      }
+    }
+  ],
+  "run": {
+    "duration_s": 2,
+    "paused": false,
+    "speed": 1,
+    "release_shot": false,
+    "camera_azimuth_deg": 45
+  },
+  "start_pose": {
+    "planted_foot": "right",
+    "planted_foot_xy_m": [
+      0,
+      -0.15
+    ],
+    "planted_foot_heading_deg": -130,
+    "pelvis_placement": {
+      "y_m": 0,
+      "heading_deg": -130,
+      "lower_onto": "lowest"
+    }
+  },
+  "balance_solve": {
+    "on": true,
+    "left_foot_weight": 0.15,
+    "foot_spacing_scale": 1
+  }
+}
