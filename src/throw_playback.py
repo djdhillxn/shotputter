@@ -1,0 +1,569 @@
+"""
+throw_playback.py
+-----------------
+Run a solved throw (plan.npz from src/throw_optimization.py) in full MuJoCo physics and look at it.
+
+The robot starts in the plan's start stance with the free shot settled in its hand, holds still
+for HOLD_S, then follows the plan: the planned joint torques as feedforward plus joint feedback
+toward the planned angles and speeds. The right fingers open at the planned release and the shot
+leaves the hand by itself. Nothing holds or launches the shot; the simulator decides.
+
+    python -m src.throw_optimization --play RUN_DIR      # rollout -> metrics.json, filmstrip.png, throw.gif
+    mjpython -m src.throw_optimization --view RUN_DIR    # watch the rollout (loops)
+"""
+
+import json
+import math
+from pathlib import Path
+
+import mujoco
+import numpy as np
+from scipy.interpolate import CubicHermiteSpline
+
+from .ballistics import BallisticPlanner
+from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
+
+BODY = 27
+HOLD_S = 0.4              # still stance before the throw starts
+AFTER_S = 0.6             # keep simulating the robot after the plan ends
+FINGER_OPEN_S = 0.08
+CIRCLE_R = 1.0675
+RECORD_EVERY = 4          # physics steps per recorded frame (2 ms)
+
+
+class WholeBodyTracker:
+    """Task-space inverse dynamics (TSID) around the plan, one bounded least-squares problem per
+    control step. Unknowns: the whole-body acceleration a (33: pelvis + 27 joints) and each
+    touching sole corner's force as nonnegative weights of its friction pyramid's edges,
+    f_c = sum_i beta_ci (n + mu t_i), beta >= 0. Wishes, in order of weight:
+
+        floating base:  M_b a + h_b - J_cb^T f - (shot push on the hand)_b = 0      (physics)
+        touching corners do not accelerate:  J_c a + Jdot_c v = 0                  (no slip)
+        follow the plan:  a = a_plan + Kp (q_plan - q) + Kd (v_plan - v)           (pelvis too)
+        share the load like the plan:  f_c = f_c,plan                              (weak)
+        use the plan's torques:  tau = tau_plan          (prior: on the plan, this is the solution)
+
+    The joint torques then follow from the joint rows of the equations of motion. Unlike joint
+    feedback alone, an error of the pelvis is corrected, through the ground forces.
+    """
+
+    KP = np.r_[np.full(6, 100.0), np.full(BODY, 400.0)]       # 1/s^2: pelvis, joints
+    KD = 2.0 * np.sqrt(KP)                                    # critically damped
+    MU = 0.7
+    W_BASE, W_CONTACT, W_FORCE = 1e3, 1e2, 3e-3     # physics rows effectively hard; forces per N
+    W_TRACK = np.r_[np.full(6, 10.0), np.ones(BODY)]   # the pelvis task outranks the posture
+    W_LIMIT = 1e3                                       # a saturated motor is pinned at its limit
+    W_FF = 3.0                                          # pull toward the planned torques, per tau_max
+    TOUCH_M = 0.003
+
+    def __init__(self, model, data, kin, plan, corner_bodies, corner_local):
+        from scipy.interpolate import CubicSpline
+        from .throw_optimization import quat_to_euler, euler_to_quat
+        self.m, self.d, self.kin = model, data, kin
+        self.dofs = np.r_[np.arange(6), kin.act_dof_adr[:BODY]]
+        self.qadr = kin.act_qpos_adr[:BODY]
+        self.corner_bodies, self.corner_local = corner_bodies, corner_local
+        self.template = plan["qpos"][0].copy()
+        self.euler_to_quat = euler_to_quat
+        X = np.array([np.r_[q[0:3], quat_to_euler(q[3:7]), q[self.qadr]] for q in plan["qpos"]])
+        X[:, 3] = np.unwrap(X[:, 3])
+        self.t = plan["t"]
+        self.spline = CubicSpline(self.t, X, bc_type="clamped")
+        self.plan_forces = plan["forces"]               # (N, 8, 3) at knots 0..N-1
+        self.plan_tau = plan["tau"]                     # (N, 27) at knots 0..N-1
+        self.hold_tau = plan["hold_tau"]
+        self.settle_tau = plan["settle_tau"] if "settle_tau" in plan else plan["tau"][-1]
+        self.mass = float(model.body_subtreemass[kin.pelvis_id])
+        self.tau_max = model.actuator_ctrlrange[:BODY, 1]
+        self.shot_geom = model.geom("shot_geom").id
+        self.robot_root = kin.pelvis_id
+        edges = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]], dtype=float)
+        self.pyramid = np.array([[self.MU * e[0], self.MU * e[1], 1.0] for e in edges]).T   # (3, 4)
+        self._M = np.zeros((model.nv, model.nv))
+        self._diff = np.zeros(model.nv)
+
+    def reference(self, t):
+        """Planned qpos, and tangent velocity and acceleration (by differences), at plan time t."""
+        t = float(np.clip(t, self.t[0], self.t[-1]))
+        h = 1e-3
+        def qpos(tt):
+            x = self.spline(np.clip(tt, self.t[0], self.t[-1]))
+            q = self.template.copy()
+            q[0:3], q[3:7], q[self.qadr] = x[0:3], self.euler_to_quat(*x[3:6]), x[6:]
+            return q
+        q0, qm, qp = qpos(t), qpos(t - h), qpos(t + h)
+        mujoco.mj_differentiatePos(self.m, self._diff, 1.0, qm, q0)
+        back = self._diff[self.dofs].copy()
+        mujoco.mj_differentiatePos(self.m, self._diff, 1.0, q0, qp)
+        fwd = self._diff[self.dofs].copy()
+        at_rest = t <= self.t[0] or t >= self.t[-1]
+        v = np.zeros(6 + BODY) if at_rest else (back + fwd) / (2 * h)
+        a = np.zeros(6 + BODY) if at_rest else (fwd - back) / h ** 2
+        return q0, v, a
+
+    def _shot_load(self):
+        """Generalized force of the shot's contacts on the robot (measured)."""
+        m, d = self.m, self.d
+        out = np.zeros(m.nv)
+        force = np.zeros(6)
+        for i in range(d.ncon):
+            con = d.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+            if self.shot_geom not in (g1, g2):
+                continue
+            other = g2 if g1 == self.shot_geom else g1
+            body = int(m.geom_bodyid[other])
+            if m.body_rootid[body] != self.robot_root:
+                continue
+            mujoco.mj_contactForce(m, d, i, force)
+            world = con.frame.reshape(3, 3).T @ force[:3]          # on geom2, from geom1
+            on_robot = world if other == g2 else -world
+            mujoco.mj_applyFT(m, d, on_robot, np.zeros(3), con.pos, body, out)
+        return out[self.dofs]
+
+    def torques(self, t):
+        m, d = self.m, self.d
+        q_ref, v_ref, a_ref = self.reference(t)
+        mujoco.mj_differentiatePos(m, self._diff, 1.0, d.qpos, q_ref)
+        err_q = self._diff[self.dofs].copy()
+        err_v = v_ref - d.qvel[self.dofs]
+        a_des = a_ref + self.KP * err_q + self.KD * err_v
+        mujoco.mj_fullM(m, d, self._M)
+        M = self._M[np.ix_(self.dofs, self.dofs)]
+        h = (d.qfrc_bias - d.qfrc_passive)[self.dofs]
+        shot = self._shot_load()
+        # touching corners: Jacobians, Jdot v, pyramid edges
+        jac, jdv, f_plan = [], [], []
+        k = int(np.clip(np.searchsorted(self.t, t) - 1, 0, len(self.plan_forces) - 1))
+        for c, (body, local) in enumerate(zip(self.corner_bodies, self.corner_local)):
+            point = d.xpos[body] + d.xmat[body].reshape(3, 3) @ local
+            if point[2] > self.TOUCH_M:
+                continue
+            f_plan.append(self.plan_forces[k, c])
+            jp, jd = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+            mujoco.mj_jac(m, d, jp, None, point, body)
+            mujoco.mj_jacDot(m, d, jd, None, point, body)
+            jac.append(jp[:, self.dofs])
+            jdv.append(jd @ d.qvel)
+        n = 6 + BODY
+        nb = 4 * len(jac)
+        Jt_G = np.zeros((n, nb))
+        for c, j in enumerate(jac):
+            Jt_G[:, 4 * c:4 * c + 4] = j.T @ self.pyramid
+        scale = 1.0 / self.mass
+        rows_a, rows_b = [np.c_[np.diag(self.W_TRACK), np.zeros((n, nb))]], [self.W_TRACK * a_des]
+        rows_a.append(self.W_BASE * scale * np.c_[M[:6], -Jt_G[:6]])
+        rows_b.append(self.W_BASE * scale * (shot[:6] - h[:6]))
+        if jac:
+            Jc = np.vstack(jac)
+            rows_a.append(self.W_CONTACT * np.c_[Jc, np.zeros((len(Jc), nb))])
+            rows_b.append(-self.W_CONTACT * np.concatenate(jdv))
+            G = np.zeros((3 * len(jac), nb))
+            for c in range(len(jac)):
+                G[3 * c:3 * c + 3, 4 * c:4 * c + 4] = self.pyramid
+            rows_a.append(self.W_FORCE * np.c_[np.zeros((len(G), n)), G])
+            rows_b.append(self.W_FORCE * np.concatenate(f_plan))
+        from scipy.optimize import lsq_linear
+        lo = np.r_[np.full(n, -np.inf), np.zeros(nb)]
+        torque_rows = np.c_[M[6:], -Jt_G[6:]]            # tau = torque_rows @ [a; beta] + h - shot
+        if t < self.t[0]:
+            tau_plan = self.hold_tau
+        elif t > self.t[-2]:
+            tau_plan = self.settle_tau if t > self.t[-1] else self.plan_tau[-1]
+        else:
+            tau_plan = np.array([np.interp(t, self.t[:-1], self.plan_tau[:, j]) for j in range(BODY)])
+        rows_a.append(self.W_FF * torque_rows / self.tau_max[:, None])
+        rows_b.append(self.W_FF * (tau_plan - h[6:] + shot[6:]) / self.tau_max)
+        pinned = {}
+        for _ in range(4):                                # active set on the torque limits
+            A, b = np.vstack(rows_a), np.concatenate(rows_b)
+            if pinned:
+                idx = np.array(sorted(pinned))
+                A = np.vstack([A, self.W_LIMIT * torque_rows[idx] / self.tau_max[idx, None]])
+                b = np.r_[b, self.W_LIMIT * (np.array([pinned[j] for j in idx]) - h[6:][idx] + shot[6:][idx])
+                          / self.tau_max[idx]]
+            sol = (lsq_linear(A, b, bounds=(lo, np.full(n + nb, np.inf)), method="bvls").x if nb
+                   else np.linalg.lstsq(A, b, rcond=None)[0])
+            tau = torque_rows @ sol + h[6:] - shot[6:]
+            over = [j for j in np.nonzero(np.abs(tau) > self.tau_max * 1.001)[0] if j not in pinned]
+            if not over:
+                break
+            for j in over:                                # hold this motor at its limit, re-solve
+                pinned[j] = float(np.sign(tau[j]) * self.tau_max[j])
+        return np.clip(tau, -self.tau_max, self.tau_max)
+
+
+class PlanFollower:
+    """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback
+    and centre-of-mass feedback through the ankles (mode "pd", default; it follows the plans best
+    so far), or whole-body inverse dynamics around the plan (mode "tsid": holds a stance
+    perfectly, still loses dynamic motions)."""
+
+    CONTROL_EVERY = 2         # physics steps per tracker solve (1 kHz)
+
+    def __init__(self, run_dir, hold_s=HOLD_S, gain_scale=1.0, open_lead_s=0.0, balance=True, mode="pd"):
+        from .throw_optimization import KEYFRAME_FILES, SCENE
+        run_dir = Path(run_dir)
+        plan = np.load(run_dir / "plan.npz")
+        meta = json.loads((run_dir / "settings.json").read_text())
+        self.run_dir, self.hold_s, self.open_lead_s = run_dir, hold_s, open_lead_s
+        self.model = mujoco.MjModel.from_xml_path(str(SCENE))
+        self.data = mujoco.MjData(self.model)
+        self.ctrl = WholeBodyShotPutController(self.model, self.data)
+        kin = self.kin = self.ctrl.kinematics
+        params = ThrowTrajectoryParams.from_config(KEYFRAME_FILES[0])
+        params.settings["run"]["hold_pose"] = True
+        params.settings["run"]["release_shot"] = False
+        self.ctrl.reset(params)                  # contact bookkeeping; the state is replaced below
+        self.plan = {k: plan[k] for k in plan.files}
+        self.center = np.array(meta["cradle"]["center_in_wrist_m"])
+        t = self.plan["t"]
+        self.t_end = float(t[-1])
+        self.t_release = float(t[int(self.plan["release_knot"])])
+        qadr = kin.act_qpos_adr[:BODY]
+        self.ref = CubicHermiteSpline(t, self.plan["qpos"][:, qadr], self.plan["vel"][:, 6:])
+        self.tau_t, self.tau = t[:-1], self.plan["tau"]
+        self.kp = self.ctrl.kp.copy()
+        self.kd = self.ctrl.kd.copy()
+        self.kp[:BODY] *= gain_scale
+        self.kd[:BODY] *= gain_scale
+        postures = self.ctrl.control_settings["posture_defaults"]
+        self.fingers_held = np.zeros(self.model.nu)
+        self.ctrl._set_cupped_finger_angles(self.fingers_held)
+        self.fingers_open = self.fingers_held.copy()
+        self.ctrl._apply_named_pose(self.fingers_open, postures["right_fingers_open"])
+        self.balance = balance and mode == "pd"
+        self.mode = mode
+        self._plan_com(t)
+        if mode == "tsid":
+            from .throw_optimization import sole_corners
+            bodies, local = sole_corners(self.model, mujoco.MjData(self.model), kin)
+            self.tracker = WholeBodyTracker(self.model, self.data, kin, self.plan, bodies, local)
+        self._held = None
+        self._steps = 0
+        self._start_state()
+
+    def _plan_com(self, t):
+        """The planned centre of mass (robot + shot while carried) and each foot's planned load."""
+        m, kin = self.model, self.kin
+        d = mujoco.MjData(m)
+        r = int(self.plan["release_knot"])
+        robot = float(m.body_subtreemass[kin.pelvis_id])
+        shot = self.ctrl.shot_contact.mass_kg
+        w = kin.right_wrist_body_id
+        com = []
+        for k, q in enumerate(self.plan["qpos"]):
+            d.qpos[:] = q
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            c = d.subtree_com[kin.pelvis_id].copy()
+            if k < r:
+                c = (robot * c + shot * (d.xpos[w] + d.xmat[w].reshape(3, 3) @ self.center)) / (robot + shot)
+            com.append(c[:2])
+        self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
+        loads = self.plan["forces"][:, :, 2]
+        half = loads.shape[1] // 2                      # sole points per foot
+        self.load_t = t[:-1]
+        self.left_load, self.right_load = loads[:, :half].sum(axis=1), loads[:, half:].sum(axis=1)
+        self.left_corners = (loads[:, :half] > 20.0).sum(axis=1)
+        self.right_corners = (loads[:, half:] > 20.0).sum(axis=1)
+        self._prev_com = None
+
+    def _balance_torques(self, t):
+        """CoM feedback through the ankles of the loaded feet (as the stance controller does):
+        an ankle moves its foot's centre of pressure, which pushes the CoM back toward the plan.
+        Each foot's share follows the plan's loads; a foot on an edge (fewer than 3 loaded
+        corners) cannot move its centre of pressure and gets none."""
+        kin, d, dt = self.kin, self.data, float(self.model.opt.timestep)
+        com = kin.get_whole_body_com(include_shot=not self.ctrl.released)[:2]
+        vel = np.zeros(2) if self._prev_com is None else (com - self._prev_com) / dt
+        self._prev_com = com
+        err, err_v = com - self.com_ref(t), vel - self.com_ref(t, 1)
+        gains = self.ctrl.control_settings["balance"]
+        out = np.zeros(BODY)
+        k = int(np.clip(np.searchsorted(self.load_t, t) - 1, 0, len(self.load_t) - 1))
+        total = self.left_load[k] + self.right_load[k] + 1e-9
+        for side, load, corners, (pitch, roll), body in (
+                ("left", self.left_load[k], self.left_corners[k], (4, 5), kin.left_foot_body_id),
+                ("right", self.right_load[k], self.right_corners[k], (10, 11), kin.right_foot_body_id)):
+            if corners < 3:
+                continue
+            share = 2.0 * load / total
+            rot = d.xmat[body].reshape(3, 3)[:2, :2]
+            e, v = rot.T @ err, rot.T @ err_v
+            out[pitch] += share * (gains["standing_sagittal"]["kp"] * e[0] + gains["standing_sagittal"]["kd"] * v[0])
+            out[roll] -= share * (gains["ankle_roll"]["kp"] * e[1] + gains["ankle_roll"]["kd"] * v[1])
+        return out
+
+    def _start_state(self):
+        """The plan's first pose, soles on the floor, the shot at its cradle spot in the hand."""
+        m, d, kin = self.model, self.data, self.kin
+        d.qpos[:] = self.plan["qpos"][0]
+        d.qvel[:] = 0.0
+        mujoco.mj_kinematics(m, d)
+        lowest = min(self._lowest_vertex(g) for g in (kin.left_foot_geom_id, kin.right_foot_geom_id))
+        d.qpos[2] -= lowest
+        mujoco.mj_kinematics(m, d)
+        w = kin.right_wrist_body_id
+        a = kin.shot_qpos_adr
+        d.qpos[a:a + 3] = d.xpos[w] + d.xmat[w].reshape(3, 3) @ self.center
+        d.qpos[a + 3:a + 7] = d.xquat[w]
+        d.time = 0.0
+        mujoco.mj_forward(m, d)
+        self.ctrl.contact_info = self.ctrl.shot_contact.summary()
+        self.ctrl.shot_contact.check(self.ctrl.contact_info)
+        self.ctrl.released = self.ctrl.release_requested = False
+        self.ctrl.release_state = None
+        self.ctrl.physics_error = None
+        self._settle_ff = None
+
+    def _lowest_vertex(self, geom):
+        m, d = self.model, self.data
+        mesh = int(m.geom_dataid[geom])
+        verts = m.mesh_vert[m.mesh_vertadr[mesh]:m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]]
+        return float((verts @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom])[:, 2].min())
+
+    def plan_time(self):
+        return float(self.data.time) - self.hold_s
+
+    def torques(self):
+        """Feedforward + joint feedback for the body; cupped (then opening) fingers."""
+        t = self.plan_time()
+        q, dq = self.kin.get_actuated_q_dq()
+        target, speed = self.fingers_held.copy(), np.zeros(self.model.nu)
+        if t < 0.0:
+            target[:BODY], ff = self.ref(0.0), self.plan["hold_tau"]
+        elif t <= self.t_end:
+            target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
+            ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
+        else:
+            if self._settle_ff is None:       # after the plan: hold its final stance statically
+                self._settle_ff = (self.plan["settle_tau"] if "settle_tau" in self.plan else
+                                   self.ctrl.dynamics.compute_contact_consistent_static_torques(
+                                       include_shot=not self.ctrl.released)[:BODY])
+            target[:BODY], ff = self.ref(self.t_end), self._settle_ff
+        opening = t - (self.t_release - self.open_lead_s)
+        if opening >= 0.0:
+            if not self.ctrl.release_requested:
+                self.ctrl.release_requested = True
+                self.ctrl.release_command_time_s = float(self.data.time)
+            s = min(1.0, opening / FINGER_OPEN_S)
+            blend = 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5
+            target[BODY:] = (1 - blend) * self.fingers_held[BODY:] + blend * self.fingers_open[BODY:]
+        tau = self.kp * (target - q) + self.kd * (speed - dq)
+        if self.mode == "tsid":
+            if self._held is None or self._steps % self.CONTROL_EVERY == 0:
+                self._held = self.tracker.torques(t)
+            self._steps += 1
+            tau[:BODY] = self._held
+            return tau
+        tau[:BODY] += ff
+        if self.balance and 0.0 <= t <= self.t_end:
+            tau[:BODY] += self._balance_torques(t)
+        return tau
+
+    def run(self, after_s=AFTER_S, until_landing=True, max_s=6.0):
+        """Simulate; record frames; return the measurements."""
+        m, d, kin = self.model, self.data, self.kin
+        frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
+        landing, error = None, None
+        stop = self.hold_s + self.t_end + after_s
+        radius = self.ctrl.shot_contact.radius_m
+        step = 0
+        while d.time < max_s:
+            try:
+                self.ctrl.apply_torques(self.torques())
+            except Exception as exc:                 # a rejected contact step: report, stop
+                error = f"{type(exc).__name__}: {exc}"
+                break
+            step += 1
+            t = self.plan_time()
+            shot = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 3].copy()
+            if step % RECORD_EVERY == 0:
+                frames.append(d.qpos.copy())
+                times.append(float(d.time))
+                shot_path.append(shot)
+                pelvis_z.append(float(d.qpos[2]))
+                feet_r.append(max(self._foot_reach(g) for g in (kin.left_foot_geom_id, kin.right_foot_geom_id)))
+                if 0.0 <= t <= self.t_end:
+                    q, _ = kin.get_actuated_q_dq()
+                    tracking.append(np.abs(q[:BODY] - self.ref(t)))
+            if self.ctrl.released and landing is None and shot[2] <= radius + 0.002:
+                landing = shot[:2].copy()
+            if d.time >= stop and (landing is not None or not until_landing or not self.ctrl.released):
+                break
+        rel = self.ctrl.release_state
+        out = {"error": error, "release_reason": self.ctrl.release_reason}
+        if rel is not None:
+            vel = np.asarray(rel.vel_m_s)
+            pred = BallisticPlanner(shot_radius=radius).predict_landing(rel.pos_m, vel)
+            out["release"] = {
+                "time_after_start_s": round(rel.time_s - self.hold_s, 4),
+                "planned_time_s": round(self.t_release, 4),
+                "pos_m": np.round(rel.pos_m, 3).tolist(), "vel_m_s": np.round(vel, 3).tolist(),
+                "speed_m_s": round(float(np.linalg.norm(vel)), 3),
+                "elevation_deg": round(math.degrees(math.atan2(vel[2], np.linalg.norm(vel[:2]))), 1),
+                "azimuth_deg": round(math.degrees(math.atan2(vel[1], vel[0])), 1)}
+            land = landing if landing is not None else pred.predicted_landing_xy_m
+            out["landing"] = {"measured": landing is not None, "xy_m": np.round(land, 3).tolist(),
+                              "sector_angle_deg": round(math.degrees(math.atan2(land[1], land[0])), 2),
+                              "distance_past_rim_m": round(float(np.linalg.norm(land) - CIRCLE_R), 3)}
+        if tracking:
+            err = np.array(tracking)
+            names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
+            worst = np.argsort(-err.max(axis=0))[:5]
+            out["tracking_error_rad"] = {names[j]: round(float(err[:, j].max()), 3) for j in worst}
+        out["lowest_pelvis_m"] = round(min(pelvis_z), 3) if pelvis_z else None
+        out["fell"] = bool(pelvis_z) and min(pelvis_z) < 0.55
+        out["feet_max_radius_m"] = round(max(feet_r), 3) if feet_r else None
+        out["feet_inside_circle"] = bool(feet_r) and max(feet_r) <= CIRCLE_R
+        self.frames, self.times, self.shot_path = np.array(frames), np.array(times), np.array(shot_path)
+        return out
+
+    def _foot_reach(self, geom):
+        m, d = self.model, self.data
+        mesh = int(m.geom_dataid[geom])
+        verts = m.mesh_vert[m.mesh_vertadr[mesh]:m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]]
+        world = verts @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom]
+        low = world[world[:, 2] < 0.01]
+        return float(np.linalg.norm(low[:, :2], axis=1).max()) if len(low) else 0.0
+
+
+# ------------------------------------------------------------------------------ pictures
+def _camera(lookat, distance=3.2, azimuth=-90.0, elevation=-10.0):
+    cam = mujoco.MjvCamera()
+    mujoco.mjv_defaultCamera(cam)
+    cam.lookat[:] = lookat
+    cam.distance, cam.azimuth, cam.elevation = distance, azimuth, elevation
+    return cam
+
+
+def render_frames(model, frames, size=(480, 400), lookat=(0.5, 0.0, 0.9), distance=3.4, azimuth=90.0):
+    data = mujoco.MjData(model)
+    images = []
+    with mujoco.Renderer(model, height=size[1], width=size[0]) as renderer:
+        cam = _camera(lookat, distance, azimuth)
+        for qpos in frames:
+            data.qpos[:] = qpos
+            mujoco.mj_forward(model, data)
+            renderer.update_scene(data, camera=cam)
+            images.append(renderer.render().copy())
+    return images
+
+
+def save_pictures(follower, out_dir, label="MuJoCo physics"):
+    """filmstrip.png (still frames with times) and throw.gif (the whole rollout)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from PIL import Image
+    out_dir = Path(out_dir)
+    times, frames = follower.times - follower.hold_s, follower.frames
+    t_rel = follower.t_release
+    picks = [0.0, 0.33 * t_rel, 0.66 * t_rel, 0.85 * t_rel, t_rel, t_rel + 0.08, follower.t_end, times[-1]]
+    idx = [int(np.argmin(np.abs(times - p))) for p in picks]
+    images = render_frames(follower.model, frames[idx])
+    fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
+    for ax, i, img in zip(axes.flat, idx, images):
+        ax.imshow(img)
+        ax.set_title(f"t = {times[i]:+.3f} s" + ("  (release)" if abs(times[i] - t_rel) < 0.003 else ""), fontsize=10)
+        ax.axis("off")
+    fig.suptitle(f"{label}: start (t=0) to after release; the sector is to the right (+x)", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(out_dir / "filmstrip.png")
+    plt.close(fig)
+    step = max(1, int(round(0.02 / (times[1] - times[0])))) if len(times) > 1 else 1
+    sel = list(range(0, len(frames), step))
+    gif = render_frames(follower.model, frames[sel], size=(400, 330))
+    Image.fromarray(gif[0]).save(out_dir / "throw.gif", save_all=True,
+                                 append_images=[Image.fromarray(g) for g in gif[1:]], duration=40, loop=0)
+
+
+def render_plan(run_dir, out_name="plan_filmstrip.png"):
+    """The optimized plan itself (poses set directly, shot in the hand then on its ballistic path)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from .throw_optimization import SCENE
+    run_dir = Path(run_dir)
+    plan = np.load(run_dir / "plan.npz")
+    meta = json.loads((run_dir / "settings.json").read_text())
+    model = mujoco.MjModel.from_xml_path(str(SCENE))
+    data = mujoco.MjData(model)
+    kin_shot = model.jnt_qposadr[model.joint("shot_free_joint").id]
+    wrist = model.body("right_wrist_yaw_link").id
+    center = np.array(meta["cradle"]["center_in_wrist_m"])
+    t, qpos, r = plan["t"], plan["qpos"].copy(), int(plan["release_knot"])
+    shot = []
+    for k, q in enumerate(qpos):
+        data.qpos[:] = q
+        mujoco.mj_kinematics(model, data)
+        shot.append(data.xpos[wrist] + data.xmat[wrist].reshape(3, 3) @ center)
+    shot = np.array(shot)
+    vel = (3.0 * shot[r] - 4.0 * shot[r - 1] + shot[r - 2]) / (t[r] - t[r - 2])   # carried knots only
+    for k in range(r + 1, len(t)):
+        tau = t[k] - t[r]
+        shot[k] = shot[r] + vel * tau + 0.5 * model.opt.gravity * tau ** 2
+    for k in range(len(t)):
+        qpos[k, kin_shot:kin_shot + 3] = shot[k]
+    idx = np.linspace(0, len(t) - 1, 8).round().astype(int)
+    images = render_frames(model, qpos[idx])
+    fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
+    for ax, i, img in zip(axes.flat, idx, images):
+        ax.imshow(img)
+        ax.set_title(f"knot {i}, t = {t[i]:.3f} s" + ("  (release)" if i == r else ""), fontsize=10)
+        ax.axis("off")
+    fig.suptitle("Optimized plan (poses as planned, no physics)", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(run_dir / out_name)
+    plt.close(fig)
+
+
+# ------------------------------------------------------------------------------ entry points
+def play(run_dir, hold_s=HOLD_S, gain_scale=1.0, open_lead_s=0.0, pictures=True, balance=True, mode="pd"):
+    follower = PlanFollower(run_dir, hold_s=hold_s, gain_scale=gain_scale, open_lead_s=open_lead_s,
+                            balance=balance, mode=mode)
+    metrics = follower.run()
+    summary_path = Path(run_dir) / "summary.json"
+    if summary_path.exists():
+        planned = json.loads(summary_path.read_text())
+        metrics["planned"] = {"release": planned.get("release"), "landing": planned.get("landing")}
+    (Path(run_dir) / "metrics.json").write_text(json.dumps(metrics, indent=2))
+    np.savez(Path(run_dir) / "rollout.npz", times=follower.times, qpos=follower.frames, shot=follower.shot_path,
+             hold_s=follower.hold_s)
+    if pictures:
+        save_pictures(follower, run_dir)
+        render_plan(run_dir)
+    print(json.dumps(metrics, indent=2))
+    return metrics
+
+
+def view(run_dir, speed=0.25):
+    """Replay the saved physics rollout (run --play first) in MuJoCo's viewer, looping."""
+    import time
+    import mujoco.viewer
+    from .throw_optimization import SCENE
+    run_dir = Path(run_dir)
+    if not (run_dir / "rollout.npz").exists():
+        play(run_dir, pictures=False)
+    roll = np.load(run_dir / "rollout.npz")
+    model = mujoco.MjModel.from_xml_path(str(SCENE))
+    data = mujoco.MjData(model)
+    frames, times = roll["qpos"], roll["times"]
+    with mujoco.viewer.launch_passive(model, data) as viewer:
+        with viewer.lock():
+            viewer.cam.lookat[:] = [0.5, 0.0, 0.9]
+            viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 3.6, 90.0, -10.0
+        while viewer.is_running():
+            start = time.perf_counter()
+            for i in range(len(frames)):
+                if not viewer.is_running():
+                    break
+                data.qpos[:] = frames[i]
+                mujoco.mj_forward(model, data)
+                viewer.sync()
+                if i + 1 < len(frames):
+                    wait = (times[i + 1] - times[0]) / speed - (time.perf_counter() - start)
+                    if wait > 0:
+                        time.sleep(wait)
+            time.sleep(1.0)
