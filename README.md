@@ -1,4 +1,5 @@
-# Shotputting Humanoid 
+# Shot-Putting Humanoid 
+<!-- Algirht....so what do we got here... -->
 <!-- understand the baseline, then build a glide -->
 We simulate a Unitree H1-2 humanoid robot to put a 7.26 kg shot in MuJoCo. 
 
@@ -92,6 +93,72 @@ and several intermediate positions.
 <img src="./assets/the_keyframes/the_one_after_the_initial_stance.png" width="50%"/>
 <img src="./assets/the_keyframes/the_release_position.png" width="50%"/>
 
+## The Throw Optimization
+
+The keyframes are priors, not a motion: followed directly, the shot slides off the palm, the
+right ankle and elbow would need over twice their torque, and the release pose cannot balance.
+[src/throw_optimization.py](src/throw_optimization.py) turns them into a physically consistent
+throw by whole-body trajectory optimization, solved with IPOPT on MuJoCo's own model of the
+robot (no second model). It chooses the whole motion, its timing, the floor and hand forces,
+and the release, so that the shot lands as far past the rim as possible:
+
+```text
+variables   x_k   pelvis position and yaw/pitch/roll + 27 body joints, at knots k = 0..N
+            tau_k joint torques;  f_ck floor force at each sole corner (4 per foot)
+            lam_ik push of each cradle wall on the shot (palm, thumb, 3 fingers)
+            dt of the three segments: turn (to keyframe 2), strike (to release), follow-through
+
+minimize    -(distance past the rim) + w * |x - keyframes|^2 (shrinking) + small torque terms
+
+subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]   (MuJoCo mj_inverse)
+            m_shot (p_shot'' - g) = F_hand = sum lam_i n_i,  lam >= 0, fingers <= their 1 N m strength
+            each sole corner: height >= 0, force pushes, inside friction, force only when touching,
+                              no sliding while loaded  (the solver picks flat, toe, pivot or lifted)
+            |tau| <= 70-85% of each motor's limit (the rest is headroom for feedback in the simulator),
+            URDF joint speeds, joint ranges, self-collision
+            the floor carries at least half the weight at every instant (no hops)
+            put from the shoulder (shot not dropped below the neck, never behind the shoulders),
+            feet inside the circle, landing inside the sector, a balanced stance to start and to end in
+```
+
+The hand's cradle is measured, not assumed: the pilot keyframe is held under physics, and each
+hand part the settled shot touches becomes a wall. A finger can push only as hard as its 1 N m
+motor resists. The three keyframes start the solve and pull on it; the pull shrinks round by
+round, so the physics decides in the end.
+
+```bash
+python -m src.throw_optimization --starts 3 --workers 3      # solve; docs/runs/throw_optimization/
+python -m src.throw_optimization --play docs/runs/throw_optimization/start_00   # MuJoCo physics, pictures
+mjpython -m src.throw_optimization --view docs/runs/throw_optimization/start_00 # watch it
+```
+
+`--play` runs the plan in the full contact simulation with the planned torques plus joint
+feedback; nothing holds or launches the shot. It writes `metrics.json` (release, landing,
+tracking), `filmstrip.png`, `plan_filmstrip.png` and `throw.gif`. IPOPT needs `cyipopt`
+(conda-forge, in `environment.yml`); set `OPENBLAS_NUM_THREADS=1` for speed.
+
+**First physically simulated put** ([docs/throw_optimization](docs/throw_optimization), replay with
+`--play docs/throw_optimization`): the shot leaves the hand at the commanded release and MuJoCo's
+own flight lands it **3.29 m past the rim, inside the sector** (−15.1°); the robot stays up through
+the landing.
+
+| | plan | MuJoCo physics |
+| --- | ---: | ---: |
+| release time | 1.073 s | 1.095 s |
+| release speed / angle | 4.99 m/s / 5.4° | 4.31 m/s / 16.7° |
+| release height | 1.73 m | 1.84 m |
+| distance past the rim | 3.60 m | **3.29 m** |
+
+The solver chose a standing-put footwork by itself: the throw turns on the right foot's toes and
+ball, the left foot lands heel first and flattens into the block, and the right foot leaves the
+floor at release. Without the tracking-friendly limits (motor headroom, no load swings) the same
+optimizer plans up to 5.2–5.3 m, but those plans could not yet be followed in physics.
+
+<img src="./docs/throw_optimization/filmstrip.png" width="100%"/>
+
+Open: after release the robot topples forward (the planned final stance leans too far for soft
+feet), and a foot reaches 2.5 mm past the circle edge, so this put would still be a foul.
+
 <!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
 ## The Throwing Arena
 
@@ -151,6 +218,26 @@ python inspect_h1.py --xml assets/h1_2_shotput_scene.xml \
 ```
 
 <!-- `shotputter_on_webots/worlds/TheThrowingCircle.wbt` is a separate early arena without a running H1-2 shot-put controller. These commands do not launch it. The course brief in `cs580_final_project.pdf` names Webots as the default; settle the MuJoCo platform choice with the instructor early if that has not already been arranged. -->
+
+## ballistics.py
+i see that we have ballistics.py file. what is it good for? absolutely nothing.
+
+it will help compute the distance travelled, the horizontal distance and everything... 
+easy peasy... 9th grade physics. nothing fancy. let's move on.
+
+## kinematics.py
+
+here we talk about the kinematics that include jacobians, forward kinematics, joint indexing, CoM, and inverse kinematics (solve_planar_leg_ik).
+
+## dynamics.py
+
+here is the dynamics part: generalized mass matrix M(q), Coriolis/centrifugal/gravity bias forces C(q, qdot), joint gravity compensation, and contact forces/GRF/CoP.
+
+
+## controller.py
+
+this one stiches together all the pieces we have talked about yet. 
+it makes use of the ballistics file we just talked about.
 
 
 ## The Source Code
