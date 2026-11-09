@@ -7,12 +7,13 @@
 \usepackage{graphicx}
 \usepackage{textcomp}
 \usepackage{xcolor}
+\usepackage{url}
 \def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 \begin{document}
 
-\title{Shot-Putting Humanoid\\
-{\Large CS 580 Project Proposal}
+\title{Shot-Putting Humanoid%\\
+%{\Large CS 580 Project Proposal}
 %{\footnotesize \textsuperscript{*}Note: Sub-titles are not captured in Xplore and
 %should not be used}
 %\thanks{Identify applicable funding agency here. If none, delete this.}
@@ -86,13 +87,13 @@ djbader@wisc.edu
 % This document is a model and instructions for \LaTeX.
 % Please observe the conference page limits. 
 
-The task we want to perform is shot-putting using a humanoid robot. We are motivated for this project as it applies many of the concepts covered in our course, while also engaged our interest in humanoid robotics. There are existing tasks where robots have completed running, walking, and even javeline throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, but we have not seen a humanoid robot perform the shot put event.
+The task we want to perform is shot-putting using a humanoid robot. We are motivated for this project as it applies many of the concepts covered in our course, while also engaged our interest in humanoid robotics. There are existing tasks where robots have completed running, walking, and even javelin throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, but we have not seen a humanoid robot perform the shot put event.
 %Our motivation for it is two-fold, firstly, this task requires 
 %careful balancing and taking in accounts of several factors of humanoid robots, through this project we aim to understand how it all works. The second is recency effect of the robots doing tasks in robot olympics, where 
 %We are also motivated by the recent world humanoid robot games \cite{enwiki:1381326776} that featured an expansive foray into various 
 %games from track and racket games to weightlifting and gymnastics. Shotput is an event that was not featured, 
 %among other throwing games. We want to take up that challenge. We found research on humanoid robots that 
-We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed integration of the Unitree H1-2 dynamics robot \cite{unitree_h1_2026} that we plan to use. This robot has greater lifting capabilities necessary for our task of lifting and throwing the shot put. It additionally has detailed finger control for our task of grabbing the shot put. Webots does not have the detailed finger usage available on the Unitree H1-2 robot, while MuJoCo has this support along with available source code and support tools for us to leverage for our project. 
+We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed integration of the Unitree H1-2 dynamics robot \cite{unitree_h1_2026} that we plan to use. This robot has greater lifting capabilities necessary for our task of lifting and throwing the shot put. It additionally has detailed finger control for our task of grabbing the shot put. Webots does not have the detailed finger usage available on the Unitree H1-2 robot, while MuJoCo has this support along with the available source code and support tools for us to leverage for our project. 
 
 %We make this choice of robot because it is specifically labor intenseive tasks 
 %requiring heavy lifting. 
@@ -131,12 +132,12 @@ To increase the complexity and improve throwing performance we plan to use via p
 \section{Evaluation Plan} %Evaluation Plan}
 
 \begin{itemize}
-    \item Evaluating Trajectory Generation: Our metric of evaluation will be the distance the shot put is thrown, based on world athletic guidelines\cite{worldathletics_shotput}. We will vary the trajectory generation parameters to control how far the shot put is thrown. We will assess how adjusting maximum acceleration or velocity affects the distance.
-    \item Evaluating Shot Exit Position: We will use the same metric of throwing distance, but instead evalute how the end joint position of the robot affects throwing distance. For example, if the robot moves its hand only in a horizontal position, how far will the shot move compared to moving at a 45 degree angle upwards? We aim to define an optimal throwing angle, and can compare that to the angle used by human throwers. 
+    \item Evaluating Trajectory Generation: Our metric of evaluation will be the distance the shot put is thrown, based on world athletic guidelines~\cite{worldathletics_shotput}. We will vary the trajectory generation parameters to control how far the shot put is thrown. We will assess how adjusting the maximum acceleration or velocity affects the distance.
+    \item Evaluating Shot Exit Position: We will use the same metric of throwing distance, but instead evaluate how the end joint position of the robot affects throwing distance. For example, if the robot moves its hand only in a horizontal position, how far will the shot move compared to moving at a 45 degree angle upwards? We aim to define an optimal throwing angle, and can compare that to the angle used by human throwers. 
     \item Extras (Given time):
     \begin{itemize}
         \item Engaging lower limb movement: Similar to the above evaluations, we want to assess how engaging additional joints can improve the shot distance. For this we will use different levels of joint engagement, moving past just using the arm, towards also engaging the lower limbs, such as starting from a squatting position, to improve the final distance.
-        \item Trajectory Optimization: Using trajectory optimization to find the best performing joint motion to maximize the distance traveled. Perhaps this can lend new insight to the shot putting world, or it may converge to a similar movement pattern that we see in olympice shot putters.
+        \item Trajectory Optimization: Using trajectory optimization to find the best performing joint motion to maximize the distance traveled. Perhaps this can lend new insight to the shot putting world, or it may converge to a similar movement pattern that we see in Olympic shot putters.
     \end{itemize}
 \end{itemize}
 
@@ -359,25 +360,33 @@ To increase the complexity and improve throwing performance we plan to use via p
 % citation first, followed by the original foreign-language citation \cite{b6}.
 
 \begin{thebibliography}{00}
+% IEEE Reference Guide (v3.28.2025): entries are numbered in the order they are first cited,
+% so a commented entry is uncommented (and moved to its place in that order) once it is cited.
 
-\bibitem{luoSMPLOlympicsSportsEnvironments2024} Luo, Zhengyi and Wang, Jiashun and Liu, Kangni and Zhang
+\bibitem{luoSMPLOlympicsSportsEnvironments2024} Z.~Luo \emph{et~al.}, ``SMPLOlympics: Sports environments for physically simulated humanoids,'' 2024, arXiv:2407.00187.
 
-% \bibitem{KIM2011438} Joo H. Kim, Optimization of throwing motion planning for whole-body humanoid mechanism.
+% \bibitem{KIM2011438} J.~H. Kim, ``Optimization of throwing motion planning for whole-body humanoid mechanism: Sidearm and maximum distance,'' \emph{Mech. Mach. Theory}, vol.~46, no.~4, pp. 438--453, Apr. 2011, doi: 10.1016/j.mechmachtheory.2010.11.019.
 
-% \bibitem{lynch2017modern} Lynch, Kevin M. and Park, Frank C., Modern Robotics: Mechanics, Planning, and Control
+% \bibitem{lynch2017modern} K.~M. Lynch and F.~C. Park, \emph{Modern Robotics: Mechanics, Planning, and Control}. Cambridge, U.K.: Cambridge Univ. Press, 2017.
 
-% \bibitem{munn2025wholebodydynamicthrowinglegged} Humphery Munn et al, Whole-Body Dynamic Throwing with Legged Manipulators
+% \bibitem{munn2025wholebodydynamicthrowinglegged} H.~Munn, B.~Tidd, P.~B\"{o}hm, M.~Gallagher, and D.~Howard, ``Whole-body dynamic throwing with legged manipulators,'' 2025, arXiv:2410.05681.
 
-\bibitem{todorov2012mujoco} Todorov, Emanuel and Erez, Tom and Tassa, Yuval, MuJoCo: A physics engine for model-based control
+\bibitem{todorov2012mujoco} E.~Todorov, T.~Erez, and Y.~Tassa, ``MuJoCo: A physics engine for model-based control,'' in \emph{Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst.}, 2012, pp. 5026--5033, doi: 10.1109/IROS.2012.6386109.
 
-\bibitem{unitree_h1_2026} Unitree Robotics, Unitree H1/H1-2: Universal Humanoid Robot
+\bibitem{unitree_h1_2026} Unitree Robotics. ``Unitree H1/H1-2: Universal humanoid robot.'' Accessed: Oct. 31, 2026. [Online]. Available: \url{https://www.unitree.com/h1}
 
-\bibitem{worldathletics_shotput} World Athletics
+\bibitem{worldathletics_shotput} World Athletics. ``Shot put.'' Accessed: Oct. 31, 2026. [Online]. Available: \url{https://worldathletics.org/disciplines/throws/shot-put}
 
-% \bibitem{enwiki:1381326776} Wikipedia contributors, World Humanoid Robot Games
+% \bibitem{enwiki:1381326776} ``World Humanoid Robot Games.'' \emph{Wikipedia}. Accessed: Nov. 1, 2026. [Online]. Available: \url{https://en.wikipedia.org/w/index.php?title=World_Humanoid_Robot_Games&oldid=1381326776}
 
-% \bibitem{Covic_2026}  Covic, Nermin and Lacevic, Bakir
-% Online Generation of Collision-Free Trajetories in Dynamic Environments
+% \bibitem{Covic_2026} N.~Covic and B.~Lacevic, ``Online generation of collision-free trajectories in dynamic environments,'' \emph{IEEE Robot. Autom. Lett.}, vol.~11, no.~9, pp. 10\,321--10\,328, Sep. 2026, doi: 10.1109/LRA.2026.3711837.
+
+% Candidates not in custom.bib yet (sources checked Nov. 8, 2026):
+% the rulebook behind the circle, sector, shot and put-from-the-shoulder rules (Technical Rules 32-33):
+% \bibitem{worldathletics_rules} World Athletics. \emph{C1.1 \& C2.1: Competition Rules \& Technical Rules}. (2026). Accessed: Nov. 8, 2026. [Online]. Available: \url{https://worldathletics.org/about-iaaf/documents/book-of-rules}
+% Unitree's official H1-2 robot description (URDF), the model our MuJoCo scene matches:
+% \bibitem{unitree_ros} Unitree Robotics. \emph{unitree\_ros: h1\_2\_description}. GitHub. Accessed: Nov. 8, 2026. [Online]. Available: \url{https://github.com/unitreerobotics/unitree_ros}
+
 
 % \bibitem{b1} G. Eason, B. Noble, and I. N. Sneddon, ``On certain integrals of Lipschitz-Hankel type involving products of Bessel functions,'' Phil. Trans. Roy. Soc. London, vol. A247, pp. 529--551, April 1955.
 % \bibitem{b2} J. Clerk Maxwell, A Treatise on Electricity and Magnetism, 3rd ed., vol. 2. Oxford: Clarendon, 1892, pp.68--73.
@@ -388,8 +397,5 @@ To increase the complexity and improve throwing performance we plan to use via p
 % \bibitem{b7} M. Young, The Technical Writer's Handbook. Mill Valley, CA: University Science, 1989.
 \end{thebibliography}
 
-% \vspace{12pt}
-% \color{red}
-% IEEE conference templates contain guidance text for composing and formatting conference papers. Please ensure that all template text is removed from your conference paper prior to submission to the conference. Failure to remove the template text from your paper may result in your paper not being published.
 
 \end{document}
