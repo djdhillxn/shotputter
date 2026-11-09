@@ -1,0 +1,395 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote. If that is unneeded, please comment it out.
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\begin{document}
+
+\title{Shot-Putting Humanoid\\
+{\Large CS 580 Project Proposal}
+%{\footnotesize \textsuperscript{*}Note: Sub-titles are not captured in Xplore and
+%should not be used}
+%\thanks{Identify applicable funding agency here. If none, delete this.}
+}
+
+\author{\IEEEauthorblockN{Dheeraj Dhillon}
+%\IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+%\textit{name of organization (of Aff.)}\\
+%City, Country \\
+%email address or ORCID}
+ddhillon@wisc.edu
+\and
+\IEEEauthorblockN{Danny Bader}
+%\IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+%\textit{name of organization (of Aff.)}\\
+%City, Country \\
+%email address or ORCID}
+djbader@wisc.edu
+}
+
+% \author{\IEEEauthorblockN{1\textsuperscript{st} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% \and
+% \IEEEauthorblockN{2\textsuperscript{nd} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% \and
+% \IEEEauthorblockN{3\textsuperscript{rd} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% \and
+% \IEEEauthorblockN{4\textsuperscript{th} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% \and
+% \IEEEauthorblockN{5\textsuperscript{th} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% \and
+% \IEEEauthorblockN{6\textsuperscript{th} Given Name Surname}
+% \IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+% \textit{name of organization (of Aff.)}\\
+% City, Country \\
+% email address or ORCID}
+% }
+
+\maketitle
+
+% \begin{abstract}
+% This document is a model and instructions for \LaTeX.
+% This and the IEEEtran.cls file define the components of your paper [title, text, heads, etc.]. *CRITICAL: Do Not Use Symbols, Special Characters, Footnotes, 
+% or Math in Paper Title or Abstract.
+% \end{abstract}
+
+% \begin{IEEEkeywords}
+% component, formatting, style, styling, insert
+% \end{IEEEkeywords}
+
+\section{Project Setting}
+% This document is a model and instructions for \LaTeX.
+% Please observe the conference page limits. 
+
+The task we want to perform is shot-putting using a humanoid robot. We are motivated for this project as it applies many of the concepts covered in our course, while also engaged our interest in humanoid robotics. There are existing tasks where robots have completed running, walking, and even javeline throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, but we have not seen a humanoid robot perform the shot put event.
+%Our motivation for it is two-fold, firstly, this task requires 
+%careful balancing and taking in accounts of several factors of humanoid robots, through this project we aim to understand how it all works. The second is recency effect of the robots doing tasks in robot olympics, where 
+%We are also motivated by the recent world humanoid robot games \cite{enwiki:1381326776} that featured an expansive foray into various 
+%games from track and racket games to weightlifting and gymnastics. Shotput is an event that was not featured, 
+%among other throwing games. We want to take up that challenge. We found research on humanoid robots that 
+We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed integration of the Unitree H1-2 dynamics robot \cite{unitree_h1_2026} that we plan to use. This robot has greater lifting capabilities necessary for our task of lifting and throwing the shot put. It additionally has detailed finger control for our task of grabbing the shot put. Webots does not have the detailed finger usage available on the Unitree H1-2 robot, while MuJoCo has this support along with available source code and support tools for us to leverage for our project. 
+
+%We make this choice of robot because it is specifically labor intenseive tasks 
+%requiring heavy lifting. 
+%We get motivation from this paper 
+% \cite{luoSMPLOlympicsSportsEnvironments2024} we also follow this resource.
+% \cite{KIM2011438}.
+% and
+% Whole-Body Dynamic Throwing with Legged Manipulators 
+% \cite{munn2025wholebodydynamicthrowinglegged}. We also
+% refer to \cite{lynch2017modern} chapter 11 and 12.
+% this paper also deatils about online generation of collision free trajectories 
+% \cite{Covic_2026}.
+%https://github.com/robot-descriptions/robot_descriptions.py
+
+\section{Techniques}
+
+%import the unitree t1 robot urdf.
+We will begin our project with a simplified version of the shot put, where the feet are fixed, and they are throwing primarily from the arm joints only. 
+The two main features from class we plan to integrate into our project are trajectory generation and forward kinematics. 
+Forward Kinematics will be needed throughout the project, in order to define the starting and positions needed throughout the movement in order to inform to the robot how it should move. Trajectory generation will then be able to leverage the forward kinematics we define here. 
+For trajectory generation, we will use quintic polynomials to control both velocity and acceleration parameters. Trajectory generation will be used to define the force and motion used to push the shot to a desired final location. Varying trajectory generation limits will allow us to control how far or short the shot put travels. 
+To increase the complexity and improve throwing performance we plan to use via points to achieve the varying steps in the shot put process, which we plan to obtain from video demonstrations. As part of this, we will attempt to engage the lower limbs of the model for the throwing task and involve squatting elements, to increase the force we can produce with the robot. 
+
+
+% We plan to use trajectory generation using quintic polynomials. Using quintic 
+% We make use of viapoints to create the shotput motion in a phased manner.
+
+% We plan to make use of forwards kinematics and jacobians, which are absolutely necessary here.
+% We also would require deep understanding of the dynamics.
+% We then plan to introduce a trajectory optimization formulation to maximize the distance of the
+% throw of the shot, constraint to land in a permitted sector, and that the robot does not go
+% out the ring until the ball lands.
+
+% the unitree h1-2 robot has 
+
+\section{Evaluation Plan} %Evaluation Plan}
+
+\begin{itemize}
+    \item Evaluating Trajectory Generation: Our metric of evaluation will be the distance the shot put is thrown, based on world athletic guidelines\cite{worldathletics_shotput}. We will vary the trajectory generation parameters to control how far the shot put is thrown. We will assess how adjusting maximum acceleration or velocity affects the distance.
+    \item Evaluating Shot Exit Position: We will use the same metric of throwing distance, but instead evalute how the end joint position of the robot affects throwing distance. For example, if the robot moves its hand only in a horizontal position, how far will the shot move compared to moving at a 45 degree angle upwards? We aim to define an optimal throwing angle, and can compare that to the angle used by human throwers. 
+    \item Extras (Given time):
+    \begin{itemize}
+        \item Engaging lower limb movement: Similar to the above evaluations, we want to assess how engaging additional joints can improve the shot distance. For this we will use different levels of joint engagement, moving past just using the arm, towards also engaging the lower limbs, such as starting from a squatting position, to improve the final distance.
+        \item Trajectory Optimization: Using trajectory optimization to find the best performing joint motion to maximize the distance traveled. Perhaps this can lend new insight to the shot putting world, or it may converge to a similar movement pattern that we see in olympice shot putters.
+    \end{itemize}
+\end{itemize}
+
+% For trajectory optimization, we will vary 
+
+% To evaluate, setting a target landing zone, we want to measure how accurately we land in the zone.
+% the two axis that we want to measure are maximum radial distance, with the constraint of landing in the 
+% allowed area. the second being precision where we first set the mark on a target point (in a feasible workspace area)
+% and see how close we can get to that target point.
+
+% We want to perform experimetns by trying out the two different ways shotput in thrown by humans, the glide technique
+% and the rotational technique. 
+% among the various experiments listed above before mentioning the two ways,
+% we will compare the performances of both these two on all of them. We plan to set the 
+% contraints by following the rules by the IAAF \cite{worldathletics_shotput}.
+
+% Although we have focused solely on shortput and going deep into it through various evaluatory experiments, we believe that the broader idea of working towards such competitive sports is something that others could take inspiration from, our approach in that sense. There is also.There is also the flingbot paper from which we take inspiration into the use cases of or potential use cases of what we have described here in our paper.
+
+% Firstly, we want to focus on trajectory generation, and the evaluation that we want to do is in the throwing sector for the workspace. We want to set a target point and see if we can adjust the angles and the trajectory of the humanoid, so that as it throws the ball, it lands precisely, or very close to the target that we have set. And that is the first. That is one of the experiments that we want to do. The other one is the trajectory optimization approach that we want to try, in which we do define, broadly. Our foremost goal is to define the trajectory optimization formally for the shot putting task, and we aim to work towards it, if time permits, or as a more ambitious goal.
+
+% So initially how we want to go about doing is over in this competitive sports community, over several centuries there have been very effective techniques that have been devised for this particular task of shot putting, ranging from the standing technique, the gliding technique, and the spin or rotational technique. We aim to focus on the standing technique. It is the most simplest one, albeit it does require a series of motions that, to define the joint angle space to the humanoid, is a non-trivial task, and it has not yet been approached or worked towards to the best of our knowledge, and that is also a reason why we are motivated to work this way. We plan to look at video demonstrations by athletes and coaches that describe the most effective mechanics and kinesiology behind it.
+
+% \section{Timeline and Feasibility}
+% although we understand this is a very difficult undertaking.
+% but we believe that this is achievable in the timeline that we plan. with the setup 
+% we have already created, we have run expriments that give us a proof of concept. 
+% in the coming weeks, we intend to focus heavily on the 
+
+
+% \section{Ease of Use}
+
+% \section{Prepare Your Paper Before Styling}
+% Before you begin to format your paper, first write and save the content as a 
+% separate text file. Complete all content and organizational editing before 
+% formatting. Please note sections \ref{AA}--\ref{SCM} below for more information on 
+% proofreading, spelling and grammar.
+
+% Keep your text and graphic files separate until after the text has been 
+% formatted and styled. Do not number text heads---{\LaTeX} will do that 
+% for you.
+
+% \subsection{Abbreviations and Acronyms}\label{AA}
+% Define abbreviations and acronyms the first time they are used in the text, 
+% even after they have been defined in the abstract. Abbreviations such as 
+% IEEE, SI, MKS, CGS, ac, dc, and rms do not have to be defined. Do not use 
+% abbreviations in the title or heads unless they are unavoidable.
+
+% \subsection{Units}
+% \begin{itemize}
+% \item Use either SI (MKS) or CGS as primary units. (SI units are encouraged.) English units may be used as secondary units (in parentheses). An exception would be the use of English units as identifiers in trade, such as ``3.5-inch disk drive''.
+% \item Avoid combining SI and CGS units, such as current in amperes and magnetic field in oersteds. This often leads to confusion because equations do not balance dimensionally. If you must use mixed units, clearly state the units for each quantity that you use in an equation.
+% \item Do not mix complete spellings and abbreviations of units: ``Wb/m\textsuperscript{2}'' or ``webers per square meter'', not ``webers/m\textsuperscript{2}''. Spell out units when they appear in text: ``. . . a few henries'', not ``. . . a few H''.
+% \item Use a zero before decimal points: ``0.25'', not ``.25''. Use ``cm\textsuperscript{3}'', not ``cc''.)
+% \end{itemize}
+
+% \subsection{Equations}
+% Number equations consecutively. To make your 
+% equations more compact, you may use the solidus (~/~), the exp function, or 
+% appropriate exponents. Italicize Roman symbols for quantities and variables, 
+% but not Greek symbols. Use a long dash rather than a hyphen for a minus 
+% sign. Punctuate equations with commas or periods when they are part of a 
+% sentence, as in:
+% \begin{equation}
+% a+b=\gamma\label{eq}
+% \end{equation}
+
+% Be sure that the 
+% symbols in your equation have been defined before or immediately following 
+% the equation. Use ``\eqref{eq}'', not ``Eq.~\eqref{eq}'' or ``equation \eqref{eq}'', except at 
+% the beginning of a sentence: ``Equation \eqref{eq} is . . .''
+
+% \subsection{\LaTeX-Specific Advice}
+
+% Please use ``soft'' (e.g., \verb|\eqref{Eq}|) cross references instead
+% of ``hard'' references (e.g., \verb|(1)|). That will make it possible
+% to combine sections, add equations, or change the order of figures or
+% citations without having to go through the file line by line.
+
+% Please don't use the \verb|{eqnarray}| equation environment. Use
+% \verb|{align}| or \verb|{IEEEeqnarray}| instead. The \verb|{eqnarray}|
+% environment leaves unsightly spaces around relation symbols.
+
+% Please note that the \verb|{subequations}| environment in {\LaTeX}
+% will increment the main equation counter even when there are no
+% equation numbers displayed. If you forget that, you might write an
+% article in which the equation numbers skip from (17) to (20), causing
+% the copy editors to wonder if you've discovered a new method of
+% counting.
+
+% {\BibTeX} does not work by magic. It doesn't get the bibliographic
+% data from thin air but from .bib files. If you use {\BibTeX} to produce a
+% bibliography you must send the .bib files. 
+
+% {\LaTeX} can't read your mind. If you assign the same label to a
+% subsubsection and a table, you might find that Table I has been cross
+% referenced as Table IV-B3. 
+
+% {\LaTeX} does not have precognitive abilities. If you put a
+% \verb|\label| command before the command that updates the counter it's
+% supposed to be using, the label will pick up the last counter to be
+% cross referenced instead. In particular, a \verb|\label| command
+% should not go before the caption of a figure or a table.
+
+% Do not use \verb|\nonumber| inside the \verb|{array}| environment. It
+% will not stop equation numbers inside \verb|{array}| (there won't be
+% any anyway) and it might stop a wanted equation number in the
+% surrounding equation.
+
+% \subsection{Some Common Mistakes}\label{SCM}
+% \begin{itemize}
+% \item The word ``data'' is plural, not singular.
+% \item The subscript for the permeability of vacuum $\mu_{0}$, and other common scientific constants, is zero with subscript formatting, not a lowercase letter ``o''.
+% \item In American English, commas, semicolons, periods, question and exclamation marks are located within quotation marks only when a complete thought or name is cited, such as a title or full quotation. When quotation marks are used, instead of a bold or italic typeface, to highlight a word or phrase, punctuation should appear outside of the quotation marks. A parenthetical phrase or statement at the end of a sentence is punctuated outside of the closing parenthesis (like this). (A parenthetical sentence is punctuated within the parentheses.)
+% \item A graph within a graph is an ``inset'', not an ``insert''. The word alternatively is preferred to the word ``alternately'' (unless you really mean something that alternates).
+% \item Do not use the word ``essentially'' to mean ``approximately'' or ``effectively''.
+% \item In your paper title, if the words ``that uses'' can accurately replace the word ``using'', capitalize the ``u''; if not, keep using lower-cased.
+% \item Be aware of the different meanings of the homophones ``affect'' and ``effect'', ``complement'' and ``compliment'', ``discreet'' and ``discrete'', ``principal'' and ``principle''.
+% \item Do not confuse ``imply'' and ``infer''.
+% \item The prefix ``non'' is not a word; it should be joined to the word it modifies, usually without a hyphen.
+% \item There is no period after the ``et'' in the Latin abbreviation ``et al.''.
+% \item The abbreviation ``i.e.'' means ``that is'', and the abbreviation ``e.g.'' means ``for example''.
+% \end{itemize}
+% An excellent style manual for science writers is \cite{b7}.
+
+% \subsection{Authors and Affiliations}
+% \textbf{The class file is designed for, but not limited to, six authors.} A 
+% minimum of one author is required for all conference articles. Author names 
+% should be listed starting from left to right and then moving down to the 
+% next line. This is the author sequence that will be used in future citations 
+% and by indexing services. Names should not be listed in columns nor group by 
+% affiliation. Please keep your affiliations as succinct as possible (for 
+% example, do not differentiate among departments of the same organization).
+
+% \subsection{Identify the Headings}
+% Headings, or heads, are organizational devices that guide the reader through 
+% your paper. There are two types: component heads and text heads.
+
+% Component heads identify the different components of your paper and are not 
+% topically subordinate to each other. Examples include Acknowledgments and 
+% References and, for these, the correct style to use is ``Heading 5''. Use 
+% ``figure caption'' for your Figure captions, and ``table head'' for your 
+% table title. Run-in heads, such as ``Abstract'', will require you to apply a 
+% style (in this case, italic) in addition to the style provided by the drop 
+% down menu to differentiate the head from the text.
+
+% Text heads organize the topics on a relational, hierarchical basis. For 
+% example, the paper title is the primary text head because all subsequent 
+% material relates and elaborates on this one topic. If there are two or more 
+% sub-topics, the next level head (uppercase Roman numerals) should be used 
+% and, conversely, if there are not at least two sub-topics, then no subheads 
+% should be introduced.
+
+% \subsection{Figures and Tables}
+% \paragraph{Positioning Figures and Tables} Place figures and tables at the top and 
+% bottom of columns. Avoid placing them in the middle of columns. Large 
+% figures and tables may span across both columns. Figure captions should be 
+% below the figures; table heads should appear above the tables. Insert 
+% figures and tables after they are cited in the text. Use the abbreviation 
+% ``Fig.~\ref{fig}'', even at the beginning of a sentence.
+
+% \begin{table}[htbp]
+% \caption{Table Type Styles}
+% \begin{center}
+% \begin{tabular}{|c|c|c|c|}
+% \hline
+% \textbf{Table}&\multicolumn{3}{|c|}{\textbf{Table Column Head}} \\
+% \cline{2-4} 
+% \textbf{Head} & \textbf{\textit{Table column subhead}}& \textbf{\textit{Subhead}}& \textbf{\textit{Subhead}} \\
+% \hline
+% copy& More table copy$^{\mathrm{a}}$& &  \\
+% \hline
+% \multicolumn{4}{l}{$^{\mathrm{a}}$Sample of a Table footnote.}
+% \end{tabular}
+% \label{tab1}
+% \end{center}
+% \end{table}
+
+% \begin{figure}[htbp]
+% \centerline{\includegraphics{fig1.png}}
+% \caption{Example of a figure caption.}
+% \label{fig}
+% \end{figure}
+
+% Figure Labels: Use 8 point Times New Roman for Figure labels. Use words 
+% rather than symbols or abbreviations when writing Figure axis labels to 
+% avoid confusing the reader. As an example, write the quantity 
+% ``Magnetization'', or ``Magnetization, M'', not just ``M''. If including 
+% units in the label, present them within parentheses. Do not label axes only 
+% with units. In the example, write ``Magnetization (A/m)'' or ``Magnetization 
+% \{A[m(1)]\}'', not just ``A/m''. Do not label axes with a ratio of 
+% quantities and units. For example, write ``Temperature (K)'', not 
+% ``Temperature/K''.
+
+% \section*{Acknowledgment}
+
+% The preferred spelling of the word ``acknowledgment'' in America is without 
+% an ``e'' after the ``g''. Avoid the stilted expression ``one of us (R. B. 
+% G.) thanks $\ldots$''. Instead, try ``R. B. G. thanks$\ldots$''. Put sponsor 
+% acknowledgments in the unnumbered footnote on the first page.
+
+% \section*{References}
+
+% Please number citations consecutively within brackets \cite{b1}. The 
+% sentence punctuation follows the bracket \cite{b2}. Refer simply to the reference 
+% number, as in \cite{b3}---do not use ``Ref. \cite{b3}'' or ``reference \cite{b3}'' except at 
+% the beginning of a sentence: ``Reference \cite{b3} was the first $\ldots$''
+
+% Number footnotes separately in superscripts. Place the actual footnote at 
+% the bottom of the column in which it was cited. Do not put footnotes in the 
+% abstract or reference list. Use letters for table footnotes.
+
+% Unless there are six authors or more give all authors' names; do not use 
+% ``et al.''. Papers that have not been published, even if they have been 
+% submitted for publication, should be cited as ``unpublished'' \cite{b4}. Papers 
+% that have been accepted for publication should be cited as ``in press'' \cite{b5}. 
+% Capitalize only the first word in a paper title, except for proper nouns and 
+% element symbols.
+
+% For papers published in translation journals, please give the English 
+% citation first, followed by the original foreign-language citation \cite{b6}.
+
+\begin{thebibliography}{00}
+
+\bibitem{luoSMPLOlympicsSportsEnvironments2024} Luo, Zhengyi and Wang, Jiashun and Liu, Kangni and Zhang
+
+% \bibitem{KIM2011438} Joo H. Kim, Optimization of throwing motion planning for whole-body humanoid mechanism.
+
+% \bibitem{lynch2017modern} Lynch, Kevin M. and Park, Frank C., Modern Robotics: Mechanics, Planning, and Control
+
+% \bibitem{munn2025wholebodydynamicthrowinglegged} Humphery Munn et al, Whole-Body Dynamic Throwing with Legged Manipulators
+
+\bibitem{todorov2012mujoco} Todorov, Emanuel and Erez, Tom and Tassa, Yuval, MuJoCo: A physics engine for model-based control
+
+\bibitem{unitree_h1_2026} Unitree Robotics, Unitree H1/H1-2: Universal Humanoid Robot
+
+\bibitem{worldathletics_shotput} World Athletics
+
+% \bibitem{enwiki:1381326776} Wikipedia contributors, World Humanoid Robot Games
+
+% \bibitem{Covic_2026}  Covic, Nermin and Lacevic, Bakir
+% Online Generation of Collision-Free Trajetories in Dynamic Environments
+
+% \bibitem{b1} G. Eason, B. Noble, and I. N. Sneddon, ``On certain integrals of Lipschitz-Hankel type involving products of Bessel functions,'' Phil. Trans. Roy. Soc. London, vol. A247, pp. 529--551, April 1955.
+% \bibitem{b2} J. Clerk Maxwell, A Treatise on Electricity and Magnetism, 3rd ed., vol. 2. Oxford: Clarendon, 1892, pp.68--73.
+% \bibitem{b3} I. S. Jacobs and C. P. Bean, ``Fine particles, thin films and exchange anisotropy,'' in Magnetism, vol. III, G. T. Rado and H. Suhl, Eds. New York: Academic, 1963, pp. 271--350.
+% \bibitem{b4} K. Elissa, ``Title of paper if known,'' unpublished.
+% \bibitem{b5} R. Nicole, ``Title of paper with only first word capitalized,'' J. Name Stand. Abbrev., in press.
+% \bibitem{b6} Y. Yorozu, M. Hirano, K. Oka, and Y. Tagawa, ``Electron spectroscopy studies on magneto-optical media and plastic substrate interface,'' IEEE Transl. J. Magn. Japan, vol. 2, pp. 740--741, August 1987 [Digests 9th Annual Conf. Magnetics Japan, p. 301, 1982].
+% \bibitem{b7} M. Young, The Technical Writer's Handbook. Mill Valley, CA: University Science, 1989.
+\end{thebibliography}
+
+% \vspace{12pt}
+% \color{red}
+% IEEE conference templates contain guidance text for composing and formatting conference papers. Please ensure that all template text is removed from your conference paper prior to submission to the conference. Failure to remove the template text from your paper may result in your paper not being published.
+
+\end{document}
