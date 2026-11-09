@@ -1,0 +1,215 @@
+# ==================================================================================================
+#  Whole-body trajectory optimization of the standing put            (src/throw_optimization.py)
+# ==================================================================================================
+#
+#  The H1-2 starts at rest in the start stance, turns, strikes, releases the shot, follows through
+#  and comes to rest; the shot lands as far past the rim as possible, inside the sector. The
+#  problem in equations is the section "Trajectory Optimization" of
+#  final_paper/cs580_robotics_the_final_one.tex; [symbols] in the comments below are its symbols.
+#
+#  Solve:     python -m src.throw_optimization                          # this file
+#             python -m src.throw_optimization --config configs/throw/MY_VARIANT.yaml
+#  Play:      python -m src.throw_optimization --play RUN_DIR/start_00   # physics, see playback.yaml
+#
+#  A variant is a file that begins with "extends: optimization.yaml" and states only what differs:
+#
+#      extends: optimization.yaml
+#      time:
+#        knots: {turn: 30, strike: 20, follow: 16}
+#
+#  Every key a variant states must exist here (a misspelt key is an error), maps are merged key by
+#  key, and a list (keyframes, starts, rounds, torque_fraction_by_joint) replaces the whole list.
+#  Every run writes the config it actually used to RUN_DIR/start_XX/config.yaml; passing that file
+#  to --config repeats the run.
+#
+#  Units are SI (m, s, N, N m, rad) unless a key says otherwise (_ms, _deg). Paths are relative to
+#  the repository root.
+
+robot:
+  # MuJoCo model of the H1-2 in the throwing arena. Its joint ranges, motor torque limits [tau_max]
+  # and masses are the official Unitree ones (identical to unitree_ros/robots/h1_2_description);
+  # the speed limits [qdot_max] are read from assets/h1_2_description/h1_2.urdf. The throwing
+  # circle's radius [R_c] = 1.0675 m is read from the scene's throwing_circle geom. The optimizer
+  # uses this model's equations of motion with contacts, joint limits and equality constraints
+  # switched off: floor and hand forces are decision variables instead.
+  scene: assets/h1_2_shotput_scene.xml
+
+keyframes:
+  # The human priors [xhat_a]: pose files the plan is pulled toward at one knot each. A keyframe's
+  # pose is exactly the state MuJoCo starts that file in (after its balance_solve, if it has one).
+  # The pull on keyframe a is [w_a] (weight) times the per-coordinate pattern objective.keyframe_pull,
+  # times joint_scale for the joints listed [Gamma_a], times the round's keyframe_scale [alpha_rho].
+  #   knot: start        k = 0. Also the static start stance [x_0] (the plan begins at rest there,
+  #                      holding the shot), the reference height of the put rule, and the pose whose
+  #                      physical hold the shot cradle is measured from.
+  #   knot: end_of_turn  k = N_1
+  #   knot: release      k = r = N_1 + N_2, the last knot with the shot in the hand
+  # This version of the optimizer expects exactly these three, in this order.
+  - file: configs/experiments/the_pilot.json
+    knot: start
+    weight: 5.0
+  - file: configs/experiments/the_one_after_the_initial_stance.json
+    knot: end_of_turn
+    weight: 1.0
+  - file: configs/experiments/the_release_position.json
+    knot: release
+    weight: 1.0
+    joint_scale:                   # [gamma_w] the release keyframe's hand orientation is only a rough guess
+      right_wrist_roll_joint: 0.1
+      right_wrist_pitch_joint: 0.1
+      right_wrist_yaw_joint: 0.1
+
+time:
+  # Three segments with a fixed number of knot intervals each and one free time step per segment
+  # [h_1, h_2, h_3]. Knots k = 0..N with N = N_1 + N_2 + N_3.
+  knots:
+    turn: 24                       # [N_1] start stance -> turned keyframe
+    strike: 20                     # [N_2] turned keyframe -> release
+    follow: 12                     # [N_3] release -> end stance
+  # Bounds [hlow_sigma, hhigh_sigma] on each segment's time step, in ms. The equations of motion
+  # hold only at the knots, so the steps stay short enough that nothing can happen unseen between
+  # them (the strike is the fastest part).
+  step_bounds_ms:
+    turn: [10.0, 35.0]
+    strike: [6.0, 18.0]
+    follow: [20.0, 40.0]
+
+limits:
+  joint_margin_rad: 0.02           # [delta_q] every joint stays this far inside its URDF range
+  joint_speed_fraction: 1.0        # [kappa_v] of each joint's URDF speed limit
+  # Share [kappa_tau] of each motor's torque limit the plan may use; the rest is headroom for the
+  # feedback that tracks the plan in the simulator. A saturated motor cannot correct anything, and
+  # the weak arm motors (18-19 N m) carry the 7.26 kg shot, so they keep the most.
+  torque_fraction: 0.85            # every joint not matched below
+  torque_fraction_by_joint:        # [name fragment, share]; the first fragment found in the name wins
+    - [ankle, 0.6]
+    - [shoulder_pitch, 0.8]
+    - [shoulder_roll, 0.8]
+    - [shoulder_yaw, 0.7]
+    - [elbow, 0.7]
+    - [wrist, 0.7]
+  pelvis_height_m: [0.5, 1.3]      # [z_lo, z_hi] box bounds on the pelvis height
+  pelvis_tilt_rad: 0.9             # [gamma] bound on the pelvis pitch and roll (its x, y stay inside the
+                                   # circle and its yaw is free)
+
+feet:
+  # Floor contact is free: every sole point may push (then it must touch the floor and not slide)
+  # or not (then it may lift), so the solver decides when a foot is flat, on its toe, pivots or flies.
+  points: [toe+y, toe-y, heel+y, heel-y, ball]   # per foot, the set [C]: the four corners of the sole
+                                                 # and the ball (middle of the toe edge, to pivot on);
+                                                 # the four corners are required, the ball optional
+  friction: 0.8                    # [mu] while moving (the simulator uses 1.2 for foot on floor)
+  still_friction: 0.3              # [mu_s] at the held start and the end stance: MuJoCo's soft
+                                   # friction gives sideways force only by creeping, so a still
+                                   # stance that pushes its feet apart would drift
+  support_band: [0.8, 1.3]         # [beta_lo, beta_hi] the floor carries this share of the total
+                                   # weight at every knot: no hops or launches (the simulator's soft
+                                   # feet cannot reproduce abrupt load swings)
+  cop_margin_m:                    # each loaded foot's centre of pressure stays this far inside its
+    still: 0.015                   # [delta_s] sole, sideways and from the heel (a toe stance passes)
+    moving: 0.01                   # [delta_m]
+  max_point_force:                 # bounds on each point's force, in units of the total weight [mg]
+    horizontal: 2.0
+    vertical: 3.0
+
+hand:
+  # The shot rides in a cradle of hand surfaces, measured from the start keyframe's physical hold:
+  # each hand body touching the settled shot is a wall [n_i] that can only push, along its measured
+  # direction. The palm is rigid; a finger pushes at most what its 1 N m joints resist.
+  settle_s: 0.6                    # the hold is simulated this long before the walls are read
+  finger_strength_fraction: 0.5    # [kappa_f] share of that finger push the plan may use
+  min_palm_force_n: 15.0           # [lambda_min] the palm keeps pressing the shot until release
+  max_wall_force_shot_weights: 20.0   # cap on any wall's push (the palm's too), in shot weights:
+                                      # [lambdabar_i = min(kappa_f Lambda_i, 20 m_s g)]
+
+rules:
+  # The rules of the event (World Athletics), and safety margins on them.
+  circle_margin_m: 0.02            # [delta_c] every sole point stays this far inside the circle
+  sector_half_angle_deg: 15.0      # [theta_s] the shot lands within this of the centre line (the
+                                   # real sector is 34.92 deg wide, 17.46 to each side)
+  # The put is from the shoulder: until release the shot stays at or above its height above the
+  # neck in the start keyframe, less neck_drop_tolerance_m, and never behind the line of the
+  # shoulders by more than behind_shoulders_tolerance_m.
+  neck_drop_tolerance_m: 0.03      # [delta_n]
+  behind_shoulders_tolerance_m: 0.02   # [delta_b]
+
+clearance:
+  # Signed distances between body parts (MuJoCo's collision geometry) stay above a margin, at every
+  # knot: legs-legs, each arm-trunk, arm-arm, arms-legs, and the carried shot against the body.
+  robot_m: 0.005                   # [d_min] between body parts
+  shot_m: 0.005                    # [d_min] carried shot against the rest of the body
+  horizon_m: 0.05                  # [dbar] distances above this are not resolved (inactive constraint)
+
+release:
+  separation_knots: 4              # [n_sep] after release, the hand moves away from the flying
+                                   # shot at this many knots
+
+finish:
+  max_com_speed_m_s: 0.3           # [v_end] horizontal centre-of-mass speed over the last step: the
+                                   # follow-through ends nearly at rest, in a static stance
+
+objective:
+  # minimize  -D + keyframe pulls + torque effort + torque and force rates + final joint speed
+  kind: max_distance               # [D] distance past the rim; the only kind implemented so far
+  keyframe_pull:                   # [omega_p, omega_o, omega_theta] pull per pose coordinate, before
+                                   # each keyframe's weight (together the diagonal of [Q_a])
+    pelvis_position: 4.0
+    pelvis_orientation: 1.0
+    joints: 1.0
+  torque: 1.0e-3                   # [w_tau]  mean over knots of sum_j (tau_j / tau_max_j)^2
+  torque_rate: 1.0e-2              # [w_dtau] sum over knots of |change of tau / tau_max|^2
+  force_rate: 0.2                  # [w_df]   sum over knots of |change of f / total weight|^2
+  final_joint_speed: 1.0e-2        # [w_v]    |qdot / qdot_max|^2 over the last step
+
+rounds:
+  # Continuation: the problem is solved this many times, each round warm-started from the last
+  # (solution and multipliers). The keyframes first steer the solve, then let go [alpha_rho]; the
+  # contact conditions tighten: complementarity [eps_c] (force x height, in weight x m) and slip
+  # [eps_s] (force x squared sliding step, in weight x m^2). max_iter and tol go to IPOPT.
+  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 250, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 400, tol: 1.0e-4}
+
+solver:
+  ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)
+    hessian_approximation: limited-memory
+    limited_memory_max_history: 12
+    acceptable_tol: 1.0e-3
+    acceptable_iter: 10
+    constr_viol_tol: 1.0e-4
+    mu_strategy: adaptive
+    nlp_scaling_method: gradient-based
+    print_level: 0
+    sb: "yes"
+    linear_solver: mumps
+  warm_start:                      # added from the second round on
+    warm_start_init_point: "yes"
+    warm_start_bound_push: 1.0e-6
+    warm_start_mult_bound_push: 1.0e-6
+    mu_init: 1.0e-4
+  log_print_level: 5               # detail of RUN_DIR/start_XX/ipopt.roundN.txt
+
+numerics:
+  time_unit_s: 0.01                # the time-step variables are in this unit (scaling only)
+  finite_difference_step: 1.0e-6   # step of the finite differences through MuJoCo (Jacobians)
+
+initial_guess:
+  # Each start is a cold start: the keyframe path (joints on a cubic spline through the keyframes,
+  # the left foot flat and pivoting between its keyframe spots), timed with one of these segment
+  # durations in s; after release the joints coast to a stop; floor and hand forces are a
+  # least-squares fit to it, and the torques follow. --starts N uses the first N of them, and
+  # --warm RUN_DIR adds a start from an earlier solution with the same knots.
+  starts:                          # the paper's throw: the first, {turn: 0.6, strike: 0.3, follow: 0.4}
+    - {turn: 0.6, strike: 0.3, follow: 0.4}
+    - {turn: 0.45, strike: 0.24, follow: 0.36}
+    - {turn: 0.75, strike: 0.34, follow: 0.44}
+    - {turn: 0.55, strike: 0.2, follow: 0.4}
+  follow_decay_s: 0.08             # [T] time constant of the coasting after release
+  touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
+
+selection:
+  max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
+                                   # is below this; the best start is the farthest feasible one
+
+output:
+  dir: docs/runs/throw_optimization   # where runs go (--out overrides); one start_XX/ per start

@@ -4,12 +4,16 @@ throw_playback.py
 Run a solved throw (plan.npz from src/throw_optimization.py) in full MuJoCo physics and look at it.
 
 The robot starts in the plan's start stance with the free shot settled in its hand, holds still
-for HOLD_S, then follows the plan: the planned joint torques as feedforward plus joint feedback
-toward the planned angles and speeds. The right fingers open at the planned release and the shot
-leaves the hand by itself. Nothing holds or launches the shot; the simulator decides.
+for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
+the planned angles and speeds. The right fingers open at the planned release and the shot leaves
+the hand by itself. Nothing holds or launches the shot; the simulator decides. Every number
+(timing, gains, the tracker, what counts as landed or fallen, pictures) is in
+configs/throw/playback.yaml; the plan's own model (scene, start keyframe, sole points) comes from
+the run's config.yaml.
 
     python -m src.throw_optimization --play RUN_DIR      # rollout -> metrics.json, filmstrip.png, throw.gif
     mjpython -m src.throw_optimization --view RUN_DIR    # watch the rollout (loops)
+    ... --playback-config FILE                           # another playback config
 """
 
 import json
@@ -20,15 +24,11 @@ import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
+from . import throw_config
 from .ballistics import BallisticPlanner
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 
-BODY = 27
-HOLD_S = 0.4              # still stance before the throw starts
-AFTER_S = 0.6             # keep simulating the robot after the plan ends
-FINGER_OPEN_S = 0.08
-CIRCLE_R = 1.0675
-RECORD_EVERY = 4          # physics steps per recorded frame (2 ms)
+BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
 
 
 class WholeBodyTracker:
@@ -44,21 +44,21 @@ class WholeBodyTracker:
         use the plan's torques:  tau = tau_plan          (prior: on the plan, this is the solution)
 
     The joint torques then follow from the joint rows of the equations of motion. Unlike joint
-    feedback alone, an error of the pelvis is corrected, through the ground forces.
+    feedback alone, an error of the pelvis is corrected, through the ground forces. The gains and
+    weights are the playback config's "tsid" section.
     """
 
-    KP = np.r_[np.full(6, 100.0), np.full(BODY, 400.0)]       # 1/s^2: pelvis, joints
-    KD = 2.0 * np.sqrt(KP)                                    # critically damped
-    MU = 0.7
-    W_BASE, W_CONTACT, W_FORCE = 1e3, 1e2, 3e-3     # physics rows effectively hard; forces per N
-    W_TRACK = np.r_[np.full(6, 10.0), np.ones(BODY)]   # the pelvis task outranks the posture
-    W_LIMIT = 1e3                                       # a saturated motor is pinned at its limit
-    W_FF = 3.0                                          # pull toward the planned torques, per tau_max
-    TOUCH_M = 0.003
-
-    def __init__(self, model, data, kin, plan, corner_bodies, corner_local):
+    def __init__(self, model, data, kin, plan, corner_bodies, corner_local, settings):
         from scipy.interpolate import CubicSpline
         from .throw_optimization import quat_to_euler, euler_to_quat
+        w = settings["weights"]
+        self.KP = np.r_[np.full(6, settings["kp_pelvis"]), np.full(BODY, settings["kp_joints"])]   # 1/s^2
+        self.KD = 2.0 * settings["damping_ratio"] * np.sqrt(self.KP)
+        self.MU = settings["friction"]
+        self.W_BASE, self.W_CONTACT, self.W_FORCE = w["base"], w["contact"], w["force"]
+        self.W_TRACK = np.r_[np.full(6, w["track_pelvis"]), np.full(BODY, w["track_joints"])]
+        self.W_LIMIT, self.W_FF = w["limit"], w["feedforward"]
+        self.TOUCH_M = settings["touch_height_m"]
         self.m, self.d, self.kin = model, data, kin
         self.dofs = np.r_[np.arange(6), kin.act_dof_adr[:BODY]]
         self.qadr = kin.act_qpos_adr[:BODY]
@@ -197,26 +197,27 @@ class PlanFollower:
     """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback
     and centre-of-mass feedback through the ankles (mode "pd", default; it follows the plans best
     so far), or whole-body inverse dynamics around the plan (mode "tsid": holds a stance
-    perfectly, still loses dynamic motions)."""
+    perfectly, still loses dynamic motions). config: the playback config (default
+    configs/throw/playback.yaml); the scene, start keyframe and sole points are the plan's own."""
 
-    CONTROL_EVERY = 2         # physics steps per tracker solve (1 kHz)
-
-    def __init__(self, run_dir, hold_s=HOLD_S, gain_scale=1.0, open_lead_s=0.0, balance=True, mode="pd"):
-        from .throw_optimization import KEYFRAME_FILES, SCENE
+    def __init__(self, run_dir, config=None):
+        from .throw_optimization import keyframe_files, load_run, scene_path
+        self.config = config = config or throw_config.load_playback()
         run_dir = Path(run_dir)
         plan = np.load(run_dir / "plan.npz")
-        meta = json.loads((run_dir / "settings.json").read_text())
-        self.run_dir, self.hold_s, self.open_lead_s = run_dir, hold_s, open_lead_s
-        self.model = mujoco.MjModel.from_xml_path(str(SCENE))
+        self.plan_config, cradle = load_run(run_dir)
+        self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
+        self.model = mujoco.MjModel.from_xml_path(scene_path(self.plan_config))
         self.data = mujoco.MjData(self.model)
         self.ctrl = WholeBodyShotPutController(self.model, self.data)
         kin = self.kin = self.ctrl.kinematics
-        params = ThrowTrajectoryParams.from_config(KEYFRAME_FILES[0])
+        params = ThrowTrajectoryParams.from_config(keyframe_files(self.plan_config)[0])
         params.settings["run"]["hold_pose"] = True
         params.settings["run"]["release_shot"] = False
         self.ctrl.reset(params)                  # contact bookkeeping; the state is replaced below
         self.plan = {k: plan[k] for k in plan.files}
-        self.center = np.array(meta["cradle"]["center_in_wrist_m"])
+        self.center = np.array(cradle["center_in_wrist_m"])
+        self.circle_r = float(self.model.geom_size[self.model.geom("throwing_circle").id, 0])
         t = self.plan["t"]
         self.t_end = float(t[-1])
         self.t_release = float(t[int(self.plan["release_knot"])])
@@ -225,20 +226,23 @@ class PlanFollower:
         self.tau_t, self.tau = t[:-1], self.plan["tau"]
         self.kp = self.ctrl.kp.copy()
         self.kd = self.ctrl.kd.copy()
-        self.kp[:BODY] *= gain_scale
-        self.kd[:BODY] *= gain_scale
+        self.kp[:BODY] *= config["pd"]["gain_scale"]
+        self.kd[:BODY] *= config["pd"]["gain_scale"]
         postures = self.ctrl.control_settings["posture_defaults"]
         self.fingers_held = np.zeros(self.model.nu)
         self.ctrl._set_cupped_finger_angles(self.fingers_held)
         self.fingers_open = self.fingers_held.copy()
         self.ctrl._apply_named_pose(self.fingers_open, postures["right_fingers_open"])
-        self.balance = balance and mode == "pd"
-        self.mode = mode
+        self.mode = mode = config["tracker"]
+        if mode not in ("pd", "tsid"):
+            raise ValueError(f"playback tracker {mode!r}: pd or tsid")
+        self.balance = config["pd"]["com_feedback"] and mode == "pd"
+        self.control_every = config["tsid"]["control_every_steps"]
         self._plan_com(t)
         if mode == "tsid":
             from .throw_optimization import sole_corners
-            bodies, local = sole_corners(self.model, mujoco.MjData(self.model), kin)
-            self.tracker = WholeBodyTracker(self.model, self.data, kin, self.plan, bodies, local)
+            bodies, local = sole_corners(self.model, mujoco.MjData(self.model), kin, self.plan_config["feet"]["points"])
+            self.tracker = WholeBodyTracker(self.model, self.data, kin, self.plan, bodies, local, config["tsid"])
         self._held = None
         self._steps = 0
         self._start_state()
@@ -265,15 +269,16 @@ class PlanFollower:
         half = loads.shape[1] // 2                      # sole points per foot
         self.load_t = t[:-1]
         self.left_load, self.right_load = loads[:, :half].sum(axis=1), loads[:, half:].sum(axis=1)
-        self.left_corners = (loads[:, :half] > 20.0).sum(axis=1)
-        self.right_corners = (loads[:, half:] > 20.0).sum(axis=1)
+        loaded = self.config["pd"]["loaded_point_n"]
+        self.left_corners = (loads[:, :half] > loaded).sum(axis=1)
+        self.right_corners = (loads[:, half:] > loaded).sum(axis=1)
         self._prev_com = None
 
     def _balance_torques(self, t):
         """CoM feedback through the ankles of the loaded feet (as the stance controller does):
         an ankle moves its foot's centre of pressure, which pushes the CoM back toward the plan.
-        Each foot's share follows the plan's loads; a foot on an edge (fewer than 3 loaded
-        corners) cannot move its centre of pressure and gets none."""
+        Each foot's share follows the plan's loads; a foot on an edge (fewer than
+        pd.min_loaded_points loaded points) cannot move its centre of pressure and gets none."""
         kin, d, dt = self.kin, self.data, float(self.model.opt.timestep)
         com = kin.get_whole_body_com(include_shot=not self.ctrl.released)[:2]
         vel = np.zeros(2) if self._prev_com is None else (com - self._prev_com) / dt
@@ -286,7 +291,7 @@ class PlanFollower:
         for side, load, corners, (pitch, roll), body in (
                 ("left", self.left_load[k], self.left_corners[k], (4, 5), kin.left_foot_body_id),
                 ("right", self.right_load[k], self.right_corners[k], (10, 11), kin.right_foot_body_id)):
-            if corners < 3:
+            if corners < self.config["pd"]["min_loaded_points"]:
                 continue
             share = 2.0 * load / total
             rot = d.xmat[body].reshape(3, 3)[:2, :2]
@@ -347,12 +352,12 @@ class PlanFollower:
             if not self.ctrl.release_requested:
                 self.ctrl.release_requested = True
                 self.ctrl.release_command_time_s = float(self.data.time)
-            s = min(1.0, opening / FINGER_OPEN_S)
+            s = min(1.0, opening / self.config["release"]["finger_open_s"])
             blend = 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5
             target[BODY:] = (1 - blend) * self.fingers_held[BODY:] + blend * self.fingers_open[BODY:]
         tau = self.kp * (target - q) + self.kd * (speed - dq)
         if self.mode == "tsid":
-            if self._held is None or self._steps % self.CONTROL_EVERY == 0:
+            if self._held is None or self._steps % self.control_every == 0:
                 self._held = self.tracker.torques(t)
             self._steps += 1
             tau[:BODY] = self._held
@@ -362,9 +367,12 @@ class PlanFollower:
             tau[:BODY] += self._balance_torques(t)
         return tau
 
-    def run(self, after_s=AFTER_S, until_landing=True, max_s=6.0):
-        """Simulate; record frames; return the measurements."""
+    def run(self, after_s=None, until_landing=True, max_s=None):
+        """Simulate; record frames; return the measurements (after_s, max_s default to the config's)."""
         m, d, kin = self.model, self.data, self.kin
+        cfg, judging = self.config, self.config["judging"]
+        after_s = cfg["after_s"] if after_s is None else after_s
+        max_s = cfg["max_s"] if max_s is None else max_s
         frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
         landing, error = None, None
         stop = self.hold_s + self.t_end + after_s
@@ -379,7 +387,7 @@ class PlanFollower:
             step += 1
             t = self.plan_time()
             shot = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 3].copy()
-            if step % RECORD_EVERY == 0:
+            if step % cfg["recording"]["every_steps"] == 0:
                 frames.append(d.qpos.copy())
                 times.append(float(d.time))
                 shot_path.append(shot)
@@ -388,7 +396,7 @@ class PlanFollower:
                 if 0.0 <= t <= self.t_end:
                     q, _ = kin.get_actuated_q_dq()
                     tracking.append(np.abs(q[:BODY] - self.ref(t)))
-            if self.ctrl.released and landing is None and shot[2] <= radius + 0.002:
+            if self.ctrl.released and landing is None and shot[2] <= radius + judging["landing_height_m"]:
                 landing = shot[:2].copy()
             if d.time >= stop and (landing is not None or not until_landing or not self.ctrl.released):
                 break
@@ -407,16 +415,16 @@ class PlanFollower:
             land = landing if landing is not None else pred.predicted_landing_xy_m
             out["landing"] = {"measured": landing is not None, "xy_m": np.round(land, 3).tolist(),
                               "sector_angle_deg": round(math.degrees(math.atan2(land[1], land[0])), 2),
-                              "distance_past_rim_m": round(float(np.linalg.norm(land) - CIRCLE_R), 3)}
+                              "distance_past_rim_m": round(float(np.linalg.norm(land) - self.circle_r), 3)}
         if tracking:
             err = np.array(tracking)
             names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
             worst = np.argsort(-err.max(axis=0))[:5]
             out["tracking_error_rad"] = {names[j]: round(float(err[:, j].max()), 3) for j in worst}
         out["lowest_pelvis_m"] = round(min(pelvis_z), 3) if pelvis_z else None
-        out["fell"] = bool(pelvis_z) and min(pelvis_z) < 0.55
+        out["fell"] = bool(pelvis_z) and min(pelvis_z) < judging["fallen_pelvis_height_m"]
         out["feet_max_radius_m"] = round(max(feet_r), 3) if feet_r else None
-        out["feet_inside_circle"] = bool(feet_r) and max(feet_r) <= CIRCLE_R
+        out["feet_inside_circle"] = bool(feet_r) and max(feet_r) <= self.circle_r
         self.frames, self.times, self.shot_path = np.array(frames), np.array(times), np.array(shot_path)
         return out
 
@@ -425,7 +433,7 @@ class PlanFollower:
         mesh = int(m.geom_dataid[geom])
         verts = m.mesh_vert[m.mesh_vertadr[mesh]:m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]]
         world = verts @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom]
-        low = world[world[:, 2] < 0.01]
+        low = world[world[:, 2] < self.config["judging"]["foot_floor_height_m"]]
         return float(np.linalg.norm(low[:, :2], axis=1).max()) if len(low) else 0.0
 
 
@@ -438,11 +446,12 @@ def _camera(lookat, distance=3.2, azimuth=-90.0, elevation=-10.0):
     return cam
 
 
-def render_frames(model, frames, size=(480, 400), lookat=(0.5, 0.0, 0.9), distance=3.4, azimuth=90.0):
+def render_frames(model, frames, size=(480, 400), lookat=(0.5, 0.0, 0.9), distance=3.4, azimuth=90.0,
+                  elevation=-10.0):
     data = mujoco.MjData(model)
     images = []
     with mujoco.Renderer(model, height=size[1], width=size[0]) as renderer:
-        cam = _camera(lookat, distance, azimuth)
+        cam = _camera(lookat, distance, azimuth, elevation)
         for qpos in frames:
             data.qpos[:] = qpos
             mujoco.mj_forward(model, data)
@@ -458,11 +467,12 @@ def save_pictures(follower, out_dir, label="MuJoCo physics"):
     import matplotlib.pyplot as plt
     from PIL import Image
     out_dir = Path(out_dir)
+    pics = follower.config["pictures"]
     times, frames = follower.times - follower.hold_s, follower.frames
     t_rel = follower.t_release
     picks = [0.0, 0.33 * t_rel, 0.66 * t_rel, 0.85 * t_rel, t_rel, t_rel + 0.08, follower.t_end, times[-1]]
     idx = [int(np.argmin(np.abs(times - p))) for p in picks]
-    images = render_frames(follower.model, frames[idx])
+    images = render_frames(follower.model, frames[idx], tuple(pics["still_size"]), **pics["camera"])
     fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
     for ax, i, img in zip(axes.flat, idx, images):
         ax.imshow(img)
@@ -472,27 +482,29 @@ def save_pictures(follower, out_dir, label="MuJoCo physics"):
     fig.tight_layout()
     fig.savefig(out_dir / "filmstrip.png")
     plt.close(fig)
-    step = max(1, int(round(0.02 / (times[1] - times[0])))) if len(times) > 1 else 1
+    step = max(1, int(round(pics["gif_frame_s"] / (times[1] - times[0])))) if len(times) > 1 else 1
     sel = list(range(0, len(frames), step))
-    gif = render_frames(follower.model, frames[sel], size=(400, 330))
+    gif = render_frames(follower.model, frames[sel], tuple(pics["gif_size"]), **pics["camera"])
     Image.fromarray(gif[0]).save(out_dir / "throw.gif", save_all=True,
-                                 append_images=[Image.fromarray(g) for g in gif[1:]], duration=40, loop=0)
+                                 append_images=[Image.fromarray(g) for g in gif[1:]],
+                                 duration=pics["gif_frame_ms"], loop=0)
 
 
-def render_plan(run_dir, out_name="plan_filmstrip.png"):
+def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
     """The optimized plan itself (poses set directly, shot in the hand then on its ballistic path)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from .throw_optimization import SCENE
+    from .throw_optimization import load_run, scene_path
+    pics = (config or throw_config.load_playback())["pictures"]
     run_dir = Path(run_dir)
     plan = np.load(run_dir / "plan.npz")
-    meta = json.loads((run_dir / "settings.json").read_text())
-    model = mujoco.MjModel.from_xml_path(str(SCENE))
+    plan_config, cradle = load_run(run_dir)
+    model = mujoco.MjModel.from_xml_path(scene_path(plan_config))
     data = mujoco.MjData(model)
     kin_shot = model.jnt_qposadr[model.joint("shot_free_joint").id]
     wrist = model.body("right_wrist_yaw_link").id
-    center = np.array(meta["cradle"]["center_in_wrist_m"])
+    center = np.array(cradle["center_in_wrist_m"])
     t, qpos, r = plan["t"], plan["qpos"].copy(), int(plan["release_knot"])
     shot = []
     for k, q in enumerate(qpos):
@@ -507,7 +519,7 @@ def render_plan(run_dir, out_name="plan_filmstrip.png"):
     for k in range(len(t)):
         qpos[k, kin_shot:kin_shot + 3] = shot[k]
     idx = np.linspace(0, len(t) - 1, 8).round().astype(int)
-    images = render_frames(model, qpos[idx])
+    images = render_frames(model, qpos[idx], tuple(pics["still_size"]), **pics["camera"])
     fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
     for ax, i, img in zip(axes.flat, idx, images):
         ax.imshow(img)
@@ -520,9 +532,11 @@ def render_plan(run_dir, out_name="plan_filmstrip.png"):
 
 
 # ------------------------------------------------------------------------------ entry points
-def play(run_dir, hold_s=HOLD_S, gain_scale=1.0, open_lead_s=0.0, pictures=True, balance=True, mode="pd"):
-    follower = PlanFollower(run_dir, hold_s=hold_s, gain_scale=gain_scale, open_lead_s=open_lead_s,
-                            balance=balance, mode=mode)
+def play(run_dir, config=None, pictures=True):
+    """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, the pictures, and the
+    playback config used (playback.yaml)."""
+    config = config or throw_config.load_playback()
+    follower = PlanFollower(run_dir, config)
     metrics = follower.run()
     summary_path = Path(run_dir) / "summary.json"
     if summary_path.exists():
@@ -531,29 +545,33 @@ def play(run_dir, hold_s=HOLD_S, gain_scale=1.0, open_lead_s=0.0, pictures=True,
     (Path(run_dir) / "metrics.json").write_text(json.dumps(metrics, indent=2))
     np.savez(Path(run_dir) / "rollout.npz", times=follower.times, qpos=follower.frames, shot=follower.shot_path,
              hold_s=follower.hold_s)
+    throw_config.dump(config, Path(run_dir) / "playback.yaml")
     if pictures:
         save_pictures(follower, run_dir)
-        render_plan(run_dir)
+        render_plan(run_dir, config=config)
     print(json.dumps(metrics, indent=2))
     return metrics
 
 
-def view(run_dir, speed=0.25):
-    """Replay the saved physics rollout (run --play first) in MuJoCo's viewer, looping."""
+def view(run_dir, config=None):
+    """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping."""
     import time
     import mujoco.viewer
-    from .throw_optimization import SCENE
+    from .throw_optimization import load_run, scene_path
+    config = config or throw_config.load_playback()
+    speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
     run_dir = Path(run_dir)
     if not (run_dir / "rollout.npz").exists():
-        play(run_dir, pictures=False)
+        play(run_dir, config, pictures=False)
     roll = np.load(run_dir / "rollout.npz")
-    model = mujoco.MjModel.from_xml_path(str(SCENE))
+    model = mujoco.MjModel.from_xml_path(scene_path(load_run(run_dir)[0]))
     data = mujoco.MjData(model)
     frames, times = roll["qpos"], roll["times"]
     with mujoco.viewer.launch_passive(model, data) as viewer:
         with viewer.lock():
-            viewer.cam.lookat[:] = [0.5, 0.0, 0.9]
-            viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 3.6, 90.0, -10.0
+            viewer.cam.lookat[:] = camera["lookat"]
+            viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = (
+                camera["distance"], camera["azimuth"], camera["elevation"])
         while viewer.is_running():
             start = time.perf_counter()
             for i in range(len(frames)):

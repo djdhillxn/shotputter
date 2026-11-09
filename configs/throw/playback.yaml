@@ -1,0 +1,77 @@
+# ==================================================================================================
+#  Physics playback of a solved throw                                   (src/throw_playback.py)
+# ==================================================================================================
+#
+#  python -m src.throw_optimization --play RUN_DIR      # -> metrics.json, filmstrip.png, throw.gif,
+#                                                       #    plan_filmstrip.png, rollout.npz
+#  mjpython -m src.throw_optimization --view RUN_DIR    # watch the rollout (macOS needs mjpython)
+#  Add --playback-config FILE to use another file; a variant may begin with
+#  "extends: playback.yaml" and state only what differs (see optimization.yaml).
+#
+#  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
+#  then follows the plan in full MuJoCo physics (contacts, friction; nothing holds the shot): the
+#  planned torques plus feedback. The right fingers open at the planned release and the simulator
+#  decides when the shot leaves the hand. Each play writes the config it used to RUN_DIR/playback.yaml.
+
+hold_s: 0.4                        # stand still in the start stance this long before the plan starts
+after_s: 0.6                       # keep simulating this long after the plan ends (and until the
+                                   # shot lands)
+max_s: 6.0                         # the simulation stops at this time whatever happens
+
+release:
+  finger_open_s: 0.08              # the right fingers open over this long (quintic blend)
+  open_lead_s: 0.0                 # start opening this much before the planned release time
+
+tracker: pd                        # pd:   planned torques + joint PD + CoM feedback at the ankles
+                                   #       (transfers the plans best so far)
+                                   # tsid: whole-body inverse dynamics around the plan (holds a
+                                   #       stance perfectly, still loses dynamic motions)
+
+pd:
+  # The joint PD gains are the controller's (joint_gains in configs/controller/default.json),
+  # times gain_scale. After the plan ends the robot holds the plan's end stance with its static
+  # torques.
+  gain_scale: 1.0
+  com_feedback: true               # push the CoM back toward the plan's through the ankles of the
+                                   # loaded feet, with the controller's balance gains
+                                   # (standing_sagittal, ankle_roll), while the plan runs
+  loaded_point_n: 20.0             # a sole point the plan loads above this counts as loaded
+  min_loaded_points: 3             # a foot with fewer loaded points is on an edge: no CoM feedback
+
+tsid:
+  # Each control step: a bounded least-squares problem in the whole-body acceleration and the
+  # touching sole points' forces (friction pyramid edges), see WholeBodyTracker.
+  control_every_steps: 2           # physics steps per solve (1 kHz at the 0.5 ms physics step)
+  kp_pelvis: 100.0                 # 1/s^2, pelvis position and orientation
+  kp_joints: 400.0                 # 1/s^2
+  damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp)
+  friction: 0.7                    # friction pyramid of each touching sole point
+  touch_height_m: 0.003            # a sole point lower than this touches the floor
+  weights:
+    base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
+    contact: 1.0e2                 # touching points do not accelerate
+    force: 3.0e-3                  # share the load like the plan (per N)
+    track_pelvis: 10.0             # the pelvis task outranks the posture
+    track_joints: 1.0
+    limit: 1.0e3                   # a saturated motor is pinned at its limit
+    feedforward: 3.0               # pull toward the planned torques (per tau_max)
+
+judging:
+  landing_height_m: 0.002          # the shot has landed when its centre is this close to one radius
+                                   # above the floor
+  fallen_pelvis_height_m: 0.55     # the robot has fallen if its pelvis drops below this
+  foot_floor_height_m: 0.01        # foot vertices lower than this count for the inside-circle check
+
+recording:
+  every_steps: 4                   # physics steps per recorded frame (2 ms)
+
+pictures:
+  camera: {lookat: [0.5, 0.0, 0.9], distance: 3.4, azimuth: 90.0, elevation: -10.0}
+  still_size: [480, 400]           # filmstrip.png and plan_filmstrip.png frames, pixels
+  gif_size: [400, 330]             # throw.gif, pixels
+  gif_frame_s: 0.02                # simulated time between gif frames
+  gif_frame_ms: 40                 # display time of each gif frame
+
+viewer:
+  speed: 0.25                      # slow motion factor of --view
+  camera: {lookat: [0.5, 0.0, 0.9], distance: 3.6, azimuth: 90.0, elevation: -10.0}
