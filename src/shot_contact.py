@@ -132,6 +132,16 @@ class ShotContact:
         self.initial_local_center_m = np.array(best).copy()
         return self.summary()
 
+    def park(self, xy):
+        """Leave the shot at rest on the floor at xy (a pose with no shot in the hand, e.g. after
+        the throw), far from the robot; returns summary()."""
+        m, d, kin = self.model, self.data, self.kin
+        a = kin.shot_qpos_adr
+        d.qpos[a:a + 3] = [xy[0], xy[1], self.radius_m]
+        d.qpos[a + 3:a + 7] = [1.0, 0.0, 0.0, 0.0]
+        mujoco.mj_forward(m, d)
+        return self.summary()
+
     def summary(self):
         """Measure contacts at the current, already-forwarded physics state."""
         hand_contacts = robot_contacts = 0

@@ -26,6 +26,8 @@ from .dynamics import H1Dynamics
 from .shot_contact import ShotContact, ContactPhysicsError, SEPARATION_M
 from .stance import StanceSolver
 
+SHOT_PARKED_XY_M = (4.0, 0.0)   # where the shot lies in a pose without it (start_pose.holding_shot false)
+
 
 class ThrowTrajectoryParams:
     """Plain experiment values loaded from configs/, with optional Python overrides.
@@ -408,12 +410,16 @@ class WholeBodyShotPutController:
                 self.model.eq_data[eq_id, 3:6] = self.data.qpos[0:3]
                 self.model.eq_data[eq_id, 6:10] = self.data.qpos[3:7]
         self.shot_contact.validate_model()
-        self.contact_info = self.shot_contact.place_at_reset()
+        holding = pose["holding_shot"]
+        if holding:
+            self.contact_info = self.shot_contact.place_at_reset()
+        else:   # a pose without the shot (e.g. after the throw): it lies where a put lands
+            self.contact_info = self.shot_contact.park(SHOT_PARKED_XY_M)
         self.shot_contact.check(self.contact_info)
-        self.released = False
+        self.released = not holding
         self.release_requested = False
         self.release_command_time_s = None
-        self.release_reason = None
+        self.release_reason = None if holding else "not_held"
         self.release_state = None
         self.release_vel_decomp = None
         self.physics_error = None
@@ -425,24 +431,29 @@ class WholeBodyShotPutController:
         self.step_shot_robot_penetration_m = 0.0
         self._was_carrying_shot = self.contact_info["hand_normal_force_n"] > 1e-3
         self._last_hand_contact_s = 0.0 if self._was_carrying_shot else None
-        self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=True)
+        self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=holding)
 
     def _solve_initial_stance(self, params):
         """Replace the grounded human prior by the nearest balanced stance (see src/stance.py).
 
         Runs only when the config's balance_solve.on is true. Both soles end flat on
         the floor with the CoM over the configured support point; the throwing hand
-        is turned palm-up so the free shot rests in it. Later waypoints that merely
-        inherited a joint from waypoint 0 inherit the solved value instead.
+        is turned palm-up so the free shot rests in it. With start_pose.holding_shot
+        false the robot is balanced alone (no shot weight, the hand left as posed).
+        Later waypoints that merely inherited a joint from waypoint 0 inherit the
+        solved value instead.
         """
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
         settings = params.settings["balance_solve"]
         if not settings["on"] or params.mode == "pelvis_supported":
             return
+        holding = params.settings["start_pose"]["holding_shot"]
+        if not holding and any(wp.get("feet_planted") for wp in params.settings.get("waypoints") or []):
+            raise ValueError("feet_planted waypoints carry the shot; they need start_pose.holding_shot true")
         solution, palm_tilt = self.stance.solve_with_shot(
             self.q_cocked, self.data.qpos[0:7].copy(),
-            support_ratio=settings["left_foot_weight"], cradle=settings["shot_in_palm"],
+            support_ratio=settings["left_foot_weight"], cradle=settings["shot_in_palm"], with_shot=holding,
             stance_scale=settings["foot_spacing_scale"], joint_margin_rad=settings["leg_joint_margin_rad"])
         self.stance.apply(solution)
         if self.trajectory_waypoints:

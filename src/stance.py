@@ -316,6 +316,10 @@ class StanceSolver:
             lowest = min(lowest, float(world[:, 2].min()))
         return lowest
 
+    def whole_body_com(self, with_shot=True):
+        """com_with_shot(), or with with_shot False the robot's own CoM (no shot in the hand)."""
+        return self.com_with_shot() if with_shot else self.data.subtree_com[self.kin.pelvis_id].copy()
+
     def com_with_shot(self):
         """Whole-body CoM with the shot's mass at the right-hand site (valid before contact settles)."""
         robot_com = self.data.subtree_com[self.kin.pelvis_id]
@@ -351,7 +355,7 @@ class StanceSolver:
               joint_margin_rad=0.06, cradle=False, q_start=None, weights=None,
               clearance_m=0.015, max_torque_fraction=0.6, pelvis_yaw_target=None,
               pelvis_z_target=None, foot_targets=None, body_torque_fraction=None,
-              max_trunk_tilt_deg=None, max_nfev=2000):
+              max_trunk_tilt_deg=None, max_nfev=2000, with_shot=True):
         """Find the nearest statically balanced, both-feet-flat stance to the prior.
 
         q_prior: actuated joint vector (nu,), e.g. the controller's q_cocked.
@@ -375,6 +379,9 @@ class StanceSolver:
         max_trunk_tilt_deg: if set, the pelvis and torso stay within this angle of
             vertical (otherwise, when hip yaw limits bind, the solver may get a turn by
             leaning the whole trunk over).
+        with_shot: False balances the robot alone, for a pose without the shot in the hand
+            (start_pose.holding_shot false, e.g. after the throw): its weight is not
+            counted and the hand is not cradled.
         Leaves data.qpos at the solution with soles on z = 0 (call mj_forward after).
         """
         body_joints = np.arange(13)   # legs + torso
@@ -388,6 +395,7 @@ class StanceSolver:
         base_prior = np.asarray(base_prior, dtype=float).copy()
         quat_prior = base_prior[3:7] / np.linalg.norm(base_prior[3:7])
         support_ratio = float(np.clip(support_ratio, 0.0, 1.0))
+        cradle = cradle and with_shot
         free = np.concatenate([LEG_INDICES, self.cradle_indices]) if cradle else LEG_INDICES
         free_ids = self.kin.act_joint_ids[free]
         arm_margin = np.full(len(free) - len(LEG_INDICES), 0.03)
@@ -431,7 +439,7 @@ class StanceSolver:
             p_l = support_point("left")[:2]
             p_r = support_point("right")[:2]
             com_target = (1.0 - support_ratio) * p_r + support_ratio * p_l
-            r += list(w["com"] * (self.com_with_shot()[:2] - com_target))
+            r += list(w["com"] * (self.whole_body_com(with_shot)[:2] - com_target))
             r += list(prior_weights * (q[free] - q_prior[free]))
             pelvis_rot = self.data.xmat[self.kin.pelvis_id].reshape(3, 3)
             r += [w["level"] * pelvis_rot[0, 2], w["level"] * pelvis_rot[1, 2]]
@@ -445,7 +453,7 @@ class StanceSolver:
                 for body in (self.kin.pelvis_id, self.torso_body_id):
                     r += [w["trunk_tilt"] * max(0.0, cap - self.data.xmat[body][8])]
             if body_torque_fraction is not None:
-                tau, _ = self.static_contact_torques(heel=heel, gravity=self.gravity_forces())
+                tau, _ = self.static_contact_torques(heel=heel, gravity=self.gravity_forces(include_shot=with_shot))
                 over = np.maximum(0.0, np.abs(tau[body_joints]) / body_limits - np.asarray(body_torque_fraction))
                 r += list(w["body_torque"] * over)
             if cradle:
@@ -475,7 +483,7 @@ class StanceSolver:
                 for s in SIDES}
         tilt_error = max(abs(tilt[s] - np.degrees(abs(heel[s]))) for s in SIDES)
         com_target = (1.0 - support_ratio) * support_point("right")[:2] + support_ratio * support_point("left")[:2]
-        com_xy = self.com_with_shot()[:2].copy()
+        com_xy = self.whole_body_com(with_shot)[:2].copy()
         ok = bool(result.success and tilt_error < 1.0
                   and np.linalg.norm(com_xy - com_target) < 0.01
                   and max(abs(support_point(side)[2]) for side in SIDES) < 0.003)
@@ -486,6 +494,7 @@ class StanceSolver:
             success=ok, message=str(result.message), q_prior=q_prior,
         )
         solution.heel_rad = dict(heel)
+        solution.with_shot = with_shot
         return solution
 
     def apply(self, solution):
@@ -495,19 +504,22 @@ class StanceSolver:
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
-    def solve_with_shot(self, q_prior, base_prior, support_ratio=0.5, cradle=True, **solve_options):
+    def solve_with_shot(self, q_prior, base_prior, support_ratio=0.5, cradle=True, with_shot=True,
+                        **solve_options):
         """Stance solve that also keeps the free shot resting in a palm-up hand.
 
         cradle_shot() at the prior's base picks the wrist branch (the roll joint
         spans nearly a full turn, so this needs a multi-start), then one coupled
         solve() moves base, legs and right arm together. Returns
-        (StanceSolution, palm_tilt_deg). With cradle=False this is plain solve().
+        (StanceSolution, palm_tilt_deg). With cradle=False this is plain solve();
+        with with_shot=False there is no shot at all (robot alone, no cradle).
         """
+        cradle = cradle and with_shot
         q_start = None
         if cradle:
             q_start, *_ = self.cradle_shot(q_prior, np.asarray(base_prior, dtype=float))
         solution = self.solve(q_prior, base_prior, support_ratio, cradle=cradle, q_start=q_start,
-                              **solve_options)
+                              with_shot=with_shot, **solve_options)
         return solution, self.palm_tilt_deg()
 
     def foot_targets(self, edges=None):
@@ -756,6 +768,7 @@ def stance_settings_for(params):
 def format_report(solution, joint_names):
     """Human-readable summary of a stance solve: residuals and per-joint changes."""
     lines = [f"Stance solve: {'OK' if solution.success else 'NOT CONVERGED'} ({solution.message})",
+             f"  shot in the hand: {'yes' if getattr(solution, 'with_shot', True) else 'no (robot alone)'}",
              f"  support_ratio (weight on left foot) = {solution.support_ratio:.2f}",
              f"  CoM xy = {np.round(solution.com_xy, 4)}  target = {np.round(solution.com_target_xy, 4)}"
              f"  error = {1000 * solution.com_error_m:.1f} mm",
@@ -1069,6 +1082,12 @@ if __name__ == "__main__":
         else:
             sol = ctrl.stance_solution
         print(format_report(sol, ctrl.joint_names))
+        ctrl.stance.apply(sol)
+        print("  feet in pose-file terms (start_pose.planted_foot_xy_m = ankle point, heading):")
+        for side, body in (("left", ctrl.kinematics.left_foot_body_id), ("right", ctrl.kinematics.right_foot_body_id)):
+            rot = data.xmat[body].reshape(3, 3)
+            print(f"    {side:5s} ankle = ({data.xpos[body][0]:+.4f}, {data.xpos[body][1]:+.4f}), "
+                  f"heading = {np.degrees(np.arctan2(rot[1, 0], rot[0, 0])):+.1f} deg")
     else:
         waypoints, solutions = turn_waypoints(ctrl)
         for waypoint, (sol, palm) in zip(waypoints, solutions):
