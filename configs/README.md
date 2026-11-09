@@ -130,6 +130,7 @@ waypoint 1. There is no separate pelvis position: it is whatever the legs make i
 | `planted_foot_heading_deg` | which way that foot's toes point | `-90.0` |
 | `other_foot` | `"free"`: wherever the joint angles put it (may hover or dip into the floor). `"toe"`: its ankle pitch is bent until the toe just touches the floor, heel up (the closest such angle to the one you gave) | `"free"` |
 | `raise_m` | lift the whole robot by this much (m), e.g. to start a few mm above the floor | `0.0` |
+| `holding_shot` | `true`: the shot is in the right hand. `false`: no shot in the hand (a pose after the throw, e.g. the finish): the balance solve balances the robot alone and leaves the arm as posed, and the simulator leaves the shot on the floor out in the sector | `true` |
 
 With `balance_solve.on`, both feet end flat, so `other_foot` is not used.
 
@@ -150,6 +151,9 @@ Off unless you turn it on. When on, the solver (`src/stance.py`) moves the **leg
 base and the throwing arm** as little as it can from your pose until both soles are flat,
 the centre of mass is over the chosen weight split and the shot rests palm-up. The planted
 foot may move too (by 10 cm for the standing technique's start). The result is written back as each waypoint's `solved.posture`.
+With `start_pose.holding_shot: false` it balances the robot without the shot and moves only the
+legs and the base. Check a pose with `python -m src.stance FILE` (report) and store its solve with
+`python -m src.stance FILE --write-solved`.
 
 | Key | Meaning | Default |
 |---|---|---|

@@ -213,7 +213,7 @@ and the release, so that the shot lands as far past the rim as possible:
 
 ```text
 variables   x_k   pelvis position and yaw/pitch/roll + 27 body joints, at knots k = 0..N
-            tau_k joint torques;  f_ck floor force at each sole corner (4 per foot)
+            tau_k joint torques;  f_ck floor force at each sole point (4 corners and the ball, per foot)
             lam_ik push of each cradle wall on the shot (palm, thumb, 3 fingers)
             dt of the three segments: turn (to keyframe 2), strike (to release), follow-through
 
@@ -225,7 +225,7 @@ subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]  
                               no sliding while loaded  (the solver picks flat, toe, pivot or lifted)
             |tau| <= 70-85% of each motor's limit (the rest is headroom for feedback in the simulator),
             URDF joint speeds, joint ranges, self-collision
-            the floor carries at least half the weight at every instant (no hops)
+            the floor carries 0.8-1.3 x the weight at every knot (no hops, no launches)
             put from the shoulder (shot not dropped below the neck, never behind the shoulders),
             feet inside the circle, landing inside the sector, a balanced stance to start and to end in
 ```
@@ -239,7 +239,19 @@ round, so the physics decides in the end.
 python -m src.throw_optimization --starts 3 --workers 3      # solve; docs/runs/throw_optimization/
 python -m src.throw_optimization --play docs/runs/throw_optimization/start_00   # MuJoCo physics, pictures
 mjpython -m src.throw_optimization --view docs/runs/throw_optimization/start_00 # watch it
+python -m src.plan_export docs/throw_optimization --list     # a plan's knots: feet, loads
+python -m src.plan_export docs/throw_optimization --knot 10 --out configs/experiments/MY_POSE.json
 ```
+
+Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, the keyframe
+files) is in [configs/throw/optimization.yaml](configs/throw/optimization.yaml), and every setting
+of the physics playback (timing, gains, tracker, what counts as landed or fallen) in
+[configs/throw/playback.yaml](configs/throw/playback.yaml). A variant file starts with
+`extends: optimization.yaml` and states only what differs; pass it with `--config FILE`
+(`--playback-config FILE` for `--play`/`--view`). Each start of a run saves the config it used as
+`config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it. `src.plan_export` writes one
+knot of a plan as a pose file (feet where the plan has them, balance solve on), e.g. to start the
+next solve from where the optimizer put the feet.
 
 `--play` runs the plan in the full contact simulation with the planned torques plus joint
 feedback; nothing holds or launches the shot. It writes `metrics.json` (release, landing,
