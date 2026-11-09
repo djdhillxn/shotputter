@@ -45,6 +45,7 @@
     "planted_foot_heading_deg": -90.0,
     "other_foot": "free",
     "raise_m": 0.0,
+    "holding_shot": true,
     "pelvis_placement": {
       "y_m": 0.0,
       "heading_deg": 0.0,
