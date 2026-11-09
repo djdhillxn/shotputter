@@ -12,7 +12,7 @@
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 \begin{document}
 
-\title{Shot-Putting Humanoid%\\
+\title{Humanoid Shot-Putting using Trajectory Optimization%\\
 %{\Large CS 580 Project Proposal}
 %{\footnotesize \textsuperscript{*}Note: Sub-titles are not captured in Xplore and
 %should not be used}
@@ -87,13 +87,27 @@ djbader@wisc.edu
 % This document is a model and instructions for \LaTeX.
 % Please observe the conference page limits. 
 
-The task we want to perform is shot-putting using a humanoid robot. We are motivated for this project as it applies many of the concepts covered in our course, while also engaged our interest in humanoid robotics. There are existing tasks where robots have completed running, walking, and even javelin throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, but we have not seen a humanoid robot perform the shot put event.
+The task we want to perform is shot-putting using a humanoid robot. 
+We are motivated for this project as it applies many of the concepts covered in our course, 
+while also engaging our interest in humanoid robotics. 
+There are existing works where robots in simulation have completed running, 
+walking, and even javelin throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, 
+but we have not seen a humanoid robot perform the shot put event.%,% even in high-fidelity simulation.
 %Our motivation for it is two-fold, firstly, this task requires 
 %careful balancing and taking in accounts of several factors of humanoid robots, through this project we aim to understand how it all works. The second is recency effect of the robots doing tasks in robot olympics, where 
 %We are also motivated by the recent world humanoid robot games \cite{enwiki:1381326776} that featured an expansive foray into various 
 %games from track and racket games to weightlifting and gymnastics. Shotput is an event that was not featured, 
 %among other throwing games. We want to take up that challenge. We found research on humanoid robots that 
-We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed integration of the Unitree H1-2 dynamics robot \cite{unitree_h1_2026} that we plan to use. This robot has greater lifting capabilities necessary for our task of lifting and throwing the shot put. It additionally has detailed finger control for our task of grabbing the shot put. Webots does not have the detailed finger usage available on the Unitree H1-2 robot, while MuJoCo has this support along with the available source code and support tools for us to leverage for our project. 
+We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed integration of the 
+Unitree H1-2 dynamics robot \cite{unitree_h1_2026} that we plan to use. 
+This robot has greater torque producing capabilities necessary for our task of lifting and 
+throwing the shot put. It additionally has detailed finger control for our task of 
+grabbing the shot put. Webots does not have the detailed finger usage available on the Unitree H1-2 robot, 
+while MuJoCo has this support along with the available source code and 
+support tools for us to leverage for our project. 
+
+We note initially that creating the shot put arena would require a one-time effort in writing the XML format for the 
+MuJoCo's MJCF description of the world, including the dynamics of the shot.
 
 %We make this choice of robot because it is specifically labor intenseive tasks 
 %requiring heavy lifting. 
@@ -109,13 +123,55 @@ We plan to use the MuJoCo simulator \cite{todorov2012mujoco}, which has detailed
 %https://github.com/robot-descriptions/robot_descriptions.py
 
 \section{Techniques}
+The overarching concepts from class we plan to integrate into our project are forward kinematics, %trajectory generation, 
+and trajectory optimization. Forward Kinematics will be needed throughout the project, in order to define 
+the starting and positions needed throughout the movement in order to inform to the robot how it should move.
+Also for calculating the jacobians that are used.
+Our early experiments showed that trajectory generation is not efficient for our task at hand as it does 
+not consider the dynamics of the humanoid and the shot, which are paramount in our setting here. 
+This motivated us to pivot to the more complex, but more powerful method of trajectory optimization.
 
-%import the unitree t1 robot urdf.
-We will begin our project with a simplified version of the shot put, where the feet are fixed, and they are throwing primarily from the arm joints only. 
-The two main features from class we plan to integrate into our project are trajectory generation and forward kinematics. 
-Forward Kinematics will be needed throughout the project, in order to define the starting and positions needed throughout the movement in order to inform to the robot how it should move. Trajectory generation will then be able to leverage the forward kinematics we define here. 
-For trajectory generation, we will use quintic polynomials to control both velocity and acceleration parameters. Trajectory generation will be used to define the force and motion used to push the shot to a desired final location. Varying trajectory generation limits will allow us to control how far or short the shot put travels. 
-To increase the complexity and improve throwing performance we plan to use via points to achieve the varying steps in the shot put process, which we plan to obtain from video demonstrations. As part of this, we will attempt to engage the lower limbs of the model for the throwing task and involve squatting elements, to increase the force we can produce with the robot. 
+To provide a starting point for this task, we aim to use a URDF viewer \cite{urdf_viewer} 
+to describe several keyframe with joint angles, that are
+in the yaw-pitch-roll description as defined by Unitree. 
+The standing technique followed by human 
+athletes is the one we aim to follow to define the prior angles for the keyframes.
+%be our main corresponding to the standing technique of the shotput. 
+Of the several, this is simplest technique that humans follow for shot-putting, but it is non-trivial 
+for robots to follow as it requires intricate motion planning following dynamics rules of more than 
+couple dozen of joints that have varying limits on torques, and obtaining synergy with the torques 
+produced by the joints is our aim to maximize the throw distance.
+We aim to describe 4 keyframes or via-points for it referencing expert video demonstrations. 
+These include a stable standing stance, an intermediate power position, a frame immediately before
+hand and shot break off contact, a final resting position.
+
+% We aim to use these priors as a starting point in our
+% trajectory optimization formulation that we describe next.
+We use collocation method for descrbing our TrajOpt formulation.
+We note here that the dynamics of the humanoid that we get from the URDF, 
+with the additional forces required to holding the shot and throwing it, 
+could be the limiting reagent in enforcing the velocity and acceleration limits 
+that would consequently effect the time scaling of the trajectory, 
+so we plan to calculate them and take into account as well. These constraints 
+would become part of the formulation.
+The objective will be the minimizing the negative of the distance the shot lands from the rim of the circle 
+in the allowed sector. It also has our prior keyframes as a regularizing term, along with torque smoothing penalties.
+
+For our non-linear program, we would have 
+
+% We will begin our project with a simplified version of the shot put, 
+% where the feet are fixed, and they are throwing primarily from the arm joints only. 
+
+% Trajectory generation will then be able to leverage the forward kinematics we define here. 
+% For trajectory generation, we will use quintic polynomials to control both velocity and 
+% acceleration parameters for time scaling. Trajectory generation will be used to define 
+% the force and motion used to push the shot to a desired final location. 
+% Varying trajectory generation limits will allow us to control how far or short the shot put travels. 
+
+% To increase the complexity and improve throwing performance we plan to use via points 
+%to achieve the varying steps in the shot put process, which we plan to obtain from video demonstrations. 
+%As part of this, we will attempt to engage the lower limbs of the model for the throwing task and 
+%involve squatting elements, to increase the force we can produce with the robot. 
 
 
 % We plan to use trajectory generation using quintic polynomials. Using quintic 
@@ -130,16 +186,25 @@ To increase the complexity and improve throwing performance we plan to use via p
 % the unitree h1-2 robot has 
 
 \section{Evaluation Plan} %Evaluation Plan}
-
-\begin{itemize}
-    \item Evaluating Trajectory Generation: Our metric of evaluation will be the distance the shot put is thrown, based on world athletic guidelines~\cite{worldathletics_shotput}. We will vary the trajectory generation parameters to control how far the shot put is thrown. We will assess how adjusting the maximum acceleration or velocity affects the distance.
-    \item Evaluating Shot Exit Position: We will use the same metric of throwing distance, but instead evaluate how the end joint position of the robot affects throwing distance. For example, if the robot moves its hand only in a horizontal position, how far will the shot move compared to moving at a 45 degree angle upwards? We aim to define an optimal throwing angle, and can compare that to the angle used by human throwers. 
-    \item Extras (Given time):
-    \begin{itemize}
-        \item Engaging lower limb movement: Similar to the above evaluations, we want to assess how engaging additional joints can improve the shot distance. For this we will use different levels of joint engagement, moving past just using the arm, towards also engaging the lower limbs, such as starting from a squatting position, to improve the final distance.
-        \item Trajectory Optimization: Using trajectory optimization to find the best performing joint motion to maximize the distance traveled. Perhaps this can lend new insight to the shot putting world, or it may converge to a similar movement pattern that we see in Olympic shot putters.
-    \end{itemize}
-\end{itemize}
+Our first goal is to solve the trajectory optimization formulation to achieve the maximal distance with the throw.
+After obtaining the maximum throw, we plan to conduct at least five experiments where we set a target distances, 
+diversely spread which are less than
+the maximal distance we shall achieve and plan to put the shot in the manner so that it lands as precisely to that distance
+that we want it to. these experiments would require the objective to be have error terms being the distance from 
+target and minimizing torque required from the robots. We aim to measure the torque, time it took for the motion, 
+the release angle, and more details for all our experiments and plan to have discussion arouind them.
+% \begin{itemize}
+%     \item Evaluating Trajectory Generation: Our metric of evaluation will be the distance the shot put is thrown, based on world athletic guidelines~\cite{worldathletics_shotput}. 
+%     We will vary the trajectory generation parameters to control how far the shot put is thrown. 
+%     We will assess how adjusting the maximum acceleration or velocity affects the distance. 
+    
+%     %\item Evaluating Shot Exit Position: We will use the same metric of throwing distance, but instead evaluate how the end joint position of the robot affects throwing distance. For example, if the robot moves its hand only in a horizontal position, how far will the shot move compared to moving at a 45 degree angle upwards? We aim to define an optimal throwing angle, and can compare that to the angle used by human throwers. 
+%     % \item Extras (Given time):
+%     % \begin{itemize}
+%     %     \item Engaging lower limb movement: Similar to the above evaluations, we want to assess how engaging additional joints can improve the shot distance. For this we will use different levels of joint engagement, moving past just using the arm, towards also engaging the lower limbs, such as starting from a squatting position, to improve the final distance.
+%     %     \item Trajectory Optimization: Using trajectory optimization to find the best performing joint motion to maximize the distance traveled. Perhaps this can lend new insight to the shot putting world, or it may converge to a similar movement pattern that we see in Olympic shot putters.
+%     % \end{itemize}
+% \end{itemize}
 
 % For trajectory optimization, we will vary 
 
@@ -376,6 +441,8 @@ To increase the complexity and improve throwing performance we plan to use via p
 \bibitem{unitree_h1_2026} Unitree Robotics. ``Unitree H1/H1-2: Universal humanoid robot.'' Accessed: Oct. 31, 2026. [Online]. Available: \url{https://www.unitree.com/h1}
 
 \bibitem{worldathletics_shotput} World Athletics. ``Shot put.'' Accessed: Oct. 31, 2026. [Online]. Available: \url{https://worldathletics.org/disciplines/throws/shot-put}
+
+\bibitem{urdf_viewer} Guillaume Mingant, ERMINE, Available:  \url{https://guillaumemingant.github.io/ERMINE-Robot_Viewer/}
 
 % \bibitem{enwiki:1381326776} ``World Humanoid Robot Games.'' \emph{Wikipedia}. Accessed: Nov. 1, 2026. [Online]. Available: \url{https://en.wikipedia.org/w/index.php?title=World_Humanoid_Robot_Games&oldid=1381326776}
 
