@@ -126,7 +126,7 @@ djbader@wisc.edu
 % This document is a model and instructions for \LaTeX.
 % Please observe the conference page limits. 
 
-The task we want to perform is shot-putting using a humanoid robot in high-fidelity simulation. 
+Our project aims to perform shot-putting using a humanoid robot in high-fidelity simulation. 
 We are motivated for this project as it applies many of the concepts covered in our course, 
 while also matching our interest in humanoid robotics in a challenging setting. 
 % CLAUDE-2 (SHOULD) Accuracy. [1] is about physically simulated humanoids (human-like characters), not
@@ -139,7 +139,7 @@ while also matching our interest in humanoid robotics in a challenging setting.
 %   Wording in the sentence before: "motivated for this project as it applies" -> "motivated by this
 %   project because it applies"; "while also engaging our interest" -> "and it matches our interest".
 There are existing works where robots in simulation have completed running, 
-walking, and even javelin throwing tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, 
+walking, and even javelin throw tasks \cite{luoSMPLOlympicsSportsEnvironments2024}, 
 but we have not seen a humanoid robot perform the shot put event. %,% even in high-fidelity simulation.
 % CLAUDE-3 (MUST) The "%" right after "event." also swallows the line break, so the PDF reads "shot put
 % event.We plan to use". Put a space before that "%":  event. %,% even in high-fidelity simulation.
@@ -166,7 +166,7 @@ Unitree H1-2 humanoid \cite{unitree_h1_2026} that we plan to use, %.
 %This robot has greater torque producing capabilities necessary for our task of lifting and throwing the shot put. 
 %It additionally has 
 including detailed finger control for our task of 
-grabbing the shot put, which is unavailable in Webots.% does not have the detailed finger usage available on the Unitree H1-2 robot, 
+grabbing the shot put, which Webots does not support. % does not have the detailed finger usage available on the Unitree H1-2 robot, 
 %while MuJoCo has this support along with the available source code and 
 %support tools for us to leverage for our project. 
 % CLAUDE-5 (MUST) Reference [4] (World Athletics) prints in the list but is cited nowhere: its only \cite
@@ -186,7 +186,7 @@ We refer to World Athletics rules~\cite{worldathletics_shotput} for specificatio
 the throwing arena, and the measurement rules. We specify the dynamics of the shot and 
 the world in MuJoCo MJCF description in XML format. We build on top of Unitree's URDF for 
 the H1-2 humanoid, which has 27 actuated joints for the upper body and legs, 24 
-fingers joints, and 1 unactuated joint for pelvis.
+finger joints, and 1 unactuated joint for the pelvis.
 
 %We note initially that creating the shot put arena would require a one-time effort in writing 
 %the XML format for the MuJoCo's MJCF description of the world, including the dynamics of the shot.
@@ -232,12 +232,12 @@ fingers joints, and 1 unactuated joint for pelvis.
 The major concepts from class we plan to integrate into our project are forward kinematics, 
 differential kinematics, %, trajectory generation, 
 and trajectory optimization. Forward kinematics will allow us to chain the joint transforms from the pelvis 
-pose and the joint angles to place the leg soles, the hand, and the shot at every instance. The Jacobians
+pose and the joint angles to place the leg soles, the hand, and the shot at every instance. The Jacobian
 calculation from differential (or velocity) kinematics allows for mapping the floor and hand 
 forces into joint torques~\cite{lynch2017modern}. Trajectory optimization is the methodology we use 
-for motion planning which allows for consideration of dynamics, 
+for motion planning, which allows for consideration of dynamics, 
 which is paramount in the task of shot-putting, along with enforcing more constraints to stay in the %, unlike trajectory generation, 
-allowed throwing sector, and ensuring humanoid stays inside circle until the shot lands.
+allowed throwing sector, and ensuring the humanoid stays inside circle until the shot lands.
 %Forward Kinematics will be needed throughout the project, in order to define 
 %the starting and positions needed throughout the movement in order to inform to the robot how it should move.
 %Also for calculating the jacobians that are used.
@@ -279,8 +279,8 @@ allowed throwing sector, and ensuring humanoid stays inside circle until the sho
 %   IF SPACE (+2.5 lines with its reference): IPOPT~\cite{wachter2006ipopt} solves this nonlinear program
 %   from a guess interpolated through the keyframes.
 We plan to solve the optimization problem using direct transcription, a collocation method. 
-In a time-discretized formulation that we follow, collocation defects allow to describe the equations of motion 
-contraints at every timestep. We discuss in detail about the two objectives that we set for two nonlinear programs 
+In a time-discretized formulation that we follow, collocation defects allow us to describe the equations of motion 
+constraints at every time step. We discuss in detail the two objectives that we set for two nonlinear programs 
 that we pose in our evaluation plan. What we plan to have in common in both objectives are very small coefficient 
 regularizing terms for torque smoothing. %magnitudes. 
 
@@ -381,21 +381,25 @@ regularizing terms for torque smoothing. %magnitudes.
 %   limits from 18~N\,m (elbow) to 300~N\,m (knee),
 
 To provide a starting point for this task, 
-we aim to describe 4 keyframes (waypoints) for it referencing expert video demonstrations. 
-quartic splines we shall construct for use.
+we aim to describe 4 keyframes (waypoints) for it by referencing expert video demonstrations 
+that we intend to use as regularizing terms in our objective.
+%quartic splines we shall construct for use.
 We aim to use a URDF viewer \cite{urdf_viewer} 
-to describe several keyframes with joint angles, that are
+to describe several keyframes with joint angles that are
 in the yaw-pitch-roll description as defined by Unitree. 
 The standing technique followed by human 
-athletes is the one we aim to follow to define the prior angles for the keyframes.
+athletes is the one we aim to follow to define the prior keyframe joint angles.
 %be our main corresponding to the standing technique of the shotput. 
-Of the several, this is the simplest technique of the ones that humans athletes follow for shot-putting, 
-but it is non-trivial 
-for robots to follow as it requires intricate motion planning.
+%Of the several, 
+This is one of the simplest techniques human athletes use for shot-putting, 
+but it is non-trivial for robots to follow as it requires intricate motion planning.
+% This is one of the simplest technique human athletes follow for shot-putting, 
+% but it is non-trivial 
+% for robots to follow, as it requires intricate motion planning.
 % following dynamics rules of more than a
 %couple dozen joints that have varying limits on torques, and obtaining synergy with the torques 
 %produced by the joints is our aim to maximize the throw distance.
-These steps include a stable standing stance, an intermediate power position, a frame immediately before
+The keyframes include a stable standing stance, an intermediate power position, a frame immediately before
 hand and shot break off contact, and a final resting position.
 
 
@@ -502,16 +506,22 @@ hand and shot break off contact, and a final resting position.
 We propose to solve optimizations in two setups, each with its own objectives and experiments, with inspiration from \cite{KIM2011438}.
 \begin{itemize}
 \item \textit{Maximum distance.} Our first goal is to solve for the farthest the humanoid can put the shot.
-The objective will be the minimizing the negative of the distance the shot lands from the rim of the circle 
-in the allowed sector. We aim to run atleast 3 experiments, with varying levels of allowed maximum torques.
-\item \textit{Target distances.} We then plan to run optimization to solve particular target distances, which 
-we set ourselvses varyingly, less than and equal to the maximum distance that we achieve in our first 
-optimization setting, spacing them to obtain diverse results. Our objective here is to minimize the torques
-required to reach the target distance. We convey our target location in form of constraint, with small tolerance.
+The objective will be to minimize the negative of the distance the shot lands from the rim of the circle 
+in the allowed sector. We aim to run at least 3 experiments, with varying levels of allowed maximum torques.
+\item \textit{Target distances.} 
+We then plan to run optimization to solve for 5 particular target distances, which we set apart in a spaced-out manner, 
+%We then plan to run optimization to solve particular target distances, which 
+%we set ourselvses varyingly apart, 
+less than or equal to the maximum distance that we achieve in our first 
+optimization setting. %, spacing them to obtain diverse results. 
+Our objective here is to minimize the torques
+required to reach the target distance. We convey our target location as constraints, with small tolerances.
 \end{itemize}
-We aim to measure the torques for all the joints, identify the most efforting ones, 
-time it took for the motion, landing error from our ballistics prediction to the actual obtained distances,
-the release angle and height, and more details for all our experiments and plan to have discussion around them.
+In all our experiments, we aim to measure the torques for all the joints, identifying the most effortful ones, 
+motion times, landing errors from our ballistics prediction to the actual obtained distances,
+the release angles and heights, %and more details for all our experiments, 
+%and plan to have discussion around them.
+and plan to derive insights from the results through a discussion.
 % do we get another line. oh yeah.
 
 % \begin{itemize}
