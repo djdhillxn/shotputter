@@ -26,6 +26,8 @@ from scipy.interpolate import CubicSpline
 from scipy.optimize import linprog
 
 from .kinematics import H1Kinematics
+from .shot import BallisticPlanner
+from .utils import elevation_deg, heading
 
 
 class FootContactSummary:
@@ -52,8 +54,6 @@ class H1Dynamics:
     """
     Multibody dynamics wrapper around `mujoco.MjModel` and `mujoco.MjData` for H1-2 shot put.
     """
-
-    SHOT_MASS_KG = 7.26
 
     def __init__(self, model, data, kinematics=None):
         self.model = model
@@ -384,7 +384,7 @@ class KeyframePath:
             mujoco.mj_kinematics(model, data)
             rot = data.xmat[self.foot_id].reshape(3, 3)
             joints.append(qpos[self.joint_adr])
-            feet.append([*data.xpos[self.foot_id], math.atan2(rot[1, 0], rot[0, 0])])
+            feet.append([*data.xpos[self.foot_id], heading(rot)])
         feet = np.array(feet)
         feet[:, 3] = np.unwrap(feet[:, 3])
         knots = np.arange(len(poses))
@@ -706,8 +706,7 @@ class PathTiming:
         sd = self.kin.shot_dof_adr
         shot_pos = last.q[self.kin.shot_qpos_adr:self.kin.shot_qpos_adr + 3]
         shot_vel = last.dq[sd:sd + 3] * speed[-1]
-        from .ballistics import BallisticPlanner
-        landing = BallisticPlanner().predict_landing(shot_pos, shot_vel)
+        landing = BallisticPlanner.for_model(self.model).predict_landing(shot_pos, shot_vel)
         return {
             "mode": result["mode"], "feasible": True, "total_s": round(float(t[-1]), 4),
             "segments": segments, "junctions": junctions,
@@ -715,7 +714,7 @@ class PathTiming:
                         "path_speed": np.round(speed, 3).tolist()},
             "release": {"shot_pos_m": np.round(shot_pos, 3).tolist(), "shot_vel_m_s": np.round(shot_vel, 3).tolist(),
                         "speed_m_s": round(float(np.linalg.norm(shot_vel)), 3),
-                        "angle_deg": round(math.degrees(math.atan2(shot_vel[2], np.linalg.norm(shot_vel[:2]))), 1),
+                        "angle_deg": round(elevation_deg(shot_vel), 1),
                         "throw_m": round(float(landing.predicted_origin_distance_m - STOP_BOARD_X_M), 3)},
         }
 

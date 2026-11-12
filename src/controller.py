@@ -20,11 +20,11 @@ import mujoco
 import numpy as np
 
 from .configuration import FOOT_ORIGIN_HEIGHT_M, load_config, load_defaults, merge_config, start_heading_rad, validate_config
-from .ballistics import BallisticPlanner, ReleaseState
 from .kinematics import H1Kinematics, solve_planar_leg_ik
 from .dynamics import H1Dynamics
-from .shot_contact import ShotContact, ContactPhysicsError, SEPARATION_M
+from .shot import BallisticPlanner, ContactPhysicsError, ReleaseState, ShotContact
 from .stance import StanceSolver
+from .utils import min_jerk, quintic, world_vertices
 
 SHOT_PARKED_XY_M = (4.0, 0.0)   # where the shot lies in a pose without it (start_pose.holding_shot false)
 
@@ -147,12 +147,12 @@ class WholeBodyShotPutController:
         self.kinematics = H1Kinematics(model, data)
         self.dynamics = H1Dynamics(model, data, self.kinematics)
         self.kd_calc = self.kinematics
-        self.shot_contact = ShotContact(model, data, self.kinematics)
+        defaults = load_defaults()["controller"]
+        self.shot_contact = ShotContact(model, data, self.kinematics, defaults["shot_contact"])
         self.stance = StanceSolver(model, data, self.kinematics)
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
-        self.planner = BallisticPlanner(gravity=-float(model.opt.gravity[2]),
-                                        shot_radius=self.shot_contact.radius_m)
+        self.planner = BallisticPlanner.for_model(model)
         self._previous_data = mujoco.MjData(model)
         self.pelvis_support_eq_id = mujoco.mj_name2id(
             model, mujoco.mjtObj.mjOBJ_EQUALITY, "pelvis_support_weld")
@@ -160,7 +160,7 @@ class WholeBodyShotPutController:
         self.joint_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(joint_id))
                             for joint_id in self.kinematics.act_joint_ids]
         self.joint_indices = {name: i for i, name in enumerate(self.joint_names)}
-        self._configure_control(load_defaults()["controller"])
+        self._configure_control(defaults)
         self.q_cocked = np.zeros(self.nu)
         self.q_glide_power = np.zeros(self.nu)
         self.q_extend = np.zeros(self.nu)
@@ -172,6 +172,7 @@ class WholeBodyShotPutController:
 
     def _configure_control(self, settings):
         self.control_settings = settings
+        self.shot_contact.settings = settings["shot_contact"]
         gains = settings["joint_gains"]
         unknown = set(gains) - set(self.joint_names)
         missing = set(self.joint_names) - set(gains)
@@ -326,13 +327,7 @@ class WholeBodyShotPutController:
         return posture
 
     def _foot_minimum_z(self, geom_id):
-        mesh_id = int(self.model.geom_dataid[geom_id])
-        address = int(self.model.mesh_vertadr[mesh_id])
-        count = int(self.model.mesh_vertnum[mesh_id])
-        vertices = self.model.mesh_vert[address : address + count]
-        vertices_world = (vertices @ self.data.geom_xmat[geom_id].reshape(3, 3).T
-                          + self.data.geom_xpos[geom_id])
-        return float(vertices_world[:, 2].min())
+        return float(world_vertices(self.model, self.data, geom_id)[:, 2].min())
 
     def reset(self, params):
         """
@@ -349,7 +344,7 @@ class WholeBodyShotPutController:
             self.q_cocked = self.trajectory_waypoints[0]["q"].copy()
         self.kinematics.set_actuated_q(self.q_cocked)
         is_glide = params.mode in ("glide", "optimized_glide")
-        pose = params.settings["start_pose"]   # see configs/POSE_GUIDE.md
+        pose = params.settings["start_pose"]   # see configs/README.md
         planted = pose["planted_foot"]
 
         if planted in ("right", "left"):
@@ -601,29 +596,6 @@ class WholeBodyShotPutController:
             q_current = q_target
         return waypoints
 
-    @staticmethod
-    def _eval_quintic(q0, v0, a0, q1, v1, a1, duration, t):
-        t_c = float(np.clip(t, 0.0, duration))
-        T = max(float(duration), 1e-4)
-        dq = q1 - q0
-        c0 = q0
-        c1 = v0
-        c2 = 0.5 * a0
-        c3 = (10.0 * dq - (6.0 * v0 + 4.0 * v1) * T - (1.5 * a0 - 0.5 * a1) * (T**2)) / (T**3)
-        c4 = (-15.0 * dq + (8.0 * v0 + 7.0 * v1) * T + (1.5 * a0 - a1) * (T**2)) / (T**4)
-        c5 = (6.0 * dq - 3.0 * (v0 + v1) * T - (0.5 * a0 - 0.5 * a1) * (T**2)) / (T**5)
-        pos = c0 + c1 * t_c + c2 * (t_c**2) + c3 * (t_c**3) + c4 * (t_c**4) + c5 * (t_c**5)
-        vel = c1 + 2.0 * c2 * t_c + 3.0 * c3 * (t_c**2) + 4.0 * c4 * (t_c**3) + 5.0 * c5 * (t_c**4)
-        return pos, vel
-
-    @staticmethod
-    def _min_jerk(s, duration):
-        """Return (poly(s), dpoly/dt) for 5th-order minimum-jerk interpolation on s in [0, 1]."""
-        s_c = float(np.clip(s, 0.0, 1.0))
-        poly = 10.0 * (s_c**3) - 15.0 * (s_c**4) + 6.0 * (s_c**5)
-        dpoly = (30.0 * (s_c**2) - 60.0 * (s_c**3) + 30.0 * (s_c**4)) / max(duration, 1e-4)
-        return poly, dpoly
-
     def step(self, params):
         """
         Compute joint torques and finger opening, then advance one checked physics step.
@@ -677,7 +649,7 @@ class WholeBodyShotPutController:
                         elapsed = t - w0["time_s"]
                         path = self.planted_paths.get(i + 1)
                         if path is not None:
-                            s_r, ds_dt = self._min_jerk(elapsed / max(duration, 1e-4), duration)
+                            s_r, ds_dt = min_jerk(elapsed / max(duration, 1e-4), duration)
                             q_des = path["q"](s_r)
                             dq_des = path["q"](s_r, 1) * ds_dt
                             com_ref_xy = path["com"](s_r)
@@ -685,7 +657,7 @@ class WholeBodyShotPutController:
                             heel_now = {side: float(np.interp(s_r, path["alphas"], path["heel"][:, j]))
                                         for j, side in enumerate(("left", "right"))}
                         else:
-                            q_des, dq_des = self._eval_quintic(
+                            q_des, dq_des = quintic(
                                 w0["q"], w0["v"], w0["a"],
                                 w1["q"], w1["v"], w1["a"],
                                 duration, elapsed
@@ -711,7 +683,7 @@ class WholeBodyShotPutController:
         elif has_power_phase and t < t_push_start:
             # Power / Weight-shift interval: interpolate joint angles using minimum jerk.
             s_g = (t - t_settle) / t_glide
-            poly, dpoly = self._min_jerk(s_g, t_glide)
+            poly, dpoly = min_jerk(s_g, t_glide)
             q_des = self.q_cocked + poly * (self.q_glide_power - self.q_cocked)
             dq_des = dpoly * (self.q_glide_power - self.q_cocked)
         elif t <= t_push_start + t_push:
@@ -719,7 +691,7 @@ class WholeBodyShotPutController:
             # onset times for legs, hips, shoulders, elbow, or fingers yet.
             q_start_push = self.q_glide_power if has_power_phase else self.q_cocked
             s_p = (t - t_push_start) / t_push
-            poly, dpoly = self._min_jerk(s_p, t_push)
+            poly, dpoly = min_jerk(s_p, t_push)
             q_des = q_start_push + poly * (self.q_extend - q_start_push)
             dq_des = dpoly * (self.q_extend - q_start_push)
         else:
@@ -746,7 +718,7 @@ class WholeBodyShotPutController:
         if self.release_requested:
             q_des, dq_des = q_des.copy(), dq_des.copy()
             duration = 0.08
-            poly, dpoly = self._min_jerk((t - self.release_command_time_s) / duration, duration)
+            poly, dpoly = min_jerk((t - self.release_command_time_s) / duration, duration)
             for name, angle in self.control_settings["posture_defaults"]["right_fingers_open"].items():
                 index = self.joint_indices[name]
                 delta = angle - self._opening_start_q[index]
@@ -918,7 +890,7 @@ class WholeBodyShotPutController:
         """Clip tau to the actuator limits and advance one contact-checked physics step.
 
         Records the shot's separation from the hand (release, or grip loss when no release
-        was requested). step() uses it; so does a planned throw (src/throw_optimization.py).
+        was requested). step() uses it; so does a planned throw (src/traj_opt.py).
         """
         dt = float(self.model.opt.timestep)
         # 5. Enforce actuator torque limits (`ctrlrange`) and advance MuJoCo step
@@ -953,8 +925,8 @@ class WholeBodyShotPutController:
         Every accepted substep is checked. Failed attempts are discarded in full;
         no position/velocity projection or collision-mask change is permitted.
         """
-        # Bound travel between collision queries to 2 mm, including motion of
-        # nearby robot surfaces. This prevents a fast shot skipping thin fingers.
+        # Bound travel between collision queries (shot_contact.max_travel_per_substep_m), including
+        # motion of nearby robot surfaces. This prevents a fast shot skipping thin fingers.
         velocity = np.zeros(6)
         speed = float(np.linalg.norm(self.kinematics.get_shot_state()[1]))
         robot_speed = 0.0
@@ -963,11 +935,12 @@ class WholeBodyShotPutController:
                                     g, velocity, 0)
             bound = np.linalg.norm(velocity[3:]) + np.linalg.norm(velocity[:3]) * self.model.geom_rbound[g]
             robot_speed = max(robot_speed, float(bound))
-        minimum = max(1, int(np.ceil((speed + robot_speed) * dt / 0.002)))
+        limits = self.shot_contact.settings
+        minimum = max(1, int(np.ceil((speed + robot_speed) * dt / limits["max_travel_per_substep_m"])))
         subdivisions = 2 ** int(np.ceil(np.log2(minimum)))
         failure = ContactPhysicsError("Motion exceeds the contact integration speed limit")
         try:
-            while subdivisions <= 64:
+            while subdivisions <= limits["max_substeps"]:
                 mujoco.mj_copyData(self.data, self.model, self._previous_data)
                 self.model.opt.timestep = dt / subdivisions
                 peak = robot_peak = 0.0
@@ -986,7 +959,7 @@ class WholeBodyShotPutController:
                         robot_peak = max(robot_peak, info["robot_penetration_m"])
                         if (self.released or separation is not None) and info["robot_contact_count"]:
                             recontact = True
-                        if not self.released and separation is None and info["hand_distance_m"] > SEPARATION_M:
+                        if not self.released and separation is None and info["hand_distance_m"] > limits["release_separation_m"]:
                             pos, vel = self.kinematics.get_shot_state()
                             _, hand_vel = self.kinematics.get_right_hand_state()
                             separation = (ReleaseState(

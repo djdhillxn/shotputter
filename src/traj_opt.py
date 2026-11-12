@@ -1,6 +1,6 @@
 """
-throw_optimization.py
----------------------
+traj_opt.py
+-----------
 Whole-body trajectory optimization of the standing put. The H1-2 starts at rest in the start
 stance, turns, strikes, releases the shot, follows through and comes to rest, and the shot lands
 as far past the rim as possible, inside the sector.
@@ -42,9 +42,15 @@ differences of the poses, and every time step stays short so that nothing can ha
 between knots. The cradle walls and their strength are measured from the physical hold of the
 start keyframe (measure_cradle).
 
-    python -m src.throw_optimization [--config FILE]     # solve from the keyframes, several starts
-    python -m src.throw_optimization --play RUN_DIR      # MuJoCo physics rollout of a plan, pictures
-    mjpython -m src.throw_optimization --view RUN_DIR    # watch that rollout
+A solved run (RUN_DIR) holds plan.npz, summary.json, config.yaml (the config it was solved with;
+--config it to repeat the run) and cradle.json (the measured cradle). The physics playback and
+the pose-file export of a run are in src/playback.py.
+
+    python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
+    python -m src.traj_opt --play RUN_DIR                 # MuJoCo physics rollout of a plan, pictures
+    mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
+    python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
+    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
 """
 
 import argparse
@@ -53,17 +59,18 @@ import math
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
-import copy
 from pathlib import Path
 
 import mujoco
 import numpy as np
 from scipy.optimize import lsq_linear
 
+from .configuration import (OPTIMIZATION_YAML, PLAYBACK_YAML, dump_yaml, load_optimization, load_playback,
+                            load_yaml, repo_path)
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
-from . import throw_config
 from .stance import StanceSolver
+from .utils import azimuth_deg, descends, elevation_deg, euler_to_quat, quat_to_euler
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
@@ -76,7 +83,7 @@ KEYFRAME_KNOTS = ("start", "end_of_turn", "release")             # where this ve
 
 def default_config():
     """configs/throw/optimization.yaml"""
-    return throw_config.load_optimization()
+    return load_optimization()
 
 
 def check_config(config):
@@ -93,91 +100,17 @@ def check_config(config):
 
 
 def scene_path(config):
-    return str(throw_config.repo_path(config["robot"]["scene"]))
+    return str(repo_path(config["robot"]["scene"]))
 
 
 def keyframe_files(config):
-    return tuple(str(throw_config.repo_path(kf["file"])) for kf in config["keyframes"])
-
-
-# Where each key of a run saved before configs/throw/ existed (a flat settings.json) lives now.
-_LEGACY_KEYS = {
-    "knots": "time.knots", "dt_bounds_ms": "time.step_bounds_ms",
-    "torque_fraction": "limits.torque_fraction", "torque_fractions": "limits.torque_fraction_by_joint",
-    "speed_fraction": "limits.joint_speed_fraction", "joint_margin_rad": "limits.joint_margin_rad",
-    "support_fraction": "feet.support_band", "foot_friction": "feet.friction",
-    "stance_friction": "feet.still_friction", "stance_cop_margin_m": "feet.cop_margin_m.still",
-    "motion_cop_margin_m": "feet.cop_margin_m.moving",
-    "finger_strength_fraction": "hand.finger_strength_fraction", "min_palm_force_n": "hand.min_palm_force_n",
-    "circle_margin_m": "rules.circle_margin_m", "sector_half_angle_deg": "rules.sector_half_angle_deg",
-    "neck_drop_tolerance_m": "rules.neck_drop_tolerance_m",
-    "behind_shoulders_tolerance_m": "rules.behind_shoulders_tolerance_m",
-    "robot_clearance_m": "clearance.robot_m", "shot_clearance_m": "clearance.shot_m",
-    "separation_knots": "release.separation_knots", "final_com_speed_m_s": "finish.max_com_speed_m_s",
-    "rounds": "rounds", "weights.base_position": "objective.keyframe_pull.pelvis_position",
-    "weights.torque": "objective.torque", "weights.torque_rate": "objective.torque_rate",
-    "weights.force_rate": "objective.force_rate", "weights.final_speed": "objective.final_joint_speed",
-}
-
-
-def legacy_config(flat, points_per_foot=None):
-    """An older run's flat settings in today's layout: the default config with that run's values.
-    points_per_foot: sole points per foot of its plan (4 before the ball point existed)."""
-    config = default_config()
-    weights = flat.get("weights", {})
-    values = {**flat, **{f"weights.{key}": value for key, value in weights.items()}}
-    for key, place in _LEGACY_KEYS.items():
-        if key in values:
-            *path, last = place.split(".")
-            node = config
-            for part in path:
-                node = node[part]
-            node[last] = copy.deepcopy(values[key])
-    for keyframe, weight in zip(config["keyframes"], weights.get("keyframes", [])):
-        keyframe["weight"] = weight
-    if "release_wrist" in weights:
-        config["keyframes"][2]["joint_scale"] = {f"right_wrist_{axis}_joint": weights["release_wrist"]
-                                                 for axis in ("roll", "pitch", "yaw")}
-    if "start_durations_s" in flat:
-        config["initial_guess"]["starts"][0] = dict(flat["start_durations_s"])
-    if points_per_foot is not None:
-        config["feet"]["points"] = list(POINT_NAMES[:points_per_foot])
-    return config
+    return tuple(str(repo_path(kf["file"])) for kf in config["keyframes"])
 
 
 def load_run(run_dir):
-    """(config, cradle) of a solved run: its config.yaml, or an older run's settings.json."""
+    """(config, cradle) of a solved run: its config.yaml and cradle.json."""
     run_dir = Path(run_dir)
-    meta = json.loads((run_dir / "settings.json").read_text())
-    if (run_dir / "config.yaml").exists():
-        return throw_config.load(run_dir / "config.yaml"), meta["cradle"]
-    forces = np.load(run_dir / "plan.npz")["forces"]
-    return legacy_config(meta["settings"], forces.shape[1] // 2), meta["cradle"]
-
-
-# ------------------------------------------------------------------------------- rotations
-def euler_to_quat(yaw, pitch, roll):
-    """Quaternion (w, x, y, z) of R = Rz(yaw) Ry(pitch) Rx(roll)."""
-    cy, sy = math.cos(0.5 * yaw), math.sin(0.5 * yaw)
-    cp, sp = math.cos(0.5 * pitch), math.sin(0.5 * pitch)
-    cr, sr = math.cos(0.5 * roll), math.sin(0.5 * roll)
-    return np.array([cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
-                     cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy])
-
-
-def quat_to_euler(quat):
-    """(yaw, pitch, roll) of a quaternion, R = Rz(yaw) Ry(pitch) Rx(roll)."""
-    rot = np.zeros(9)
-    mujoco.mju_quat2Mat(rot, np.asarray(quat, dtype=float))
-    r = rot.reshape(3, 3)
-    return (math.atan2(r[1, 0], r[0, 0]), -math.asin(max(-1.0, min(1.0, r[2, 0]))),
-            math.atan2(r[2, 1], r[2, 2]))
-
-
-def _descends(model, body, ancestor):
-    while body and body != ancestor:
-        body = int(model.body_parentid[body])
-    return body == ancestor
+    return load_yaml(run_dir / "config.yaml"), json.loads((run_dir / "cradle.json").read_text())
 
 
 # ------------------------------------------------------------------------------ the cradle
@@ -216,7 +149,7 @@ def measure_cradle(config=None):
         if shot_body not in (b1, b2):
             continue
         other = b2 if b1 == shot_body else b1
-        if not _descends(model, other, wrist):
+        if not descends(model, other, wrist):
             continue
         mujoco.mj_contactForce(model, data, i, force)
         normal = con.frame[:3] if b2 == shot_body else -con.frame[:3]     # contact normal: geom1 -> geom2
@@ -386,7 +319,7 @@ class ThrowModel:
         trunk = {"pelvis", "torso_link"}
         colliding = [g for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]]
         geoms = lambda bodies: [g for g in colliding if names[m.geom_bodyid[g]] in bodies]
-        hand = {names[b] for b in range(m.nbody) if _descends(m, b, self.wrist)}
+        hand = {names[b] for b in range(m.nbody) if descends(m, b, self.wrist)}
         robot = {names[b] for b in range(1, m.nbody) if m.body_rootid[b] == self.pelvis}
         rc, sc = self.config["clearance"]["robot_m"], self.config["clearance"]["shot_m"]
         groups = [
@@ -1585,11 +1518,11 @@ def summarize(problem, z):
                         "follow": round(dt[2] * problem.nf, 4), "release_time_s": round(float(t[problem.r]), 4)},
         "release": {"pos_m": np.round(rel["pos"], 3).tolist(), "vel_m_s": np.round(vel, 3).tolist(),
                     "speed_m_s": round(float(np.linalg.norm(vel)), 3),
-                    "elevation_deg": round(math.degrees(math.atan2(vel[2], np.linalg.norm(vel[:2]))), 1),
-                    "azimuth_deg": round(math.degrees(math.atan2(vel[1], vel[0])), 1),
+                    "elevation_deg": round(elevation_deg(vel), 1),
+                    "azimuth_deg": round(azimuth_deg(vel), 1),
                     "flight_s": round(rel["flight_s"], 3)},
         "landing": {"xy_m": np.round(land, 3).tolist(),
-                    "sector_angle_deg": round(math.degrees(math.atan2(land[1], land[0])), 2),
+                    "sector_angle_deg": round(azimuth_deg(land), 2),
                     "distance_past_rim_m": round(rel["distance"], 3)},
         "busiest_motors": {names[j]: round(float(tau_frac[j] / problem.tau_frac[j]), 3) for j in top},
         "fastest_joints": {names[j]: round(float(speed_frac[j]), 3) for j in np.argsort(-speed_frac)[:6]},
@@ -1601,7 +1534,7 @@ def summarize(problem, z):
 
 
 def save_solution(problem, z, out_dir, extra=None):
-    """Write plan.npz (everything needed to replay it) and summary.json."""
+    """Write plan.npz (everything needed to replay it), summary.json, config.yaml and cradle.json."""
     tm = problem.tm
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1622,8 +1555,8 @@ def save_solution(problem, z, out_dir, extra=None):
     if extra:
         summary.update(extra)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-    (out_dir / "settings.json").write_text(json.dumps({"settings": problem.cfg, "cradle": tm.cradle}, indent=2))
-    throw_config.dump(problem.cfg, out_dir / "config.yaml")     # --config this file to repeat the run
+    (out_dir / "cradle.json").write_text(json.dumps(tm.cradle, indent=2) + "\n")
+    dump_yaml(problem.cfg, out_dir / "config.yaml")     # --config this file to repeat the run
     return summary
 
 
@@ -1676,32 +1609,48 @@ def optimize(out_dir, starts=None, config=None, workers=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Whole-body trajectory optimization of the standing put.")
-    parser.add_argument("--config", default=str(throw_config.OPTIMIZATION),
-                        help="optimization config, YAML (default: configs/throw/optimization.yaml)")
-    parser.add_argument("--out", help="output folder (default: the config's output.dir)")
-    parser.add_argument("--starts", type=int, help="use the first N start timings of the config (default: all)")
-    parser.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
-    parser.add_argument("--warm", metavar="RUN_DIR", action="append", default=[],
-                        help="also start from an earlier solution (same knots); repeatable")
-    parser.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
-    parser.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
-    parser.add_argument("--playback-config", default=str(throw_config.PLAYBACK),
+    solving = parser.add_argument_group("solve")
+    solving.add_argument("--config", default=str(OPTIMIZATION_YAML),
+                         help="optimization config, YAML (default: configs/throw/optimization.yaml)")
+    solving.add_argument("--out", help="output folder (default: the config's output.dir); "
+                                       "with --export, the pose file to write")
+    solving.add_argument("--starts", type=int, help="use the first N start timings of the config (default: all)")
+    solving.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
+    solving.add_argument("--warm", metavar="RUN_DIR", action="append", default=[],
+                         help="also start from an earlier solution (same knots); repeatable")
+    solved = parser.add_argument_group("a solved run (src/playback.py)")
+    solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
+    solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
+    solved.add_argument("--playback-config", default=str(PLAYBACK_YAML),
                         help="playback config for --play / --view (default: configs/throw/playback.yaml)")
+    solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
+    solved.add_argument("--export", metavar="RUN_DIR", help="write one knot (--knot) as a keyframe pose file (--out)")
+    solved.add_argument("--knot", type=int, help="the knot --export writes")
+    solved.add_argument("--plant", choices=("right", "left"), default="right", help="the foot the exported file plants")
+    solved.add_argument("--no-balance", action="store_true",
+                        help="export with balance_solve.on false (an in-motion snapshot)")
+    solved.add_argument("--overwrite", action="store_true", help="let --export replace an existing file")
     args = parser.parse_args()
-    if args.play or args.view:
-        from .throw_playback import play, view
-        playback = throw_config.load_playback(args.playback_config)
+    if args.play or args.view or args.list or args.export:
+        from . import playback
+        if args.list:
+            print(playback.PlanMoments(args.list).table())
+        if args.export:
+            if args.knot is None or args.out is None:
+                parser.error("--export needs --knot K and --out FILE")
+            playback.export_pose(args.export, args.knot, args.out, args.plant, not args.no_balance, args.overwrite)
         if args.play:
-            play(args.play, playback)
-        else:
-            view(args.view, playback)
+            playback.play(args.play, load_playback(args.playback_config))
+        elif args.view:
+            playback.view(args.view, load_playback(args.playback_config))
         return
-    config = check_config(throw_config.load_optimization(args.config))
+    config = check_config(load_optimization(args.config))
     timings = config["initial_guess"]["starts"]
     count = len(timings) if args.starts is None else max(0, args.starts)
     starts = [dict(t) for t in timings[:count]] + [{"warm": str(Path(w).resolve())} for w in args.warm]
-    out = args.out or str(throw_config.repo_path(config["output"]["dir"]))
+    out = args.out or str(repo_path(config["output"]["dir"]))
     optimize(out, starts or [dict(timings[0])], config, args.workers)
+
 
 if __name__ == "__main__":
     main()

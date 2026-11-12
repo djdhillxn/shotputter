@@ -20,6 +20,8 @@ Provides clean methods to extract and compute:
 import mujoco
 import numpy as np
 
+from .utils import mesh_vertices
+
 
 def solve_planar_leg_ik(dx_foot_rel_pelvis, dz_foot_rel_hip):
     """
@@ -67,8 +69,6 @@ class H1Kinematics:
     """
     Multibody kinematics wrapper around `mujoco.MjModel` and `mujoco.MjData` for H1-2 shot put.
     """
-
-    SHOT_MASS_KG = 7.26
 
     def __init__(self, model, data):
         self.model = model
@@ -312,10 +312,7 @@ class H1Kinematics:
         jid = self.act_joint_ids[ap_act_idx]
         q_min, q_max = float(self.model.jnt_range[jid, 0]), float(self.model.jnt_range[jid, 1])
 
-        mid = int(self.model.geom_dataid[foot_geom_id])
-        vadr = int(self.model.mesh_vertadr[mid])
-        vnum = int(self.model.mesh_vertnum[mid])
-        verts = self.model.mesh_vert[vadr : vadr + vnum]
+        verts = mesh_vertices(self.model, foot_geom_id)
 
         foot_body_id = (
             self.left_foot_body_id if brace_foot == "left" else self.right_foot_body_id

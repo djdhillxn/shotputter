@@ -2,11 +2,12 @@
 ShotPutter Package
 ------------------
 Modular whole-body simulation, 51-DOF dexterous hand kinematic/dynamic analysis,
-ballistic planning, a glide-inspired control baseline, and parameter search for the
-Unitree H1-2 humanoid performing the 7.26 kg shot put in MuJoCo.
+ballistic planning, a glide-inspired control baseline, parameter search, and whole-body
+trajectory optimization (traj_opt) for the Unitree H1-2 humanoid performing the 7.26 kg
+shot put in MuJoCo.
 """
 
-from .ballistics import BallisticPlanner, LandingPrediction, ReleaseState
+from .shot import BallisticPlanner, LandingPrediction, ReleaseState
 from .controller import (
     RolloutTelemetry,
     ThrowTrajectoryParams,

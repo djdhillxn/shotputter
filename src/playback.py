@@ -1,7 +1,8 @@
 """
-throw_playback.py
------------------
-Run a solved throw (plan.npz from src/throw_optimization.py) in full MuJoCo physics and look at it.
+playback.py
+-----------
+Everything done with a solved throw (a RUN_DIR of src/traj_opt.py): run it in full MuJoCo physics
+and look at it, list its knots, and write one knot as a keyframe pose file.
 
 The robot starts in the plan's start stance with the free shot settled in its hand, holds still
 for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
@@ -11,22 +12,36 @@ the hand by itself. Nothing holds or launches the shot; the simulator decides. E
 configs/throw/playback.yaml; the plan's own model (scene, start keyframe, sole points) comes from
 the run's config.yaml.
 
-    python -m src.throw_optimization --play RUN_DIR      # rollout -> metrics.json, filmstrip.png, throw.gif
-    mjpython -m src.throw_optimization --view RUN_DIR    # watch the rollout (loops)
-    ... --playback-config FILE                           # another playback config
+    python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, filmstrip.png, throw.gif
+    mjpython -m src.traj_opt --view RUN_DIR     # watch the rollout (loops)
+    ... --playback-config FILE                  # another playback config
+
+A knot of the plan becomes a keyframe pose file in the pose-file schema (configs/README.md): the
+planted foot's ankle point and heading as the plan has them, all 51 joint angles of that knot,
+holding_shot true before the release knot and false from it on, and balance_solve on with the
+plan's own left-foot share at that knot, so the pose is settled into a stance that can stand still
+(turn it off in the file for an in-motion snapshot). It never overwrites a file unless asked to.
+
+    python -m src.traj_opt --list RUN_DIR       # every knot: time, feet, loads
+    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
 """
 
 import json
 import math
+import os
 from pathlib import Path
 
 import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
-from . import throw_config
-from .ballistics import BallisticPlanner
+from .configuration import CONFIG_DIR, dump_yaml, load_playback
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
+from .kinematics import H1Kinematics
+from .shot import BallisticPlanner
+from .traj_opt import keyframe_files, load_run, scene_path, sole_corners
+from .utils import (azimuth_deg, elevation_deg, euler_to_quat, heading, min_jerk, quat_to_euler, render_frames,
+                    world_vertices)
 
 BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
 
@@ -50,7 +65,6 @@ class WholeBodyTracker:
 
     def __init__(self, model, data, kin, plan, corner_bodies, corner_local, settings):
         from scipy.interpolate import CubicSpline
-        from .throw_optimization import quat_to_euler, euler_to_quat
         w = settings["weights"]
         self.KP = np.r_[np.full(6, settings["kp_pelvis"]), np.full(BODY, settings["kp_joints"])]   # 1/s^2
         self.KD = 2.0 * settings["damping_ratio"] * np.sqrt(self.KP)
@@ -64,7 +78,6 @@ class WholeBodyTracker:
         self.qadr = kin.act_qpos_adr[:BODY]
         self.corner_bodies, self.corner_local = corner_bodies, corner_local
         self.template = plan["qpos"][0].copy()
-        self.euler_to_quat = euler_to_quat
         X = np.array([np.r_[q[0:3], quat_to_euler(q[3:7]), q[self.qadr]] for q in plan["qpos"]])
         X[:, 3] = np.unwrap(X[:, 3])
         self.t = plan["t"]
@@ -89,7 +102,7 @@ class WholeBodyTracker:
         def qpos(tt):
             x = self.spline(np.clip(tt, self.t[0], self.t[-1]))
             q = self.template.copy()
-            q[0:3], q[3:7], q[self.qadr] = x[0:3], self.euler_to_quat(*x[3:6]), x[6:]
+            q[0:3], q[3:7], q[self.qadr] = x[0:3], euler_to_quat(*x[3:6]), x[6:]
             return q
         q0, qm, qp = qpos(t), qpos(t - h), qpos(t + h)
         mujoco.mj_differentiatePos(self.m, self._diff, 1.0, qm, q0)
@@ -201,8 +214,7 @@ class PlanFollower:
     configs/throw/playback.yaml); the scene, start keyframe and sole points are the plan's own."""
 
     def __init__(self, run_dir, config=None):
-        from .throw_optimization import keyframe_files, load_run, scene_path
-        self.config = config = config or throw_config.load_playback()
+        self.config = config = config or load_playback()
         run_dir = Path(run_dir)
         plan = np.load(run_dir / "plan.npz")
         self.plan_config, cradle = load_run(run_dir)
@@ -240,7 +252,6 @@ class PlanFollower:
         self.control_every = config["tsid"]["control_every_steps"]
         self._plan_com(t)
         if mode == "tsid":
-            from .throw_optimization import sole_corners
             bodies, local = sole_corners(self.model, mujoco.MjData(self.model), kin, self.plan_config["feet"]["points"])
             self.tracker = WholeBodyTracker(self.model, self.data, kin, self.plan, bodies, local, config["tsid"])
         self._held = None
@@ -323,10 +334,7 @@ class PlanFollower:
         self._settle_ff = None
 
     def _lowest_vertex(self, geom):
-        m, d = self.model, self.data
-        mesh = int(m.geom_dataid[geom])
-        verts = m.mesh_vert[m.mesh_vertadr[mesh]:m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]]
-        return float((verts @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom])[:, 2].min())
+        return float(world_vertices(self.model, self.data, geom)[:, 2].min())
 
     def plan_time(self):
         return float(self.data.time) - self.hold_s
@@ -352,8 +360,7 @@ class PlanFollower:
             if not self.ctrl.release_requested:
                 self.ctrl.release_requested = True
                 self.ctrl.release_command_time_s = float(self.data.time)
-            s = min(1.0, opening / self.config["release"]["finger_open_s"])
-            blend = 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5
+            blend, _ = min_jerk(opening / self.config["release"]["finger_open_s"])
             target[BODY:] = (1 - blend) * self.fingers_held[BODY:] + blend * self.fingers_open[BODY:]
         tau = self.kp * (target - q) + self.kd * (speed - dq)
         if self.mode == "tsid":
@@ -404,17 +411,17 @@ class PlanFollower:
         out = {"error": error, "release_reason": self.ctrl.release_reason}
         if rel is not None:
             vel = np.asarray(rel.vel_m_s)
-            pred = BallisticPlanner(shot_radius=radius).predict_landing(rel.pos_m, vel)
+            pred = BallisticPlanner.for_model(m).predict_landing(rel.pos_m, vel)
             out["release"] = {
                 "time_after_start_s": round(rel.time_s - self.hold_s, 4),
                 "planned_time_s": round(self.t_release, 4),
                 "pos_m": np.round(rel.pos_m, 3).tolist(), "vel_m_s": np.round(vel, 3).tolist(),
                 "speed_m_s": round(float(np.linalg.norm(vel)), 3),
-                "elevation_deg": round(math.degrees(math.atan2(vel[2], np.linalg.norm(vel[:2]))), 1),
-                "azimuth_deg": round(math.degrees(math.atan2(vel[1], vel[0])), 1)}
+                "elevation_deg": round(elevation_deg(vel), 1),
+                "azimuth_deg": round(azimuth_deg(vel), 1)}
             land = landing if landing is not None else pred.predicted_landing_xy_m
             out["landing"] = {"measured": landing is not None, "xy_m": np.round(land, 3).tolist(),
-                              "sector_angle_deg": round(math.degrees(math.atan2(land[1], land[0])), 2),
+                              "sector_angle_deg": round(azimuth_deg(land), 2),
                               "distance_past_rim_m": round(float(np.linalg.norm(land) - self.circle_r), 3)}
         if tracking:
             err = np.array(tracking)
@@ -429,37 +436,12 @@ class PlanFollower:
         return out
 
     def _foot_reach(self, geom):
-        m, d = self.model, self.data
-        mesh = int(m.geom_dataid[geom])
-        verts = m.mesh_vert[m.mesh_vertadr[mesh]:m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]]
-        world = verts @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom]
+        world = world_vertices(self.model, self.data, geom)
         low = world[world[:, 2] < self.config["judging"]["foot_floor_height_m"]]
         return float(np.linalg.norm(low[:, :2], axis=1).max()) if len(low) else 0.0
 
 
 # ------------------------------------------------------------------------------ pictures
-def _camera(lookat, distance=3.2, azimuth=-90.0, elevation=-10.0):
-    cam = mujoco.MjvCamera()
-    mujoco.mjv_defaultCamera(cam)
-    cam.lookat[:] = lookat
-    cam.distance, cam.azimuth, cam.elevation = distance, azimuth, elevation
-    return cam
-
-
-def render_frames(model, frames, size=(480, 400), lookat=(0.5, 0.0, 0.9), distance=3.4, azimuth=90.0,
-                  elevation=-10.0):
-    data = mujoco.MjData(model)
-    images = []
-    with mujoco.Renderer(model, height=size[1], width=size[0]) as renderer:
-        cam = _camera(lookat, distance, azimuth, elevation)
-        for qpos in frames:
-            data.qpos[:] = qpos
-            mujoco.mj_forward(model, data)
-            renderer.update_scene(data, camera=cam)
-            images.append(renderer.render().copy())
-    return images
-
-
 def save_pictures(follower, out_dir, label="MuJoCo physics"):
     """filmstrip.png (still frames with times) and throw.gif (the whole rollout)."""
     import matplotlib
@@ -495,8 +477,7 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from .throw_optimization import load_run, scene_path
-    pics = (config or throw_config.load_playback())["pictures"]
+    pics = (config or load_playback())["pictures"]
     run_dir = Path(run_dir)
     plan = np.load(run_dir / "plan.npz")
     plan_config, cradle = load_run(run_dir)
@@ -535,7 +516,7 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
 def play(run_dir, config=None, pictures=True):
     """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, the pictures, and the
     playback config used (playback.yaml)."""
-    config = config or throw_config.load_playback()
+    config = config or load_playback()
     follower = PlanFollower(run_dir, config)
     metrics = follower.run()
     summary_path = Path(run_dir) / "summary.json"
@@ -545,7 +526,7 @@ def play(run_dir, config=None, pictures=True):
     (Path(run_dir) / "metrics.json").write_text(json.dumps(metrics, indent=2))
     np.savez(Path(run_dir) / "rollout.npz", times=follower.times, qpos=follower.frames, shot=follower.shot_path,
              hold_s=follower.hold_s)
-    throw_config.dump(config, Path(run_dir) / "playback.yaml")
+    dump_yaml(config, Path(run_dir) / "playback.yaml")
     if pictures:
         save_pictures(follower, run_dir)
         render_plan(run_dir, config=config)
@@ -557,8 +538,7 @@ def view(run_dir, config=None):
     """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping."""
     import time
     import mujoco.viewer
-    from .throw_optimization import load_run, scene_path
-    config = config or throw_config.load_playback()
+    config = config or load_playback()
     speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
     run_dir = Path(run_dir)
     if not (run_dir / "rollout.npz").exists():
@@ -585,3 +565,100 @@ def view(run_dir, config=None):
                     if wait > 0:
                         time.sleep(wait)
             time.sleep(1.0)
+
+
+# ------------------------------------------------------------------------- a knot as a pose file
+class PlanMoments:
+    """The knots of a solved run, as the pose-file schema sees them."""
+
+    def __init__(self, run_dir):
+        self.run_dir = Path(run_dir)
+        self.plan = np.load(self.run_dir / "plan.npz")
+        self.config, _ = load_run(self.run_dir)
+        self.model = mujoco.MjModel.from_xml_path(scene_path(self.config))
+        self.data = mujoco.MjData(self.model)
+        self.kin = H1Kinematics(self.model, self.data)
+        self.feet = {"left": self.kin.left_foot_body_id, "right": self.kin.right_foot_body_id}
+        self.t = self.plan["t"]
+        self.release_knot = int(self.plan["release_knot"])
+        self.n_points = self.plan["forces"].shape[1] // 2
+        bodies, local = sole_corners(self.model, mujoco.MjData(self.model), self.kin,
+                                     self.config["feet"]["points"])
+        self.sole_local = {"left": local[:self.n_points], "right": local[self.n_points:]}
+
+    def at(self, k):
+        """Knot k: time, each foot's ankle point, heading, tilt, sole height and planned load."""
+        self.data.qpos[:] = self.plan["qpos"][k]
+        mujoco.mj_kinematics(self.model, self.data)
+        forces = self.plan["forces"][min(k, len(self.plan["forces"]) - 1)]
+        out = {"knot": k, "t": float(self.t[k]),
+               "pelvis_yaw_deg": math.degrees(heading(self.data.xmat[self.kin.pelvis_id].reshape(3, 3)))}
+        for i, (side, body) in enumerate(self.feet.items()):
+            rot = self.data.xmat[body].reshape(3, 3)
+            soles = self.data.xpos[body] + self.sole_local[side] @ rot.T
+            out[side] = {
+                "ankle_xy": self.data.xpos[body][:2].copy(),
+                "heading_deg": math.degrees(heading(rot)),
+                "tilt_deg": math.degrees(math.acos(min(1.0, rot[2, 2]))),
+                "lowest_mm": 1000 * float(soles[:, 2].min()), "highest_mm": 1000 * float(soles[:, 2].max()),
+                "load_n": float(forces[i * self.n_points:(i + 1) * self.n_points, 2].sum()),
+            }
+        total = out["left"]["load_n"] + out["right"]["load_n"]
+        out["left_share"] = out["left"]["load_n"] / total if total > 1e-9 else 0.5
+        return out
+
+    def table(self):
+        lines = [f"{self.run_dir}: knots 0..{len(self.t) - 1}, release at knot {self.release_knot}",
+                 "knot     t   pelvis |  left ankle xy   head  tilt  sole z (mm)   load |"
+                 "  right ankle xy   head  tilt  sole z (mm)   load | left share"]
+        for k in range(len(self.t)):
+            m = self.at(k)
+            row = f"{k:4d} {m['t']:5.3f} {m['pelvis_yaw_deg']:7.1f} |"
+            for side in ("left", "right"):
+                f = m[side]
+                row += (f" ({f['ankle_xy'][0]:+.3f},{f['ankle_xy'][1]:+.3f}) {f['heading_deg']:6.1f} {f['tilt_deg']:5.1f}"
+                        f" {f['lowest_mm']:5.0f}..{f['highest_mm']:<5.0f} {f['load_n']:6.0f} |")
+            lines.append(row + f" {m['left_share']:5.2f}" + ("   <- release" if k == self.release_knot else ""))
+        return "\n".join(lines)
+
+    def pose_file(self, k, plant="right", balance=True, extends=None):
+        """The keyframe config dict of knot k, planted on one foot (see the module docstring)."""
+        m = self.at(k)
+        foot = m[plant]
+        names = [self.model.joint(int(j)).name for j in self.kin.act_joint_ids]
+        qpos = self.plan["qpos"][k]
+        posture = {name: round(float(qpos[self.model.jnt_qposadr[self.model.joint(name).id]]), 4) for name in names}
+        config = {
+            "extends": extends or "../keyframe_base.json",
+            "description": (f"Knot {k} (t = {m['t']:.3f} s) of the solved throw in {self.run_dir}, planted on the "
+                            f"{plant} foot; written by python -m src.traj_opt --export."),
+            "start_pose": {
+                "planted_foot": plant,
+                "planted_foot_xy_m": [round(float(v), 4) for v in foot["ankle_xy"]],
+                "planted_foot_heading_deg": round(foot["heading_deg"], 2),
+                "other_foot": "free",
+                "holding_shot": bool(k < self.release_knot),
+            },
+            "balance_solve": {"on": bool(balance), "left_foot_weight": round(m["left_share"], 3)},
+            "waypoints": [{"name": f"plan_knot_{k}", "hold_duration_s": 1.0, "posture": posture}],
+        }
+        return config, m
+
+
+def export_pose(run_dir, knot, out, plant="right", balance=True, overwrite=False):
+    """Write knot `knot` of RUN_DIR's plan as the pose file `out`, planted on `plant`."""
+    out = Path(out)
+    if out.exists() and not overwrite:
+        raise SystemExit(f"{out} exists; pass --overwrite to replace it")
+    extends = os.path.relpath(CONFIG_DIR / "keyframe_base.json", out.resolve().parent)
+    config, m = PlanMoments(run_dir).pose_file(knot, plant, balance, extends)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(config, indent=2) + "\n")
+    foot = m[plant]
+    print(f"Wrote {out}: knot {knot} at t = {m['t']:.3f} s, {plant} foot planted at "
+          f"({foot['ankle_xy'][0]:+.3f}, {foot['ankle_xy'][1]:+.3f}) heading {foot['heading_deg']:.1f} deg, "
+          f"holding_shot {config['start_pose']['holding_shot']}, balance_solve "
+          f"{'on' if config['balance_solve']['on'] else 'off'} at {config['balance_solve']['left_foot_weight']:.2f} left")
+    if foot["tilt_deg"] > 1.0 or foot["lowest_mm"] > 3.0:
+        print(f"  note: in the plan this foot is not flat on the floor (tilt {foot['tilt_deg']:.1f} deg, sole "
+              f"{foot['lowest_mm']:.0f}..{foot['highest_mm']:.0f} mm); the file puts it flat, so the body turns with it")

@@ -25,7 +25,7 @@ S^T tau + J_c^T f = g(q), choosing the foot wrenches whose centre of pressure is
 at each sole centre. For a solved stance this needs no optimiser per step.
 
 The controller calls these from reset() when the config's "balance_solve" section
-is on; see configs/POSE_GUIDE.md. Run this file directly for a report:
+is on; see configs/README.md. Run this file directly for a report:
 
     python -m src.stance configs/experiments/the_standing_technique.json
 """
@@ -34,6 +34,8 @@ import mujoco
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
+
+from .utils import descends, heading, mesh_vertices, world_vertices
 
 LEG_INDICES = np.arange(12)
 HEEL_UP_RAD = np.radians(0.5)      # above this heel lift a foot is treated as on its toe edge
@@ -134,10 +136,7 @@ class StanceSolver:
             body = int(model.geom_bodyid[g])
             if model.body_rootid[body] != kinematics.pelvis_id or not (model.geom_contype[g] or model.geom_conaffinity[g]):
                 continue
-            ancestor = body
-            while ancestor and ancestor != kinematics.right_wrist_body_id:
-                ancestor = int(model.body_parentid[ancestor])
-            if not ancestor:
+            if not descends(model, body, kinematics.right_wrist_body_id):
                 self.body_geoms.append(g)
         self.cradle_indices = np.concatenate([self.arm_indices, self.wrist_indices])
         self.torso_body_id = model.body("torso_link").id
@@ -151,10 +150,7 @@ class StanceSolver:
             body = int(model.geom_bodyid[g])
             if not (model.geom_contype[g] or model.geom_conaffinity[g]):
                 continue
-            ancestor = body
-            while ancestor and ancestor != kinematics.right_wrist_body_id:
-                ancestor = int(model.body_parentid[ancestor])
-            if ancestor:
+            if descends(model, body, kinematics.right_wrist_body_id):
                 self.hand_geoms.append(g)
         # Cradle target: world 'up' as seen in the right wrist-yaw link frame. +y is the
         # palm normal (where the shot sits); see PALM_UP_WRIST for the chosen tilt.
@@ -257,9 +253,7 @@ class StanceSolver:
     # ------------------------------------------------------------------ geometry
     def _sole_local(self, geom_id, thickness_m=0.002):
         """Sole vertices in the foot body frame. A flat foot keeps them on one plane."""
-        mesh_id = int(self.model.geom_dataid[geom_id])
-        adr, num = int(self.model.mesh_vertadr[mesh_id]), int(self.model.mesh_vertnum[mesh_id])
-        verts = self.model.mesh_vert[adr:adr + num]
+        verts = mesh_vertices(self.model, geom_id)
         rot = np.zeros(9)
         mujoco.mju_quat2Mat(rot, self.model.geom_quat[geom_id])
         verts_body = verts @ rot.reshape(3, 3).T + self.model.geom_pos[geom_id]
@@ -309,11 +303,7 @@ class StanceSolver:
         """Lowest world z over both foot collision meshes."""
         lowest = np.inf
         for geom_id, _ in self.feet.values():
-            mesh_id = int(self.model.geom_dataid[geom_id])
-            adr, num = int(self.model.mesh_vertadr[mesh_id]), int(self.model.mesh_vertnum[mesh_id])
-            verts = self.model.mesh_vert[adr:adr + num]
-            world = verts @ self.data.geom_xmat[geom_id].reshape(3, 3).T + self.data.geom_xpos[geom_id]
-            lowest = min(lowest, float(world[:, 2].min()))
+            lowest = min(lowest, float(world_vertices(self.model, self.data, geom_id)[:, 2].min()))
         return lowest
 
     def whole_body_com(self, with_shot=True):
@@ -346,10 +336,6 @@ class StanceSolver:
         mujoco.mj_kinematics(self.model, self.data)
         mujoco.mj_comPos(self.model, self.data)
         return q
-
-    @staticmethod
-    def _yaw(rot):
-        return float(np.arctan2(rot[1, 0], rot[0, 0]))
 
     def solve(self, q_prior, base_prior, support_ratio=0.5, stance_scale=1.0,
               joint_margin_rad=0.06, cradle=False, q_start=None, weights=None,
@@ -410,7 +396,7 @@ class StanceSolver:
         x_prior = np.concatenate([base_prior[0:3], np.zeros(3), q_prior[free]])
         self._set_state(x_prior, q_prior, quat_prior, free)
         foot_xy_prior = {s: self.sole_center_world(s)[:2].copy() for s in SIDES}
-        foot_yaw_prior = {s: self._yaw(self.foot_rotation(s)) for s in SIDES}
+        foot_yaw_prior = {s: heading(self.foot_rotation(s)) for s in SIDES}
         mid_prior = 0.5 * (foot_xy_prior["left"] + foot_xy_prior["right"])
         place_target = {s: mid_prior + stance_scale * (foot_xy_prior[s] - mid_prior) for s in SIDES}
         heel = {s: 0.0 for s in SIDES}
@@ -431,7 +417,7 @@ class StanceSolver:
                 else:
                     point = self.edge_world(side, foot_targets[side].get("edge", "toe"))
                     target_xy, target_yaw = foot_targets[side]["anchor"], foot_targets[side]["yaw"]
-                yaw_err = self._yaw(rot) - target_yaw
+                yaw_err = heading(rot) - target_yaw
                 r += [w["flat"] * (rot[2, 0] + np.sin(heel[side])), w["flat"] * rot[2, 1],
                       w["height"] * point[2],
                       w["yaw"] * np.arctan2(np.sin(yaw_err), np.cos(yaw_err))]
@@ -444,7 +430,7 @@ class StanceSolver:
             pelvis_rot = self.data.xmat[self.kin.pelvis_id].reshape(3, 3)
             r += [w["level"] * pelvis_rot[0, 2], w["level"] * pelvis_rot[1, 2]]
             if pelvis_yaw_target is not None:
-                err = self._yaw(pelvis_rot) - pelvis_yaw_target
+                err = heading(pelvis_rot) - pelvis_yaw_target
                 r += [w["pelvis_yaw"] * np.arctan2(np.sin(err), np.cos(err))]
             if pelvis_z_target is not None:
                 r += [w["pelvis_z"] * (self.data.qpos[2] - pelvis_z_target)]
@@ -531,7 +517,7 @@ class StanceSolver:
         out = {}
         for s in SIDES:
             pitch = self.heel_angle(s)
-            out[s] = {"anchor": self.edge_world(s, edges[s])[:2].copy(), "yaw": self._yaw(self.foot_rotation(s)),
+            out[s] = {"anchor": self.edge_world(s, edges[s])[:2].copy(), "yaw": heading(self.foot_rotation(s)),
                       "heel": max(0.0, pitch) if edges[s] == "toe" else min(0.0, pitch), "edge": edges[s]}
         return out
 
@@ -555,7 +541,7 @@ class StanceSolver:
         cy, sy = np.cos(foot["yaw"]), np.sin(foot["yaw"])
         ch, sh = np.cos(foot["heel"]), np.sin(foot["heel"])
         foot_rot = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[ch, 0, sh], [0, 1, 0], [-sh, 0, ch]])
-        return self._yaw(foot_rot @ rel.T)
+        return heading(foot_rot @ rel.T)
 
     def contact_path(self, start, feet_start, q_end, feet_end, support_ratio_end, nodes=8,
                      joint_margin_rad=0.06, cradle=True, body_torque_fraction=None,
@@ -584,7 +570,7 @@ class StanceSolver:
                  and np.allclose(feet_end[side]["anchor"], feet_start[side]["anchor"])
                  and abs(feet_end[side]["yaw"] - feet_start[side]["yaw"]) < 1e-9] or ["left"]
         self.apply(start)
-        yaw_start = self._yaw(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
+        yaw_start = heading(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
         yaw_end = self.grounded_pelvis_yaw(np.asarray(q_end, dtype=float), still[0], feet_end[still[0]])
         yaw_step = np.arctan2(np.sin(yaw_end - yaw_start), np.cos(yaw_end - yaw_start))
         path = [start]
@@ -635,7 +621,7 @@ class StanceSolver:
         self.apply(previous)
         if feet_previous is None:
             feet_previous = self.foot_targets()
-        yaw_start = self._yaw(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
+        yaw_start = heading(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
         ratio_end = previous.support_ratio if support_ratio is None else support_ratio
         solution = previous
         for a in np.linspace(0.0, 1.0, steps + 1)[1:]:
@@ -677,7 +663,7 @@ class StanceSolver:
         q_prior = previous.q.copy()
         for index, angle in (posture or {}).items():
             q_prior[index] = angle
-        pelvis_yaw = self._yaw(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
+        pelvis_yaw = heading(self.data.xmat[self.kin.pelvis_id].reshape(3, 3))
         solve_options.setdefault("foot_targets", self.foot_targets())
         weights = {"placement": 300.0, "yaw": 100.0}
         weights.update(solve_options.pop("weights", None) or {})
@@ -927,7 +913,7 @@ def solved_summary(ctrl, solution):
     left-foot weight share. The controller ignores this entry."""
     stance = ctrl.stance
     stance.apply(solution)
-    yaw = lambda rot: round(float(np.degrees(stance._yaw(rot))), 1)
+    yaw = lambda rot: round(float(np.degrees(heading(rot))), 1)
     out = {"pelvis_yaw_deg": yaw(ctrl.data.xmat[ctrl.kinematics.pelvis_id].reshape(3, 3)),
            "chest_yaw_deg": yaw(ctrl.data.xmat[stance.torso_body_id].reshape(3, 3))}
     for side in SIDES:
@@ -1087,7 +1073,7 @@ if __name__ == "__main__":
         for side, body in (("left", ctrl.kinematics.left_foot_body_id), ("right", ctrl.kinematics.right_foot_body_id)):
             rot = data.xmat[body].reshape(3, 3)
             print(f"    {side:5s} ankle = ({data.xpos[body][0]:+.4f}, {data.xpos[body][1]:+.4f}), "
-                  f"heading = {np.degrees(np.arctan2(rot[1, 0], rot[0, 0])):+.1f} deg")
+                  f"heading = {np.degrees(heading(rot)):+.1f} deg")
     else:
         waypoints, solutions = turn_waypoints(ctrl)
         for waypoint, (sol, palm) in zip(waypoints, solutions):

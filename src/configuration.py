@@ -1,18 +1,41 @@
-"""JSON experiment loading, inheritance, validation, and reproducible snapshots.
+"""
+configuration.py
+----------------
+Every config file of the project.
 
-Paths in extends/controller/optimizer are relative to the file declaring them.
-Objects merge recursively; lists and individual values replace their parents.
+JSON experiment and pose files (configs/base.json, configs/experiments/): loading, inheritance,
+validation and reproducible snapshots. Paths in extends/controller/optimizer are relative to the
+file declaring them. Objects merge recursively; lists and individual values replace their parents.
+
+YAML files of the trajectory optimization and its physics playback (configs/throw/): a file may
+begin with `extends: <file>` (a path relative to itself). It then states only what differs from
+that file: every key it states must already exist there (a misspelt key is an error, not a
+silently ignored setting), a nested map is merged key by key, and a list (keyframes, starts,
+rounds, ...) replaces the whole list. The maps in OPEN_MAPS (IPOPT's own options) may also gain
+new keys. Numbers are read as YAML 1.2 numbers, so 1e-3 is a float (PyYAML alone would read it as
+text). Paths inside a YAML config (the scene, keyframe files, the output folder) are relative to
+the repository root.
 """
 
 from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import re
+
+import yaml
 
 
-CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_DIR = ROOT / "configs"
+OPTIMIZATION_YAML = CONFIG_DIR / "throw" / "optimization.yaml"
+PLAYBACK_YAML = CONFIG_DIR / "throw" / "playback.yaml"
 MODES = ("balance", "pelvis_supported", "arm_only", "full_body", "glide", "optimized_glide")
 POSTURES = ("initial", "power", "release", "recovery")
+FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
+
+
+# ------------------------------------------------------------------ JSON experiment and pose files
 
 
 def merge_config(parent, changes):
@@ -49,80 +72,6 @@ def _read_json(path):
     return data
 
 
-# Old key names (before configs/POSE_GUIDE.md) and where they live now. Each old key
-# maps on its own, so a file that sets only some of them still merges correctly.
-LEGACY_STANCE_KEYS = {"enabled": "on", "support_ratio": "left_foot_weight",
-                      "stance_scale": "foot_spacing_scale", "cradle_shot": "shot_in_palm",
-                      "joint_margin_rad": "leg_joint_margin_rad"}
-FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
-
-
-def translate_legacy(data, label="config"):
-    """Rewrite one raw config file's old "initial_base" / "stance" sections in place
-    into "start_pose" / "balance_solve" (see configs/POSE_GUIDE.md). Values are
-    unchanged except radians -> degrees for headings. Returns True if anything moved."""
-    changed = False
-    if "initial_base" in data:
-        if "start_pose" in data:
-            raise ValueError(f"{label}: use start_pose or the old initial_base, not both")
-        old = data.pop("initial_base")
-        if not isinstance(old, dict):
-            raise ValueError(f"{label}: initial_base must be an object")
-        new, pelvis = {}, {}
-        for key, value in old.items():
-            if key == "ground_datum":
-                planted = {"right_foot": "right", "left_foot": "left", "pelvis": "none"}.get(value)
-                if planted is None:
-                    raise ValueError(f"{label}: initial_base.ground_datum must be pelvis, right_foot, or left_foot")
-                new["planted_foot"] = planted
-            elif key == "right_foot_pos":
-                # Despite its name, this was the position of whichever foot ground_datum named.
-                if not isinstance(value, list) or len(value) != 3:
-                    raise ValueError(f"{label}: initial_base.right_foot_pos must be [x, y, z]")
-                if abs(value[2] - FOOT_ORIGIN_HEIGHT_M) > 1e-9:
-                    raise ValueError(f"{label}: initial_base.right_foot_pos z other than {FOOT_ORIGIN_HEIGHT_M} "
-                                     "is not supported; use start_pose.raise_m")
-                new["planted_foot_xy_m"] = [value[0], value[1]]
-            elif key == "right_foot_yaw_rad":
-                new["planted_foot_heading_deg"] = _deg(value)
-            elif key == "left_contact_mode":
-                if value not in ("flat", "toe"):
-                    raise ValueError(f"{label}: initial_base.left_contact_mode must be flat or toe")
-                new["other_foot"] = "toe" if value == "toe" else "free"
-            elif key == "height_offset_m":
-                new["raise_m"] = value
-            elif key == "pelvis_y_m":
-                pelvis["y_m"] = value
-            elif key == "pelvis_yaw_rad":
-                pelvis["heading_deg"] = _deg(value)
-            elif key == "align_foot":
-                pelvis["lower_onto"] = value
-            else:
-                raise ValueError(f"Unknown {label} initial_base field: {key}")
-        if pelvis:
-            new["pelvis_placement"] = pelvis
-        data["start_pose"] = new
-        changed = True
-    if "stance" in data:
-        if "balance_solve" in data:
-            raise ValueError(f"{label}: use balance_solve or the old stance section, not both")
-        old = data.pop("stance")
-        if not isinstance(old, dict):
-            raise ValueError(f"{label}: stance must be an object")
-        unknown = set(old) - set(LEGACY_STANCE_KEYS)
-        if unknown:
-            raise ValueError(f"Unknown {label} stance field(s): {', '.join(sorted(unknown))}")
-        data["balance_solve"] = {LEGACY_STANCE_KEYS[k]: v for k, v in old.items()}
-        changed = True
-    return changed
-
-
-def _deg(rad):
-    if isinstance(rad, bool) or not isinstance(rad, (int, float)):
-        raise ValueError("heading must be a number")
-    return round(math.degrees(rad), 6)
-
-
 def start_heading_rad(settings):
     """World heading (rad) of the start pose: the planted foot's, or the pelvis's when
     no foot is planted (old pelvis placement). Used to aim cameras and, for configs
@@ -138,7 +87,6 @@ def _read_inherited(path, stack=()):
     if path in stack:
         raise ValueError("Config inheritance cycle: " + " → ".join(str(p) for p in (*stack, path)))
     data = _read_json(path)
-    translate_legacy(data, str(path.name))
     parent = data.pop("extends", None)
     if parent is not None and not isinstance(parent, str):
         raise ValueError(f"extends in {path} must be a relative or absolute file path")
@@ -205,8 +153,9 @@ def _validate_tree(data, template, label):
         elif isinstance(expected, (list, tuple)):
             if not isinstance(value, (list, tuple)):
                 raise ValueError(f"{field} must be a list")
-            for item in value:
-                _number(item, f"{field} item")
+            for item in value:   # numbers, or lists of numbers (e.g. 3-D offsets)
+                for number in (item if isinstance(item, (list, tuple)) else (item,)):
+                    _number(number, f"{field} item")
         elif isinstance(expected, str) and not isinstance(value, str):
             raise ValueError(f"{field} must be a string")
 
@@ -430,3 +379,65 @@ def apply_cli_overrides(params, overrides):
         params.settings["optimizer"]["cli_max_evals"] = overrides["max_evals"]
     return params
 
+
+
+# ------------------------------------------- YAML files of the trajectory optimization and playback
+OPEN_MAPS = {("solver", "ipopt"), ("solver", "warm_start")}
+
+
+class _YamlLoader(yaml.SafeLoader):
+    """SafeLoader that also reads exponent-only numbers (1e-3, 3e5) as floats."""
+
+
+_YamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?[eE][-+]?[0-9]+$"),
+    list("-+0123456789"))
+
+
+def _merge_yaml(base, override, where=()):
+    """base with override's values; override may only use keys base has (see OPEN_MAPS)."""
+    out = deepcopy(base)
+    for key, value in override.items():
+        path = where + (key,)
+        if key not in out and where not in OPEN_MAPS:
+            raise KeyError(f"unknown setting {'.'.join(map(str, path))} (it is not in the file this one extends)")
+        if isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = _merge_yaml(out[key], value, path)
+        else:
+            out[key] = deepcopy(value)
+    return out
+
+
+def load_yaml(path):
+    """The YAML config at path as a plain dict, with its `extends` chain resolved."""
+    path = Path(path).resolve()
+    data = yaml.load(path.read_text(), Loader=_YamlLoader) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: a config file must be a map of settings")
+    parent = data.pop("extends", None)
+    if parent is None:
+        return data
+    try:
+        return _merge_yaml(load_yaml(path.parent / parent), data)
+    except KeyError as err:
+        raise KeyError(f"{path}: {err.args[0]}") from None
+
+
+def dump_yaml(config, path):
+    """Write a resolved config (no comments) that load_yaml() reads back unchanged."""
+    Path(path).write_text(yaml.safe_dump(config, sort_keys=False, default_flow_style=None, width=100))
+
+
+def repo_path(relative):
+    """A path from a YAML config, which is relative to the repository root."""
+    path = Path(relative)
+    return path if path.is_absolute() else ROOT / path
+
+
+def load_optimization(path=None):
+    return load_yaml(path or OPTIMIZATION_YAML)
+
+
+def load_playback(path=None):
+    return load_yaml(path or PLAYBACK_YAML)
