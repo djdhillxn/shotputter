@@ -1,46 +1,7 @@
-# Config files 
-<!-- : [//]: # build a pose, inspect it, then run its motion -->
+# another one bites the dust
 
-We can change starting position, joint targets, phase timings, control gains, optimizer settings,
-and more, through our own JSON config.
-For the Unitree H1-2 robot, we have the following figure describing the major joint
-positions.
-<!-- ## The Joints -->
 
-<!-- ![Project Screenshot](./../assets/unitree_h1_2_joints.png) -->
-
-<p align="center">
-<img src="./../assets/unitree_h1_2_joints.png" width="50%"/>
-</p>
-
-Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
-
-<!-- # Pose file guide -->
-We describe here the way we write the keyframe configuration that we give 
-input as our human prior before we do our trajectory optimization runs.
-The keyframes or poses that we develop lie in the `configs/experiments` folder.
-
-<!-- How to write a keyframe/pose file in `configs/experiments/`.  -->
-<!-- Short on purpose; the older `README.md` here is out of date. -->
-
-## The World with the Throwing Arena
-
-| | |
-|---|---|
-| x | toward the sector (forward). Ring centre at x = 0; stop board at x = +1.0675 m |
-| y | to the left when facing the sector |
-| z | up; the floor is z = 0 |
-| heading | angle in the floor plane, in degrees. 0° = toes toward the sector; + = counter-clockwise (toward +y). −90° = toes pointing right (−y) |
-
-<!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
-<!-- ## The Throwing Arena -->
-Joint angles are in radians, as in the robot's URDF and the Waypoint Explorer.
-Let us look at how the throwing arena looks like.
-
-<p align="center">
-<img src="./../docs/shotput_arena_layout.svg" alt="Alt Text" width="80%"/>
-</p>
- <!-- height="100" /> -->
+#### what we dowe have here
 
 In our standing technique, we can see that the
 body initially faces world −y, sideways to the +x sector, with an untwisted torso.
@@ -187,23 +148,7 @@ Each waypoint is a pose the robot moves to. Only the first one is needed for a k
 | `controller.balance.neutral_forward_offset_m` | balance controller tuning: how far ahead of the feet (along the facing direction) it holds the centre of mass. 0 in `keyframe_base.json`, 0.035 for the old configs |
 | `parameters`, `postures`, `optimizer` | the old glide/throw baseline; not used by keyframe files |
 
-## The keyframe files
 
-| File | Pose |
-|---|---|
-| `the_pilot.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
-| `the_one_after_the_initial_stance.json` | turned toward the sector, weight on the left foot, right foot on its toe |
-| `the_release_position.json` | the instant before the shot leaves the hand |
-| `the_standing_technique.json` | the full working sequence: start stance, solved turn, drafts |
-
-Only `the_pilot` is a pose the robot holds at rest, so it must stand and keep the
-shot in the hand. `the_one_after_the_initial_stance` and `the_release_position` are
-snapshots of a pose passed through in motion (with real velocities and accelerations),
-so when one is simulated on its own the shot may fall from the hand: that is expected,
-not a fault of the pose.
-
-The old `initial_base` / `stance` keys are no longer read: every config in the repository
-now uses `start_pose` / `balance_solve`, and a file with the old keys fails validation.
 
 
 <!-- ABOVE ARE THE CONTENTS FROM THE POSE GUIDE -->
@@ -211,7 +156,7 @@ now uses `start_pose` / `balance_solve`, and a file with the old keys fails vali
 
 
 
-### Interactive Waypoint Explorer
+## Interactive Waypoint Explorer
 To inspect, visualize, and edit trajectory waypoints (such as `the_standing_technique.json`) through an interactive visual matrix:
 ```bash
 python waypoint_explorer.py
@@ -531,7 +476,7 @@ If a chosen initial parameter is outside search bounds, optimization reports the
 
 Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The ballistics and dynamics code reads the shot's mass and radius and gravity from it. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
 
-## Preservation and validation
+<!-- ## Preservation and validation
 
 The migration retains all six original parameter sets, including the optimized preset, all controller gain/pose values, and every search seed/bound/step. Full trajectories and keyframes for all six modes matched their pre-migration arrays exactly. An eight-evaluation search reproduced the original evaluation history and results. Existing archived artifacts were checked for changes. See [the migration verification report](../docs/configuration_migration.json) for the exact comparison counts and starter-example measurements.
 
@@ -539,7 +484,7 @@ Validation reports unknown fields/joints, duplicate JSON keys, inheritance cycle
 
 ```bash
 python -m unittest discover -s tests -v
-```
+``` -->
 
 ## Complete experiments catalog and runner guide
 

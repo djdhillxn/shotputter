@@ -31,10 +31,7 @@ in a new conda environment `shotputter` which is what we use to run
 commands from the project root directory.
 <!-- `environment.yml` installs the pinned packages from `requirements.txt`.
 All commands below run from this folder with the environment active. -->
-For programmatically defining the forward kinematics, the shot, 
-the shotput arena, and more, we follow the Unifed Robot Description Format (URDF)
-by developing the XML file
-[assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml). 
+
 <!-- describing the machine and throwing arena. -->
 ## The Standing Technique
 
@@ -42,9 +39,30 @@ This technique, the standing technique, will be our baseline.
 It is a sideway stance with the humanoid's right hand holding the shot against its neck
 and the left hand stretching as far as it can, parallel to the ground toward the sector, 
 which is also 
-how the right hand's upper arm link does. We write this in 
-[configs/experiments/the_standing_technique.json](configs/experiments/the_standing_technique.json). We run this 
-using the following command:
+how the right hand's upper arm link does. We write this by describing multiple keyframes as
+in the follwoing table.
+
+<!-- ## The keyframe files -->
+
+| Config file | Pose description |
+|---|---|
+| `the_pilot.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
+| `the_one_after_the_initial_stance.json` | turned toward the sector, weight on the left foot, right foot on its toe |
+| `the_release_position.json` | the instant before the shot leaves the hand |
+| `the_final_resting_one.json` | the one where we chill after throwing | 
+<!-- | `the_standing_technique.json` | the full working sequence: start stance, solved turn, drafts | -->
+
+Only `the_pilot` is a pose the robot holds at rest, so it must stand and keep the
+shot in the hand. `the_one_after_the_initial_stance` and `the_release_position` are
+snapshots of a pose passed through in motion (with real velocities and accelerations),
+so when one is simulated on its own the shot may fall from the hand: that is expected,
+not a fault of the pose.
+<!-- The old `initial_base` / `stance` keys are no longer read.  -->
+<!-- Every config in the repository now uses `start_pose` / `balance_solve`,  -->
+<!-- and a file with the old keys fails validation. -->
+
+<!-- [configs/experiments/the_standing_technique.json](configs/experiments/the_standing_technique.json).  -->
+We run this using the following command:
 
 <!-- [the_standing_technique.json](configs/experiments/the_standing_technique.json) is the simple
 two-foot starting stance: torso untwisted, body facing world −y (sideways to
@@ -62,9 +80,91 @@ view shows the face turned toward the right; `run.camera_azimuth_deg` adjusts
 the view independently of the pose. This config holds the shot and has no
 throwing sequence. [See the saved body/hand preview](docs/standing_sideways_preview/phases/phase_sequence.png).
 
+<!-- ## The Prior Inputs -->
+
+We make use of the helpful visualizer
+<https://guillaumemingant.github.io/ERMINE-Robot_Viewer/>,
+to set prior values for our robot for key positions like the initial stance, the release position,
+and several intermediate positions.
+
+<p align="center">
+<img src="./assets/the_keyframes/the_initial_stance.png" width="48%"/>
+<img src="./assets/the_keyframes/the_one_after_the_initial_stance_but_more_square_scaled_which_is_good_for_us.png" width="44%"/>
+</p>
+
+<p align="center">
+<img src="./assets/the_keyframes/the_release_position.png" width="48%"/>
+<img src="./assets/the_keyframes/the_final_resting_one.png" width="47.3%"/>
+</p>
 
 
-## The Humanoid
+<!-- ## The joints  -->
+## The Humanoid, the Shot, and the Throwing Arena
+
+### The H1-2's joints
+
+<!-- : [//]: # build a pose, inspect it, then run its motion -->
+
+We can change starting position, joint targets, phase timings, control gains, optimizer settings,
+and more, through our own JSON config.
+For the Unitree H1-2 robot, we have the following figure describing the major joint
+positions.
+<!-- ## The Joints -->
+
+<!-- ![Project Screenshot](./../assets/unitree_h1_2_joints.png) -->
+
+<p align="center">
+<img src="./assets/unitree_h1_2_joints.png" width="50%"/>
+</p>
+
+Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
+
+<!-- # Pose file guide -->
+We describe here the way we write the keyframe configuration that we give 
+input as our human prior before we do our trajectory optimization runs.
+The keyframes or poses that we develop lie in the `configs/experiments` folder.
+
+<!-- #### Joint arrays and coordinates -->
+
+<!-- For a labeled side-view diagram and a worked example of `solve_planar_leg_ik()`, -->
+<!-- see [the planar leg IK explainer](docs/planar_leg_ik.md). -->
+
+
+| Actuator indices | Joints |
+| --- | --- |
+| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 12 | Torso yaw |
+| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 27–38 / 39–50 | Left / right fingers |
+
+For example, `q_cocked[3]` is the left-knee target and `[9]` the right-knee target. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
+
+
+
+<!-- How to write a keyframe/pose file in `configs/experiments/`.  -->
+<!-- Short on purpose; the older `README.md` here is out of date. -->
+
+### The shot
+
+<!-- # Shot/hand contact model -->
+The scene uses a **7.26 kg shot with 110 mm diameter** (55 mm radius). World
+Athletics TR33.5 permits outdoor 7.260 kg shots from **110 to 130 mm** diameter;
+there are not just two allowed sizes. The smaller regulation diameter is used
+here. The equivalent uniform-sphere rotational inertia is
+`I = 2/5 m r² = 0.0087846 kg m²` about each axis. Equivalent bulk density is
+approximately 10,417 kg/m³; the gold rendering material is cosmetic, not a claim
+that the ball is solid brass. A real layered implement may have different inertia.
+Source: [World Athletics technical rules, TR33.4–33.5](https://worldathletics.org/download/download?filename=9bc01db7-f30e-4929-8888-c3db9016f3ed.pdf&urlslug=C1.1+%26+C2.1+-+Competition+Rules+%26+Technical+Rules).
+
+
+<!-- ## The Humanoid's URDF -->
+
+For programmatically defining the forward kinematics, the shot, 
+the shotput arena, and more, we follow the Unifed Robot Description Format (URDF)
+by developing the XML file
+[assets/h1_2_shotput_scene.xml](assets/h1_2_shotput_scene.xml). 
 
 After having seen a demonstration of the standing technique, we want to first provide an overview of the humanoid bot that we, Unitree H1-2, so as to 
 then describe the latter techniques that we have try that require knowledge of the joints and more of the robot.
@@ -80,129 +180,32 @@ We describe in rigorous detail about the humanoid and its joints here in the
 
 <!-- | [inspect_h1.py](inspect_h1.py) | Model/actuator audit and URDF comparison | Investigate limits, masses, axes, indexing | -->
 
-## 
 
-## The Prior Inputs
+### The World with the Throwing Arena
 
-We make use of the helpful visualizer
-<https://guillaumemingant.github.io/ERMINE-Robot_Viewer/>,
-to set prior values for our robot for key positions like the initial stance, the release position,
-and several intermediate positions.
-
-<img src="./assets/the_keyframes/the_initial_stance.png" width="50%"/>
-<img src="./assets/the_keyframes/the_one_after_the_initial_stance.png" width="50%"/>
-<img src="./assets/the_keyframes/the_release_position.png" width="50%"/>
-
-## The Shot
-
-<!-- # Shot/hand contact model -->
-The scene uses a **7.26 kg shot with 110 mm diameter** (55 mm radius). World
-Athletics TR33.5 permits outdoor 7.260 kg shots from **110 to 130 mm** diameter;
-there are not just two allowed sizes. The smaller regulation diameter is used
-here. The equivalent uniform-sphere rotational inertia is
-`I = 2/5 m r² = 0.0087846 kg m²` about each axis. Equivalent bulk density is
-approximately 10,417 kg/m³; the gold rendering material is cosmetic, not a claim
-that the ball is solid brass. A real layered implement may have different inertia.
-
-Source: [World Athletics technical rules, TR33.4–33.5](https://worldathletics.org/download/download?filename=9bc01db7-f30e-4929-8888-c3db9016f3ed.pdf&urlslug=C1.1+%26+C2.1+-+Competition+Rules+%26+Technical+Rules).
-
-<!-- ### What was wrong -->
-### The mechanism that was wrong earlier on
-
-The old shot was welded to the wrist. Its collision mask excluded robot geometry,
-so even the hand's existing collision meshes could not push it back. The starting
-shot intersected several hand parts; the standing-technique starting pose also
-placed it inside the torso. A weld can preserve an impossible relative pose and
-cannot model a physical grasp. Historical plots and distance fixtures from that
-model are not evidence of contact-valid throws.
+World **+x** points toward the sector, **+z** upward, and **+y** is the robot's left when in 
+a initial forward-facing pose. Positions use meters; angles radians; torques N·m.
 
 
-### Current behavior
+| Axis | Desc |
+|---|---|
+| x | toward the sector (forward). Ring centre at x = 0; stop board at x = +1.0675 m |
+| y | to the left when facing the sector |
+| z | up; the floor is z = 0 |
+| heading | angle in the floor plane, in degrees. 0° = toes toward the sector; + = counter-clockwise (toward +y). −90° = toes pointing right (−y) |
 
-- `assets/h1_2_shotput_scene.xml` defines mass, radius, inertia, collision masks,
-  friction and solver settings. Every visual robot mesh has a corresponding shot
-  collision surface, including the wrist shells and logo. MuJoCo uses convex
-  mesh collision hulls, which conservatively fill concavities. No invisible
-  enlarged hand or artificial shot attachment is added.
-- `src/shot.py` fits the initial sphere near `right_hand_site`, checking
-  all robot surfaces and the floor. It rejects poses with no feasible placement
-  within 60 mm. Reset is the only code path that assigns the shot pose.
-- The default wrist roll/yaw now turns the palm upward. The standing-technique's
-  first shoulder-roll target changes from -0.158 to -0.65 rad to clear the torso;
-  other authored waypoints retain their targets. Arbitrary edited poses can
-  still be infeasible and will report an error.
-- Subsequent motion is driven by joint torques, gravity and MuJoCo contacts.
-  Hardware force limits remain unchanged. An unsupported ball is allowed to
-  slip or fall, including in `--hold` and with `run.release_shot: false`.
-- The scheduled release commands 80 ms of smooth finger opening. No shot
-  position, velocity, applied force or collision mask changes at release.
-  Actual separation is recorded when the shot is more than 1 mm from all
-  right-hand collision surfaces. Separation before opening is `grip_loss`.
-- The optional `pelvis_supported` fixture still exists, addressed by name.
-  It supports the pelvis, not the shot.
+<!-- ## 5. What belongs in XML, Python, URDF, and meshes? -->
+<!-- ## The Throwing Arena -->
+Joint angles are in radians, as in the robot's URDF and the Waypoint Explorer.
+Let us look at how the throwing arena looks like.
+
+<p align="center">
+<img src="./docs/shotput_arena_layout.svg" alt="Alt Text" width="80%"/>
+</p>
+ <!-- height="100" /> -->
 
 
-### Numerical tolerance and failure handling
-
-MuJoCo uses compliant contact, not exact mathematical nonpenetration. The model
-uses a 0.5 ms nominal timestep, an elliptic friction cone, Newton solving,
-`solref="0.001 1"`, `solimp="0.99 0.9999 0.001 0.5 2"` and a 0.5 mm contact
-margin. The initial placement respects that margin to avoid an artificial
-repulsive impulse from spawning inside the contact layer. Friction coefficients
-are modeling assumptions, not experimentally calibrated hand/shot material data.
-
-Every accepted integration substep checks actual shot contact distances. The
-maximum permitted penetration is **1 mm**, including floor impacts. Motion
-speed sets an initial subdivision count (at most 2 mm estimated relative travel
-per collision query). Difficult steps retry at smaller timesteps, up to 64
-substeps. These retries integrate the same forces from the saved starting state;
-they never project the ball out of an overlap or synthesize momentum. Nonfinite
-states, MuJoCo warnings or unresolved contact violations reject the entire step.
-
-An interactive run then pauses on its last accepted state with an error. A
-headless run saves `contact_valid: false` and the reason, and exits unsuccessfully.
-The optimizer gives invalid contact, missing landings, early drops and robot
-recontact after separation the incomplete-result score. These evaluations still
-count toward the search budget. `no verified throw` means exactly that, even if
-a numerical best parameter set was saved. A contact-valid run is not necessarily
-a legal or successful athletic throw.
-
-See [MuJoCo contact modeling](https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters)
-and [collision detection](https://mujoco.readthedocs.io/en/stable/computation/index.html#collision-detection).
-The checks apply to the supplied runner/controller, including GUI, snapshots,
-hold, waypoints, comparisons and optimization. Loading the XML in a separate
-program retains collisions but does not run the Python placement/validity checks.
-Finite timesteps, convex collision approximations and uncalibrated materials do
-not establish perfect real-world contact fidelity for arbitrary motions.
-
-### Inspect and reproduce
-
-```bash
-# A contact-supported palm-up hold; inspect hand forces and separation status.
-python run_shotput.py --headless --mode balance --duration 1 \
-  --render --snapshot-times 0 0.5 1 --output-dir /tmp/shot-contact-hold
-
-# Interactive inspection on macOS; P to run, N for one nominal physics step.
-mjpython run_shotput.py --mode balance --paused
-
-# Contact regression tests and complete project suite.
-python -m unittest discover -s tests -p 'test_shot.py' -v
-python -m unittest discover -s tests -v
-```
-
-`metrics.json` reports the shot dimensions, maximum total/robot penetration,
-validity/error, maximum substeps, opening-command time, actual separation time,
-release reason and subsequent robot contact. `telemetry.npz` adds per-step
-penetration maxima, hand contact counts and normal forces. Snapshots and viewer
-overlays report measured contact status. Old throw trajectories may lose the
-shot during their push and need subsequent motion/grasp tuning; the physics
-must expose that failure rather than keeping the ball attached artificially.
-
-
-<!-- we now have finished talking about the shot/hand contact model and everything related to it 
-that was earlier present in the shot_contact.md file -->
-
-## The Throw Optimization
+## Maximizing our throw distance using trajectory optimization
 
 The keyframes are priors, not a motion: followed directly, the shot slides off the palm, the
 right ankle and elbow would need over twice their torque, and the release pose cannot balance.
@@ -281,28 +284,124 @@ Open: after release the robot topples forward (the planned final stance leans to
 feet), and a foot reaches 2.5 mm past the circle edge, so this put would still be a foul.
 
 
-## shot.py
+
+
+
+## We gots to fix the stuff below onwards
+<!-- ### What was wrong -->
+### The mechanism that was wrong earlier on
+
+The old shot was welded to the wrist. Its collision mask excluded robot geometry,
+so even the hand's existing collision meshes could not push it back. The starting
+shot intersected several hand parts; the standing-technique starting pose also
+placed it inside the torso. A weld can preserve an impossible relative pose and
+cannot model a physical grasp. Historical plots and distance fixtures from that
+model are not evidence of contact-valid throws.
+
+
+### Current behavior
+
+- `assets/h1_2_shotput_scene.xml` defines mass, radius, inertia, collision masks,
+  friction and solver settings. Every visual robot mesh has a corresponding shot
+  collision surface, including the wrist shells and logo. MuJoCo uses convex
+  mesh collision hulls, which conservatively fill concavities. No invisible
+  enlarged hand or artificial shot attachment is added.
+- `src/shot.py` fits the initial sphere near `right_hand_site`, checking
+  all robot surfaces and the floor. It rejects poses with no feasible placement
+  within 60 mm. Reset is the only code path that assigns the shot pose.
+- The default wrist roll/yaw now turns the palm upward. The standing-technique's
+  first shoulder-roll target changes from -0.158 to -0.65 rad to clear the torso;
+  other authored waypoints retain their targets. Arbitrary edited poses can
+  still be infeasible and will report an error.
+- Subsequent motion is driven by joint torques, gravity and MuJoCo contacts.
+  Hardware force limits remain unchanged. An unsupported ball is allowed to
+  slip or fall, including in `--hold` and with `run.release_shot: false`.
+- The scheduled release commands 80 ms of smooth finger opening. No shot
+  position, velocity, applied force or collision mask changes at release.
+  Actual separation is recorded when the shot is more than 1 mm from all
+  right-hand collision surfaces. Separation before opening is `grip_loss`.
+- The optional `pelvis_supported` fixture still exists, addressed by name.
+  It supports the pelvis, not the shot.
+
+
+### Numerical tolerance and failure handling
+
+MuJoCo uses compliant contact, not exact mathematical nonpenetration. The model
+uses a 0.5 ms nominal timestep, an elliptic friction cone, Newton solving,
+`solref="0.001 1"`, `solimp="0.99 0.9999 0.001 0.5 2"` and a 0.5 mm contact
+margin. The initial placement respects that margin to avoid an artificial
+repulsive impulse from spawning inside the contact layer. Friction coefficients
+are modeling assumptions, not experimentally calibrated hand/shot material data.
+
+Every accepted integration substep checks actual shot contact distances. The
+maximum permitted penetration is **1 mm**, including floor impacts. Motion
+speed sets an initial subdivision count (at most 2 mm estimated relative travel
+per collision query). Difficult steps retry at smaller timesteps, up to 64
+substeps. These retries integrate the same forces from the saved starting state;
+they never project the ball out of an overlap or synthesize momentum. Nonfinite
+states, MuJoCo warnings or unresolved contact violations reject the entire step.
+
+An interactive run then pauses on its last accepted state with an error. A
+headless run saves `contact_valid: false` and the reason, and exits unsuccessfully.
+The optimizer gives invalid contact, missing landings, early drops and robot
+recontact after separation the incomplete-result score. These evaluations still
+count toward the search budget. `no verified throw` means exactly that, even if
+a numerical best parameter set was saved. A contact-valid run is not necessarily
+a legal or successful athletic throw.
+
+See [MuJoCo contact modeling](https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters)
+and [collision detection](https://mujoco.readthedocs.io/en/stable/computation/index.html#collision-detection).
+The checks apply to the supplied runner/controller, including GUI, snapshots,
+hold, waypoints, comparisons and optimization. Loading the XML in a separate
+program retains collisions but does not run the Python placement/validity checks.
+Finite timesteps, convex collision approximations and uncalibrated materials do
+not establish perfect real-world contact fidelity for arbitrary motions.
+
+### Inspect and reproduce
+
+```bash
+# A contact-supported palm-up hold; inspect hand forces and separation status.
+python run_shotput.py --headless --mode balance --duration 1 \
+  --render --snapshot-times 0 0.5 1 --output-dir /tmp/shot-contact-hold
+
+# Interactive inspection on macOS; P to run, N for one nominal physics step.
+mjpython run_shotput.py --mode balance --paused
+```
+
+`metrics.json` reports the shot dimensions, maximum total/robot penetration,
+validity/error, maximum substeps, opening-command time, actual separation time,
+release reason and subsequent robot contact. `telemetry.npz` adds per-step
+penetration maxima, hand contact counts and normal forces. Snapshots and viewer
+overlays report measured contact status. Old throw trajectories may lose the
+shot during their push and need subsequent motion/grasp tuning; the physics
+must expose that failure rather than keeping the ball attached artificially.
+
+
+<!-- we now have finished talking about the shot/hand contact model and everything related to it 
+that was earlier present in the shot_contact.md file -->
+
+## The Source Code
+
+### shot.py
 i see that we have the ballistics in shot.py. what is it good for? absolutely nothing.
 
 it will help compute the distance travelled, the horizontal distance and everything... 
 easy peasy... 9th grade physics. nothing fancy. let's move on.
 
-## kinematics.py
+### kinematics.py
 
 here we talk about the kinematics that include jacobians, forward kinematics, joint indexing, CoM, and inverse kinematics (solve_planar_leg_ik).
 
-## dynamics.py
+### dynamics.py
 
 here is the dynamics part: generalized mass matrix M(q), Coriolis/centrifugal/gravity bias forces C(q, qdot), joint gravity compensation, and contact forces/GRF/CoP.
 
 
-## controller.py
+### controller.py
 
 this one stiches together all the pieces we have talked about yet. 
 it makes use of the shot.py file we just talked about.
 
-
-## The Source Code
 
 | File / function | Read it to understand | Edit it when you want to… |
 | --- | --- | --- |
@@ -324,24 +423,6 @@ it makes use of the shot.py file we just talked about.
 The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
 
 The controller uses `tau = kp * angle_error + kd * speed_error + feedforward`, followed by a CoM-based ankle/hip correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization. The `solve_planar_leg_ik()` helper exists but is **not called** by the current controller. It models a simplified two-link leg, clips unreachable targets, and does not solve lateral motion, foot yaw, or whole-body balance.
-
-### Joint arrays and coordinates
-
-For a labeled side-view diagram and a worked example of `solve_planar_leg_ik()`,
-see [the planar leg IK explainer](docs/planar_leg_ik.md).
-
-World **+x** points toward the sector, **+z** upward, and **+y** is the robot's left in its initial forward-facing pose. Positions use meters; angles radians; torques N·m.
-
-| Actuator indices | Joints |
-| --- | --- |
-| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 12 | Torso yaw |
-| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 27–38 / 39–50 | Left / right fingers |
-
-For example, `q_cocked[3]` is the left-knee target and `[9]` the right-knee target. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
 
 
 
@@ -603,7 +684,7 @@ For intuition, shot velocity depends on **net impulse accumulated over time**, a
 
 ## 8. Verification and your first session
 
-The cleanup removed postponed-annotation imports, `typing` imports, and function/variable/class-field annotations throughout the Python source. Records have ordinary constructors with the same fields/defaults; optimizer JSON uses plain attributes. Control equations and presets were preserved.
+<!-- The cleanup removed postponed-annotation imports, `typing` imports, and function/variable/class-field annotations throughout the Python source. Records have ordinary constructors with the same fields/defaults; optimizer JSON uses plain attributes. Control equations and presets were preserved.
 
 Verification performed:
 
@@ -619,6 +700,6 @@ Run the checks:
 
 ```bash
 python -m unittest discover -s tests -v
-```
+``` -->
 
 For your first session: open the initial hold, watch the baseline at quarter speed, inspect joint/foot-force plots, and read `build_keyframe_postures()` beside the corrected transcript. Your first substantial controller change should be a **verified asymmetric power stance and its standing put**. That gives the future glide a concrete destination.
