@@ -30,7 +30,6 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import mujoco
 import numpy as np
@@ -39,9 +38,8 @@ from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from src.trajectory_optimizer import ShotPutTrajectoryOptimizer
 
 from src.configuration import MODES, apply_cli_overrides, save_resolved_config
-from src.experiments import inspect_state, params_for_mode, save_rollout
 from src.stance import store_solved_for_run
-from src.visualization import render_inspection_sequence, run_viewer
+from src.visualization import inspect_state, render_inspection_sequence, run_viewer
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -493,6 +491,54 @@ def render_keyframe_strip(model, data, ctrl, params, out_path, close_up_out_path
         print(f"Saved composite glide + dexterous hand close-up sequence to: {close_up_out_path}")
 
 
+def save_rollout(tel, model, output_dir, metrics):
+    """Save parameters, measurements, and arrays for one reproducible experiment."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"params": vars(tel.params).copy(), "metrics": metrics}
+    save_resolved_config(tel.params, output_dir)
+    payload["actuator_names"] = [
+        mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(model.nu)
+    ]
+    (output_dir / "metrics.json").write_text(json.dumps(payload, indent=2))
+    # These arrays already contain every physics timestep, not just image times.
+    arrays = {name: value for name, value in vars(tel).items() if isinstance(value, np.ndarray)}
+    np.savez_compressed(output_dir / "telemetry.npz", **arrays)
+    plot_motion_diagnostics(tel, model, output_dir / "motion_diagnostics.png")
+    print(f"Saved metrics.json, telemetry.npz, motion_diagnostics.png to {output_dir}")
+
+
+def plot_motion_diagnostics(tel, model, output_path):
+    """Make leg motion and contact timing visible alongside shot speed and base travel."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8), dpi=140)
+    for index in (1, 3, 4, 7, 9, 10, 12):
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, index)
+        axes[0, 0].plot(tel.time_s, tel.joint_pos_rad[:, index], label=name.replace("_joint", ""))
+    axes[0, 0].set(title="Actual leg and torso angles", ylabel="rad")
+    axes[0, 0].legend(fontsize=7)
+    axes[0, 1].plot(tel.time_s, tel.left_grf_n, label="Left foot")
+    axes[0, 1].plot(tel.time_s, tel.right_grf_n, label="Right foot")
+    axes[0, 1].set(title="Foot vertical ground reaction forces", ylabel="N")
+    axes[0, 1].legend()
+    axes[1, 0].plot(tel.time_s, tel.pelvis_pos_m[:, 0], label="Pelvis x")
+    axes[1, 0].plot(tel.time_s, tel.com_pos_m[:, 0], label="CoM x (held shot included)")
+    axes[1, 0].set(title="Forward travel from circle center", ylabel="m")
+    axes[1, 0].legend()
+    axes[1, 1].plot(tel.time_s, np.linalg.norm(tel.shot_vel_m_s, axis=1))
+    axes[1, 1].set(title="Shot speed (including flight and impact)", ylabel="m/s")
+    for ax in axes.flat:
+        ax.set_xlabel("Simulation time (s)")
+        ax.grid(alpha=0.25)
+        if tel.release_state:
+            ax.axvline(tel.release_state.time_s, color="black", linestyle="--", alpha=0.6)
+    fig.suptitle(f"{tel.params.mode}: dashed line = measured hand separation")
+    fig.tight_layout()
+    fig.savefig(output_path)
+    plt.close(fig)
+
+
 def serialize_rollout_metrics(tel):
     """Extract JSON-serializable summary metrics from a `RolloutTelemetry` instance."""
     vd = tel.release_vel_decomposition
@@ -568,7 +614,7 @@ def run_comparison(model, data, ctrl, output_dir, max_evals, render=False):
     """Run the preserved suite using the same JSON presets as individual runs."""
     telemetry = {}
     for mode in ("pelvis_supported", "balance", "arm_only", "full_body", "glide"):
-        params = params_for_mode(mode)
+        params = ThrowTrajectoryParams.from_config(mode)
         tel = ctrl.run_rollout(params, params.settings["run"]["comparison_duration_s"])
         telemetry[mode] = tel
         print_rollout_summary(mode, tel)
@@ -700,11 +746,11 @@ def main():
     if mode == "compare":
         if args.config or args.set or args.snapshot_times is not None or args.preview or args.hold:
             parser.error("Choose one experiment for --config, --set, --snapshot-times, --preview, or --hold")
-        params = params_for_mode("glide")
+        params = ThrowTrajectoryParams.from_config("glide")
         name = "compare"
     else:
         try:
-            params = ThrowTrajectoryParams.from_config(args.config) if args.config else params_for_mode(mode)
+            params = ThrowTrajectoryParams.from_config(args.config or mode)
         except ValueError as error:
             parser.error(str(error))
         if mode is not None and mode != params.mode:
