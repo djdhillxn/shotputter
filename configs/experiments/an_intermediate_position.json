@@ -9,22 +9,23 @@
   "parameters": {
     "initial_pelvis_x_m": 0
   },
-  "stance": {
-    "enabled": true,
-    "support_ratio": 0.15,
-    "stance_scale": 1
+  "balance_solve": {
+    "on": true,
+    "left_foot_weight": 0.15,
+    "foot_spacing_scale": 1
   },
-  "initial_base": {
-    "pelvis_y_m": 0,
-    "pelvis_yaw_rad": -2.2689280275926285,
-    "align_foot": "lowest",
-    "ground_datum": "right_foot",
-    "right_foot_pos": [
+  "start_pose": {
+    "planted_foot": "right",
+    "planted_foot_xy_m": [
       0,
-      -0.15,
-      0.045
+      -0.15
     ],
-    "right_foot_yaw_rad": -2.2689280275926285
+    "planted_foot_heading_deg": -130.0,
+    "pelvis_placement": {
+      "y_m": 0,
+      "heading_deg": -130.0,
+      "lower_onto": "lowest"
+    }
   },
   "waypoints": [
     {
