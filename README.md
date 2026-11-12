@@ -43,7 +43,7 @@ It is a sideway stance with the humanoid's right hand holding the shot against i
 and the left hand stretching as far as it can, parallel to the ground toward the sector, 
 which is also 
 how the right hand's upper arm link does. We write this in 
-[experiments/the_standing_technique.json](experiments/the_standing_technique.json). We run this 
+[configs/experiments/the_standing_technique.json](configs/experiments/the_standing_technique.json). We run this 
 using the following command:
 
 <!-- [the_standing_technique.json](configs/experiments/the_standing_technique.json) is the simple
@@ -56,8 +56,8 @@ mjpython run_shotput.py --config configs/experiments/the_standing_technique.json
 ```
 <!-- or use --paused as the parameter instead of preview to start the robot demonstration at your own pace -->
 
-It opens paused for inspection and tweaking. Edit `postures.initial` for the
-joint angles and `initial_base.pelvis_yaw_rad` for body heading. The initial
+It opens paused for inspection and tweaking. Edit the first waypoint's `posture` for the
+joint angles and `start_pose.planted_foot_heading_deg` for body heading. The initial
 view shows the face turned toward the right; `run.camera_azimuth_deg` adjusts
 the view independently of the pose. This config holds the shot and has no
 throwing sequence. [See the saved body/hand preview](docs/standing_sideways_preview/phases/phase_sequence.png).
@@ -124,7 +124,7 @@ model are not evidence of contact-valid throws.
   collision surface, including the wrist shells and logo. MuJoCo uses convex
   mesh collision hulls, which conservatively fill concavities. No invisible
   enlarged hand or artificial shot attachment is added.
-- `src/shot_contact.py` fits the initial sphere near `right_hand_site`, checking
+- `src/shot.py` fits the initial sphere near `right_hand_site`, checking
   all robot surfaces and the floor. It rejects poses with no feasible placement
   within 60 mm. Reset is the only code path that assigns the shot pose.
 - The default wrist roll/yaw now turns the palm upward. The standing-technique's
@@ -186,7 +186,7 @@ python run_shotput.py --headless --mode balance --duration 1 \
 mjpython run_shotput.py --mode balance --paused
 
 # Contact regression tests and complete project suite.
-python -m unittest discover -s tests -p 'test_shot_contact.py' -v
+python -m unittest discover -s tests -p 'test_shot.py' -v
 python -m unittest discover -s tests -v
 ```
 
@@ -206,7 +206,7 @@ that was earlier present in the shot_contact.md file -->
 
 The keyframes are priors, not a motion: followed directly, the shot slides off the palm, the
 right ankle and elbow would need over twice their torque, and the release pose cannot balance.
-[src/throw_optimization.py](src/throw_optimization.py) turns them into a physically consistent
+[src/traj_opt.py](src/traj_opt.py) turns them into a physically consistent
 throw by whole-body trajectory optimization, solved with IPOPT on MuJoCo's own model of the
 robot (no second model). It chooses the whole motion, its timing, the floor and hand forces,
 and the release, so that the shot lands as far past the rim as possible:
@@ -236,11 +236,11 @@ motor resists. The three keyframes start the solve and pull on it; the pull shri
 round, so the physics decides in the end.
 
 ```bash
-python -m src.throw_optimization --starts 3 --workers 3      # solve; docs/runs/throw_optimization/
-python -m src.throw_optimization --play docs/runs/throw_optimization/start_00   # MuJoCo physics, pictures
-mjpython -m src.throw_optimization --view docs/runs/throw_optimization/start_00 # watch it
-python -m src.plan_export docs/throw_optimization --list     # a plan's knots: feet, loads
-python -m src.plan_export docs/throw_optimization --knot 10 --out configs/experiments/MY_POSE.json
+python -m src.traj_opt --starts 3 --workers 3               # solve; docs/runs/traj_opt/
+python -m src.traj_opt --play docs/runs/traj_opt/start_00   # MuJoCo physics, pictures
+mjpython -m src.traj_opt --view docs/runs/traj_opt/start_00 # watch it
+python -m src.traj_opt --list docs/throw_optimization       # a plan's knots: feet, loads
+python -m src.traj_opt --export docs/throw_optimization --knot 10 --out configs/experiments/MY_POSE.json
 ```
 
 Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, the keyframe
@@ -249,7 +249,7 @@ of the physics playback (timing, gains, tracker, what counts as landed or fallen
 [configs/throw/playback.yaml](configs/throw/playback.yaml). A variant file starts with
 `extends: optimization.yaml` and states only what differs; pass it with `--config FILE`
 (`--playback-config FILE` for `--play`/`--view`). Each start of a run saves the config it used as
-`config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it. `src.plan_export` writes one
+`config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it. `--export` writes one
 knot of a plan as a pose file (feet where the plan has them, balance solve on), e.g. to start the
 next solve from where the optimizer put the feet.
 
@@ -281,8 +281,8 @@ Open: after release the robot topples forward (the planned final stance leans to
 feet), and a foot reaches 2.5 mm past the circle edge, so this put would still be a foul.
 
 
-## ballistics.py
-i see that we have ballistics.py file. what is it good for? absolutely nothing.
+## shot.py
+i see that we have the ballistics in shot.py. what is it good for? absolutely nothing.
 
 it will help compute the distance travelled, the horizontal distance and everything... 
 easy peasy... 9th grade physics. nothing fancy. let's move on.
@@ -299,14 +299,14 @@ here is the dynamics part: generalized mass matrix M(q), Coriolis/centrifugal/gr
 ## controller.py
 
 this one stiches together all the pieces we have talked about yet. 
-it makes use of the ballistics file we just talked about.
+it makes use of the shot.py file we just talked about.
 
 
 ## The Source Code
 
 | File / function | Read it to understand | Edit it when you want to… |
 | --- | --- | --- |
-| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, run selection, outputs | Add experiment options or comparisons |
+| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, run selection, outputs, saved diagnostics | Add experiment options, comparisons, measurements or plots |
 | [configs/README.md](configs/README.md), experiment JSON | Angle, timing, starting-position, named-pose knobs | Change experiment values without editing Python |
 | [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots | Extend the configuration format |
 | [controller.py](src/controller.py), `ThrowTrajectoryParams` | Plain access to the loaded values | Extend parameter handling |
@@ -316,9 +316,8 @@ it makes use of the ballistics file we just talked about.
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
 | [kinematics.py](src/kinematics.py) | Joint addresses, Jacobians, CoM, velocity contributions, leg IK | Implement IK or inspect hand/shot velocity |
 | [dynamics.py](src/dynamics.py) | Mass matrix M(q), bias forces C(q, qdot), gravity torques, contacts/GRF/CoP | Inspect ground reaction forces or full equations of motion |
-| [ballistics.py](src/ballistics.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
-| [experiments.py](src/experiments.py) | Mode presets, inspection times, saved diagnostics | Add measurements or plots |
-| [visualization.py](src/visualization.py) | Playback and body/hand snapshots | Add cameras, overlays, checkpoints |
+| [shot.py](src/shot.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
+| [visualization.py](src/visualization.py) | Playback, body/hand snapshots, inspection times | Add cameras, overlays, checkpoints |
 | [trajectory_optimizer.py](src/trajectory_optimizer.py) | Parameter mapping, reward, candidate/coordinate search | Tune an already-working motion |
 
 
@@ -349,21 +348,21 @@ For example, `q_cocked[3]` is the left-knee target and `[9]` the right-knee targ
 ## Config files and your own pose experiments
 
 Experiment presets now live in [configs/](configs/README.md). Start with the
-[editable pose example](configs/examples/pose_lab.json). The
+[editable pose example](configs/experiments/pose_lab.json). The
 [config guide](configs/README.md) covers inheritance, tuning, saved runs, and
 moving through several poses with the shot still attached.
 
 ```bash
 # From 580/shotputter: copy, edit, and preview your own initial pose.
-cp -n configs/examples/pose_lab.json configs/examples/my_pose.json
-mjpython run_shotput.py --config configs/examples/my_pose.json --preview
+cp -n configs/experiments/pose_lab.json configs/experiments/my_pose.json
+mjpython run_shotput.py --config configs/experiments/my_pose.json --preview
 
 # Save t=0 body and hand pictures.
-python run_shotput.py --config configs/examples/my_pose.json \
+python run_shotput.py --config configs/experiments/my_pose.json \
   --preview --headless --output-dir docs/runs/my_pose_picture_001
 
 # Watch a slow four-pose motion while the shot stays attached.
-mjpython run_shotput.py --config configs/examples/slow_transition.json
+mjpython run_shotput.py --config configs/experiments/slow_transition.json
 ```
 
 `--preview` opens at t=0; P then runs a physical hold. Use
@@ -600,7 +599,7 @@ Vary friction, initial posture, shot mass, and timing errors to measure robustne
 
 Finally consider the transcript's dynamic drop. Motors and rigid-body joints do not automatically reproduce a human muscle stretch reflex. Treat the drop as controlled loading and measure whether its resulting motion improves the put. Add compliance or actuator dynamics if those effects become part of the question.
 
-For intuition, shot velocity depends on **net impulse accumulated over time**, and net work changes kinetic energy. A high force spike alone is not the objective. A 45° launch is not universal either: height and achievable speed change with posture. `ballistics.py` gives a fixed-speed, fixed-height ideal-flight angle; the robot must choose a jointly feasible release state.
+For intuition, shot velocity depends on **net impulse accumulated over time**, and net work changes kinetic energy. A high force spike alone is not the objective. A 45° launch is not universal either: height and achievable speed change with posture. `BallisticPlanner` in `shot.py` gives a fixed-speed, fixed-height ideal-flight angle; the robot must choose a jointly feasible release state.
 
 ## 8. Verification and your first session
 

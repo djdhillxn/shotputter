@@ -78,9 +78,9 @@ We obtain the following details for our scene.
 - `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
 - `pelvis_support_weld` is resolved by name and is enabled only for the supported experiment. No equality constraint holds the shot.
 - A release time commands an 80 ms finger-opening motion. `release_time_s` in results is measured separation; early separation is `grip_loss`, even when `run.release_shot` is false.
-- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](docs/shot_contact.md).
+- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](../README.md#numerical-tolerance-and-failure-handling).
 - The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
-- Shot mass/radius and gravity also appear as Python constants in the dynamics/ballistics helpers. Keep them consistent with XML when varying those physical properties; a future improvement is to read them directly from the loaded model.
+- The dynamics and ballistics code reads the shot's mass and radius and gravity from the loaded model. `src/shot.py` rejects a shot that breaks the rules (7.26 kg, 110–130 mm diameter).
 
 `assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
 
@@ -191,18 +191,19 @@ Each waypoint is a pose the robot moves to. Only the first one is needed for a k
 
 | File | Pose |
 |---|---|
-| `01_start_stance.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
-| `02_turned_load.json` | turned toward the sector, weight on the left foot, right foot on its toe |
-| `03_release.json` | the instant before the shot leaves the hand |
+| `the_pilot.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
+| `the_one_after_the_initial_stance.json` | turned toward the sector, weight on the left foot, right foot on its toe |
+| `the_release_position.json` | the instant before the shot leaves the hand |
 | `the_standing_technique.json` | the full working sequence: start stance, solved turn, drafts |
 
-Only `01_start_stance` is a pose the robot holds at rest, so it must stand and keep the
-shot in the hand. `02` and `03` are snapshots of a pose passed through in motion (with
-real velocities and accelerations), so when one is simulated on its own the shot may fall
-from the hand: that is expected, not a fault of the pose.
+Only `the_pilot` is a pose the robot holds at rest, so it must stand and keep the
+shot in the hand. `the_one_after_the_initial_stance` and `the_release_position` are
+snapshots of a pose passed through in motion (with real velocities and accelerations),
+so when one is simulated on its own the shot may fall from the hand: that is expected,
+not a fault of the pose.
 
-Files still using the old `initial_base` / `stance` keys load fine: they are translated to
-these names when read, and the Waypoint Explorer saves them in the new form.
+The old `initial_base` / `stance` keys are no longer read: every config in the repository
+now uses `start_pose` / `balance_solve`, and a file with the old keys fails validation.
 
 
 <!-- ABOVE ARE THE CONTENTS FROM THE POSE GUIDE -->
@@ -216,7 +217,7 @@ To inspect, visualize, and edit trajectory waypoints (such as `the_standing_tech
 python waypoint_explorer.py
 ```
 This serves a standalone browser visualizer at `http://localhost:8050/waypoint_explorer.html` (with a pure white background, color-coded positive/zero/negative values, change-detection badges, inline angle/stepper editors, and 1-click direct saving to `configs/experiments/`).
-You can also open [waypoint_explorer.html](waypoint_explorer.html) directly in any browser.
+You can also open [waypoint_explorer.html](../waypoint_explorer.html) directly in any browser.
 
 We also follow other artices/websitres for more reference such as follows.
 - <https://www.docs.quadruped.de/projects/h1/html/h1-2_overview.html>
@@ -230,13 +231,13 @@ about what we can do to modify it.
 Copy the editable example into the same directory, so its relative parent path still works:
 
 ```bash
-cp -n configs/examples/pose_lab.json configs/examples/my_pose.json
-mjpython run_shotput.py --config configs/examples/my_pose.json --preview
+cp -n configs/experiments/pose_lab.json configs/experiments/my_pose.json
+mjpython run_shotput.py --config configs/experiments/my_pose.json --preview
 ```
 
 Edit `my_pose.json`, then close and rerun the viewer to load your changes. `--preview` opens at **t=0, paused, with the shot attached**. Use the mouse to inspect the body and hand. Press **P** to simulate a hold under physics; **R** restores the initial pose and pauses. Preview holds the initial joint reference and prevents throwing.
 
-Here is the shape of a small custom file saved in `configs/examples/`:
+Here is the shape of a small custom file saved in `configs/experiments/`:
 
 ```json
 {
@@ -245,11 +246,13 @@ Here is the shape of a small custom file saved in `configs/examples/`:
   "parameters": {
     "initial_pelvis_x_m": 0.15
   },
-  "initial_base": {
-    "pelvis_y_m": 0.0,
-    "pelvis_yaw_rad": 0.0,
-    "height_offset_m": 0.0,
-    "align_foot": "lowest"
+  "start_pose": {
+    "pelvis_placement": {
+      "y_m": 0.0,
+      "heading_deg": 0.0,
+      "lower_onto": "lowest"
+    },
+    "raise_m": 0.0
   },
   "postures": {
     "initial": {
@@ -272,31 +275,31 @@ Here is the shape of a small custom file saved in `configs/examples/`:
 
 Angles are **radians**, positions meters, and durations seconds. As a first experiment, change both knees together and keep `hip_pitch + knee + ankle_pitch = 0` for each leg to keep its foot approximately level in this simplified sagittal posture. See the [leg IK diagram](../docs/planar_leg_ik.md) for the angle convention. These illustrative values do not certify balance.
 
-Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../docs/shot_contact.md).
+Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../README.md#the-shot).
 
-## Make a pose stand: the `stance` section
+## Make a pose stand: the `balance_solve` section
 
 A hand-written pose is a *human prior*: it is usually not in static equilibrium on the robot (a foot tilts, the CoM is outside the feet, or the palm cannot carry a free 7.26 kg ball). Turn on the stance solve and reset replaces the prior with the **nearest pose that stands**:
 
 ```json
-"stance": {
-  "enabled": true,
-  "support_ratio": 0.5,
-  "stance_scale": 1.0,
-  "cradle_shot": true,
-  "joint_margin_rad": 0.06
+"balance_solve": {
+  "on": true,
+  "left_foot_weight": 0.5,
+  "foot_spacing_scale": 1.0,
+  "shot_in_palm": true,
+  "leg_joint_margin_rad": 0.06
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `enabled` | Off by default, so existing configs are unchanged. `the_standing_technique.json` turns it on. |
-| `support_ratio` | Fraction of body weight on the **left** foot (0 = all on the right/back foot). The CoM is placed on that point between the sole centres. Same meaning as a waypoint `support_ratio`. |
-| `stance_scale` | Scales the distance between the feet relative to the prior (1.0 keeps the prior's foot spacing). |
-| `cradle_shot` | Also adjust the right shoulder/elbow/wrist so the palm faces up, the ball clears the body, and every arm joint's static load stays under 60% of its actuator limit. Without this the ball rolls off any non-palm-up hand. |
-| `joint_margin_rad` | Leg joints stay at least this far inside their limits. |
+| `on` | Off by default, so existing configs are unchanged. `the_standing_technique.json` turns it on. |
+| `left_foot_weight` | Fraction of body weight on the **left** foot (0 = all on the right/back foot). The CoM is placed on that point between the sole centres. Same meaning as a waypoint `support_ratio`. |
+| `foot_spacing_scale` | Scales the distance between the feet relative to the prior (1.0 keeps the prior's foot spacing). |
+| `shot_in_palm` | Also adjust the right shoulder/elbow/wrist so the palm faces up, the ball clears the body, and every arm joint's static load stays under 60% of its actuator limit. Without this the ball rolls off any non-palm-up hand. |
+| `leg_joint_margin_rad` | Leg joints stay at least this far inside their limits. |
 
-What it changes: the floating base, the 12 leg joints (both soles flat on z = 0, foot yaw and placement near the prior), and, with `cradle_shot`, the right arm. Torso, left arm and fingers stay at the prior. Later waypoints that inherited a joint from waypoint 0 inherit the solved value; joints a waypoint sets explicitly are kept. The left-foot toe brace (`initial_base.left_contact_mode: "toe"`) is skipped, since both feet end flat. While holding the initial pose the controller's balance loop holds the solved CoM.
+What it changes: the floating base, the 12 leg joints (both soles flat on z = 0, foot yaw and placement near the prior), and, with `shot_in_palm`, the right arm. Torso, left arm and fingers stay at the prior. Later waypoints that inherited a joint from waypoint 0 inherit the solved value; joints a waypoint sets explicitly are kept. The left-foot toe brace (`start_pose.other_foot: "toe"`) is skipped, since both feet end flat. While holding the initial pose the controller's balance loop holds the solved CoM.
 
 Print what the solve changed, joint by joint:
 
@@ -371,16 +374,16 @@ python -m src.stance configs/experiments/the_standing_technique.json --write-tur
 
 ```bash
 # Save initial geometry and a hand close-up.
-python run_shotput.py --config configs/examples/my_pose.json \
+python run_shotput.py --config configs/experiments/my_pose.json \
   --preview --headless --output-dir docs/runs/my_pose_picture_001
 
 # Let gravity and the controller test the pose. This can reveal an unstable pose.
-python run_shotput.py --config configs/examples/my_pose.json \
+python run_shotput.py --config configs/experiments/my_pose.json \
   --hold --headless --duration 5 --render \
   --output-dir docs/runs/my_pose_hold_001
 
 # Run the file's normal trajectory in the viewer.
-mjpython run_shotput.py --config configs/examples/my_pose.json
+mjpython run_shotput.py --config configs/experiments/my_pose.json
 ```
 
 A saved example of the supplied `pose_lab.json` preview is in [docs/configuration_preview](../docs/configuration_preview). Open the [body image](../docs/configuration_preview/phases/frame_00_body.png) and [hand image](../docs/configuration_preview/phases/frame_00_hand.png).
@@ -397,18 +400,17 @@ configs/
 │   ├── full_body.json             original standing whole-body experiment
 │   ├── the_standing_technique.json independent standing delivery technique
 │   ├── glide.json                 original glide-inspired baseline
-│   └── optimized_glide.json       preserved optimized preset
-├── controller/default.json        named joint gains, fixed poses, balance tuning, diagnostics
-├── optimizer/glide_search.json    bounds, seeds, steps, order, objective, search durations
-└── examples/
-    ├── pose_lab.json              starting-pose exploration
-    └── slow_transition.json       four-pose motion with ball release disabled
+│   ├── optimized_glide.json       preserved optimized preset
+│   ├── pose_lab.json              starting-pose exploration
+│   └── slow_transition.json       four-pose motion with ball release disabled
+├── controller/default.json        named joint gains, fixed poses, balance tuning, diagnostics, shot contact
+└── optimizer/glide_search.json    bounds, seeds, steps, order, objective, search durations
 ```
 
 | Section in an experiment | What to change |
 | --- | --- |
 | `parameters` | Existing scalar trajectory knobs: starting x, squat depth, arm angles, phase durations, release fraction, recovery duration |
-| `initial_base` | Starting y/yaw, vertical offset, and which foot controls floor alignment |
+| `start_pose` | Starting y/yaw, vertical offset, and which foot controls floor alignment |
 | `postures.initial` | Named joint overrides applied to the initial target |
 | `postures.power` | Named joint overrides for the glide weight-shift endpoint |
 | `postures.release` | Named joint overrides for the end-of-push target |
@@ -450,10 +452,10 @@ When adding your own experiment, prefer a new child file to changing a preserved
 
 ## Build a motion between configurations
 
-Use [examples/slow_transition.json](examples/slow_transition.json) to see the four targets and timings together:
+Use [experiments/slow_transition.json](experiments/slow_transition.json) to see the four targets and timings together:
 
 ```bash
-mjpython run_shotput.py --config configs/examples/slow_transition.json
+mjpython run_shotput.py --config configs/experiments/slow_transition.json
 ```
 
 It opens paused. Press P to play slowly, or G to move through checkpoints. Its shot stays attached throughout the movement because `run.release_shot` is false. Default finger targets also stay cupped in this setting; you can still override individual fingers explicitly. This is an illustrative motion, not a completed traveling glide.
@@ -476,17 +478,17 @@ Start by changing one joint group and timing at a time. Named overrides are appl
 ## Starting position and floor alignment
 
 - `parameters.initial_pelvis_x_m` translates the initial pelvis along world x.
-- `initial_base.pelvis_y_m` translates it along world y.
-- `initial_base.pelvis_yaw_rad` rotates the initial base around world z.
-- `initial_base.align_foot` can be `auto`, `left`, `right`, `lowest`, or `none`.
+- `start_pose.pelvis_placement.y_m` translates it along world y.
+- `start_pose.pelvis_placement.heading_deg` rotates the initial base around world z.
+- `start_pose.pelvis_placement.lower_onto` can be `auto`, `left`, `right`, `lowest`, or `none`.
 - `auto` preserves the historical rule: right foot for glide modes, left otherwise.
 - `lowest` places the lowest vertex of either foot on the floor; the other foot may remain raised.
-- `height_offset_m` is added after that alignment. Positive lifts the robot; negative lowers it into the floor. With `none`, the offset is relative to the XML base height.
+- `start_pose.raise_m` is added after that alignment. Positive lifts the robot; negative lowers it into the floor. With `none`, the offset is relative to the XML base height.
 
 Yaw changes the geometric initial orientation; it does not automatically retarget the controller's world-axis balance/throw logic. Use previews to inspect new headings before designing their dynamic control.
 
 `run.camera_azimuth_deg` sets the viewing angle relative to the initial body
-heading. Changing it rotates the camera; changing `initial_base.pelvis_yaw_rad`
+heading. Changing it rotates the camera; changing `start_pose.pelvis_placement.heading_deg`
 rotates the robot. The basic sideways preset uses an oblique view so the
 right-facing head, held shot, and both raised arms are visible.
 
@@ -527,7 +529,7 @@ The search starts from the selected config, including its controller tuning and 
 
 If a chosen initial parameter is outside search bounds, optimization reports the conflict so you can change the bounds. Previewing and ordinary simulation do not apply optimizer bounds. An explicit named pose can override a scalar that the optimizer is trying to vary; remove that override when you want that scalar to affect the target.
 
-Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The existing ballistics/dynamics physical constants still need to agree with that XML. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
+Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The ballistics and dynamics code reads the shot's mass and radius and gravity from it. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
 
 ## Preservation and validation
 
@@ -559,8 +561,8 @@ On macOS:
 | **Glide Baseline** | [`experiments/glide.json`](experiments/glide.json) | Unoptimized approach: settle ($0.35\text{ s}$) $\rightarrow$ crouch shift ($0.28\text{ s}$) $\rightarrow$ push ($0.36\text{ s}$) $\rightarrow$ release $\rightarrow$ recovery | Benchmark approach baseline ($\approx 2.77\text{ m/s}$, $1.75\text{ m}$ flight, $2.95\text{ m}$ from center) | `mjpython run_shotput.py --config configs/experiments/glide.json --paused --speed 0.25` |
 | **Optimized Glide** | [`experiments/optimized_glide.json`](experiments/optimized_glide.json) | Preserved 12-parameter optimized preset starting at $x=0.84\text{ m}$, deeper ankle/hip bend, timed release at fraction $0.825$ | Peak performance baseline ($\approx 3.01\text{ m/s}$, $1.89\text{ m}$ flight, $3.35\text{ m}$ from center) | `mjpython run_shotput.py --config configs/experiments/optimized_glide.json --paused --speed 0.25` |
 | **The Standing Technique** | [`experiments/the_standing_technique.json`](experiments/the_standing_technique.json) | Two-foot sideways stance facing $-y$ transitioning to turned power position facing $+x$ | Athletic delivery turn (hip yaw, knee drive, torso yaw $+45^\circ$, arm transition) | `mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --paused` |
-| **Pose Laboratory** | [`examples/pose_lab.json`](examples/pose_lab.json) | Interactive sandbox with symmetric knee flexion ($0.64\text{ rad}$) and upright torso; opens paused at $t=0$ | Test and preview custom initial joint angles and base placements | `mjpython run_shotput.py --config configs/examples/pose_lab.json --preview` |
-| **Slow 4-Pose Motion** | [`examples/slow_transition.json`](examples/slow_transition.json) | 4-second motion through 4 keyframes (initial $\rightarrow$ power $\rightarrow$ release $\rightarrow$ recovery); finger opening disabled; contacts determine retention | Watch full-body trajectory transitions and CoM shift under physics | `mjpython run_shotput.py --config configs/examples/slow_transition.json` |
+| **Pose Laboratory** | [`experiments/pose_lab.json`](experiments/pose_lab.json) | Interactive sandbox with symmetric knee flexion ($0.64\text{ rad}$) and upright torso; opens paused at $t=0$ | Test and preview custom initial joint angles and base placements | `mjpython run_shotput.py --config configs/experiments/pose_lab.json --preview` |
+| **Slow 4-Pose Motion** | [`experiments/slow_transition.json`](experiments/slow_transition.json) | 4-second motion through 4 keyframes (initial $\rightarrow$ power $\rightarrow$ release $\rightarrow$ recovery); finger opening disabled; contacts determine retention | Watch full-body trajectory transitions and CoM shift under physics | `mjpython run_shotput.py --config configs/experiments/slow_transition.json` |
 
 ---
 
@@ -573,7 +575,7 @@ Open paused at $t=0$ with the shot initialized without overlap near the hand. Us
 mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --preview
 
 # Editable pose sandbox
-mjpython run_shotput.py --config configs/examples/pose_lab.json --preview
+mjpython run_shotput.py --config configs/experiments/pose_lab.json --preview
 ```
 
 #### 2. Testing static balance under physics (5-second hold)
@@ -591,7 +593,7 @@ python run_shotput.py --config configs/experiments/the_standing_technique.json \
 Run a smooth multi-phase transition across 4 keyframe postures without detaching the shot:
 ```bash
 # Slow motion playback (0.25x speed)
-mjpython run_shotput.py --config configs/examples/slow_transition.json
+mjpython run_shotput.py --config configs/experiments/slow_transition.json
 
 # Step directly to checkpoints by pressing 'G' in the viewer
 ```
