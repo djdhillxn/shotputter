@@ -1,10 +1,10 @@
 # ==================================================================================================
-#  Physics playback of a solved throw                                   (src/throw_playback.py)
+#  Physics playback of a solved throw                                         (src/playback.py)
 # ==================================================================================================
 #
-#  python -m src.throw_optimization --play RUN_DIR      # -> metrics.json, filmstrip.png, throw.gif,
-#                                                       #    plan_filmstrip.png, rollout.npz
-#  mjpython -m src.throw_optimization --view RUN_DIR    # watch the rollout (macOS needs mjpython)
+#  python -m src.traj_opt --play RUN_DIR      # -> metrics.json, filmstrip.png, throw.gif,
+#                                             #    plan_filmstrip.png, rollout.npz
+#  mjpython -m src.traj_opt --view RUN_DIR    # watch the rollout (macOS needs mjpython)
 #  Add --playback-config FILE to use another file; a variant may begin with
 #  "extends: playback.yaml" and state only what differs (see optimization.yaml).
 #

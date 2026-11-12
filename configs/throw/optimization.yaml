@@ -1,5 +1,5 @@
 # ==================================================================================================
-#  Whole-body trajectory optimization of the standing put            (src/throw_optimization.py)
+#  Whole-body trajectory optimization of the standing put                      (src/traj_opt.py)
 # ==================================================================================================
 #
 #  The H1-2 starts at rest in the start stance, turns, strikes, releases the shot, follows through
@@ -7,9 +7,9 @@
 #  problem in equations is the section "Trajectory Optimization" of
 #  final_paper/cs580_robotics_the_final_one.tex; [symbols] in the comments below are its symbols.
 #
-#  Solve:     python -m src.throw_optimization                          # this file
-#             python -m src.throw_optimization --config configs/throw/MY_VARIANT.yaml
-#  Play:      python -m src.throw_optimization --play RUN_DIR/start_00   # physics, see playback.yaml
+#  Solve:     python -m src.traj_opt                                    # this file
+#             python -m src.traj_opt --config configs/throw/MY_VARIANT.yaml
+#  Play:      python -m src.traj_opt --play RUN_DIR/start_00             # physics, see playback.yaml
 #
 #  A variant is a file that begins with "extends: optimization.yaml" and states only what differs:
 #
@@ -28,7 +28,7 @@
 robot:
   # MuJoCo model of the H1-2 in the throwing arena. Its joint ranges, motor torque limits [tau_max]
   # and masses are the official Unitree ones (identical to unitree_ros/robots/h1_2_description);
-  # the speed limits [qdot_max] are read from assets/h1_2_description/h1_2.urdf. The throwing
+  # the speed limits [thetadot_max] are read from assets/h1_2_description/h1_2.urdf. The throwing
   # circle's radius [R_c] = 1.0675 m is read from the scene's throwing_circle geom. The optimizer
   # uses this model's equations of motion with contacts, joint limits and equality constraints
   # switched off: floor and hand forces are decision variables instead.
@@ -38,7 +38,7 @@ keyframes:
   # The human priors [xhat_a]: pose files the plan is pulled toward at one knot each. A keyframe's
   # pose is exactly the state MuJoCo starts that file in (after its balance_solve, if it has one).
   # The pull on keyframe a is [w_a] (weight) times the per-coordinate pattern objective.keyframe_pull,
-  # times joint_scale for the joints listed [Gamma_a], times the round's keyframe_scale [alpha_rho].
+  # times joint_scale for the joints listed [kappa_w], times the round's keyframe_scale [w_kf].
   #   knot: start        k = 0. Also the static start stance [x_0] (the plan begins at rest there,
   #                      holding the shot), the reference height of the put rule, and the pose whose
   #                      physical hold the shot cradle is measured from.
@@ -54,19 +54,19 @@ keyframes:
   - file: configs/experiments/the_release_position.json
     knot: release
     weight: 1.0
-    joint_scale:                   # [gamma_w] the release keyframe's hand orientation is only a rough guess
+    joint_scale:                   # [kappa_w] the release keyframe's hand orientation is only a rough guess
       right_wrist_roll_joint: 0.1
       right_wrist_pitch_joint: 0.1
       right_wrist_yaw_joint: 0.1
 
 time:
   # Three segments with a fixed number of knot intervals each and one free time step per segment
-  # [h_1, h_2, h_3]. Knots k = 0..N with N = N_1 + N_2 + N_3.
+  # [dt_turn, dt_strike, dt_follow]. Knots k = 0..N with N = N_1 + N_2 + N_3.
   knots:
     turn: 24                       # [N_1] start stance -> turned keyframe
     strike: 20                     # [N_2] turned keyframe -> release
     follow: 12                     # [N_3] release -> end stance
-  # Bounds [hlow_sigma, hhigh_sigma] on each segment's time step, in ms. The equations of motion
+  # Bounds on the time steps [dt_turn, dt_strike, dt_follow], in ms. The equations of motion
   # hold only at the knots, so the steps stay short enough that nothing can happen unseen between
   # them (the strike is the fastest part).
   step_bounds_ms:
@@ -89,7 +89,7 @@ limits:
     - [elbow, 0.7]
     - [wrist, 0.7]
   pelvis_height_m: [0.5, 1.3]      # [z_lo, z_hi] box bounds on the pelvis height
-  pelvis_tilt_rad: 0.9             # [gamma] bound on the pelvis pitch and roll (its x, y stay inside the
+  pelvis_tilt_rad: 0.9             # [theta_tilt] bound on the pelvis pitch and roll (its x, y stay inside the
                                    # circle and its yaw is free)
 
 feet:
@@ -102,7 +102,7 @@ feet:
   still_friction: 0.3              # [mu_s] at the held start and the end stance: MuJoCo's soft
                                    # friction gives sideways force only by creeping, so a still
                                    # stance that pushes its feet apart would drift
-  support_band: [0.8, 1.3]         # [beta_lo, beta_hi] the floor carries this share of the total
+  support_band: [0.8, 1.3]         # [kappa_lo, kappa_hi] the floor carries this share of the total
                                    # weight at every knot: no hops or launches (the simulator's soft
                                    # feet cannot reproduce abrupt load swings)
   cop_margin_m:                    # each loaded foot's centre of pressure stays this far inside its
@@ -120,7 +120,7 @@ hand:
   finger_strength_fraction: 0.5    # [kappa_f] share of that finger push the plan may use
   min_palm_force_n: 15.0           # [lambda_min] the palm keeps pressing the shot until release
   max_wall_force_shot_weights: 20.0   # cap on any wall's push (the palm's too), in shot weights:
-                                      # [lambdabar_i = min(kappa_f Lambda_i, 20 m_s g)]
+                                      # [lambda_max_i = min(kappa_f Lambda_i, 20 m_s g)]
 
 rules:
   # The rules of the event (World Athletics), and safety margins on them.
@@ -138,7 +138,7 @@ clearance:
   # knot: legs-legs, each arm-trunk, arm-arm, arms-legs, and the carried shot against the body.
   robot_m: 0.005                   # [d_min] between body parts
   shot_m: 0.005                    # [d_min] carried shot against the rest of the body
-  horizon_m: 0.05                  # [dbar] distances above this are not resolved (inactive constraint)
+  horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
 release:
   separation_knots: 4              # [n_sep] after release, the hand moves away from the flying
@@ -151,7 +151,7 @@ finish:
 objective:
   # minimize  -D + keyframe pulls + torque effort + torque and force rates + final joint speed
   kind: max_distance               # [D] distance past the rim; the only kind implemented so far
-  keyframe_pull:                   # [omega_p, omega_o, omega_theta] pull per pose coordinate, before
+  keyframe_pull:                   # [w_p, w_o, w_theta] pull per pose coordinate, before
                                    # each keyframe's weight (together the diagonal of [Q_a])
     pelvis_position: 4.0
     pelvis_orientation: 1.0
@@ -159,11 +159,11 @@ objective:
   torque: 1.0e-3                   # [w_tau]  mean over knots of sum_j (tau_j / tau_max_j)^2
   torque_rate: 1.0e-2              # [w_dtau] sum over knots of |change of tau / tau_max|^2
   force_rate: 0.2                  # [w_df]   sum over knots of |change of f / total weight|^2
-  final_joint_speed: 1.0e-2        # [w_v]    |qdot / qdot_max|^2 over the last step
+  final_joint_speed: 1.0e-2        # [w_v]    |thetadot / thetadot_max|^2 over the last step
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
-  # (solution and multipliers). The keyframes first steer the solve, then let go [alpha_rho]; the
+  # (solution and multipliers). The keyframes first steer the solve, then let go [w_kf]; the
   # contact conditions tighten: complementarity [eps_c] (force x height, in weight x m) and slip
   # [eps_s] (force x squared sliding step, in weight x m^2). max_iter and tol go to IPOPT.
   - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 250, tol: 1.0e-4}
@@ -212,4 +212,4 @@ selection:
                                    # is below this; the best start is the farthest feasible one
 
 output:
-  dir: docs/runs/throw_optimization   # where runs go (--out overrides); one start_XX/ per start
+  dir: docs/runs/traj_opt   # where runs go (--out overrides); one start_XX/ per start
