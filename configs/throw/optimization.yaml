@@ -44,7 +44,12 @@ keyframes:
   #                      physical hold the shot cradle is measured from.
   #   knot: end_of_turn  k = N_1
   #   knot: release      k = r = N_1 + N_2, the last knot with the shot in the hand
-  # This version of the optimizer expects exactly these three, in this order.
+  #   knot: end          k = N, the end stance [x_N] the follow-through comes to rest in
+  # At most one keyframe per knot, in this order, the first at start, and two or more besides one
+  # at end (the initial guess follows the path through them). Optionally, per keyframe:
+  #   placement: free    pull only on the pose itself (pelvis height, pitch and roll, the joints),
+  #                      not on where in the circle the robot stands or which way it faces (pelvis
+  #                      x, y and yaw): the solver chooses those. The default is pulled.
   - file: configs/experiments/the_pilot.json
     knot: start
     weight: 5.0
@@ -149,14 +154,25 @@ finish:
                                    # follow-through ends nearly at rest, in a static stance
 
 objective:
-  # minimize  -D + keyframe pulls + torque effort + torque and force rates + final joint speed
-  kind: max_distance               # [D] distance past the rim; the only kind implemented so far
+  # What the solve is for, kind (D, the distance past the rim, follows from the release state):
+  #   max_distance     throw as far as possible: minimize -D + the terms below
+  #   target_distance  land at a given distance with the least effort: minimize the terms below
+  #                    subject to |D - target_distance_m| <= target_tolerance_m (Kim 2011, Mechanism
+  #                    and Machine Theory 46, eqs. 24-25); raise torque_integral for it, e.g. to 1
+  # A target beyond the farthest throw the robot can plan has no solution (the start ends infeasible).
+  kind: max_distance               # max_distance or target_distance
+  target_distance_m: null          # [D*] target_distance only: where to land, m past the rim
+  target_tolerance_m: 0.01         # [delta] target_distance only: how far from D* the landing may be
+                                   # (least effort lands at the near edge, D* - delta)
   keyframe_pull:                   # [w_p, w_o, w_theta] pull per pose coordinate, before
                                    # each keyframe's weight (together the diagonal of [Q_a])
     pelvis_position: 4.0
     pelvis_orientation: 1.0
     joints: 1.0
   torque: 1.0e-3                   # [w_tau]  mean over knots of sum_j (tau_j / tau_max_j)^2
+  torque_integral: 0.0             # [w_E]    sum over knots of dt_k sum_j (tau_j / tau_max_j)^2: the
+                                   #          effort over time, in s (Kim's eq. 24 with each motor's
+                                   #          torque as a share of its limit)
   torque_rate: 1.0e-2              # [w_dtau] sum over knots of |change of tau / tau_max|^2
   force_rate: 0.2                  # [w_df]   sum over knots of |change of f / total weight|^2
   final_joint_speed: 1.0e-2        # [w_v]    |thetadot / thetadot_max|^2 over the last step
@@ -196,9 +212,10 @@ numerics:
 initial_guess:
   # Each start is a cold start: the keyframe path (joints on a cubic spline through the keyframes,
   # the left foot flat and pivoting between its keyframe spots), timed with one of these segment
-  # durations in s; after release the joints coast to a stop; floor and hand forces are a
-  # least-squares fit to it, and the torques follow. --starts N uses the first N of them, and
-  # --warm RUN_DIR adds a start from an earlier solution with the same knots.
+  # durations in s; after release the joints coast to a stop, or, with a keyframe at end, move to
+  # its pose and arrive at rest (the left foot sliding to its spot if it must); floor and hand
+  # forces are a least-squares fit to it, and the torques follow. --starts N uses the first N of
+  # them, and --warm RUN_DIR adds a start from an earlier solution with the same knots.
   starts:                          # the paper's throw: the first, {turn: 0.6, strike: 0.3, follow: 0.4}
     - {turn: 0.6, strike: 0.3, follow: 0.4}
     - {turn: 0.45, strike: 0.24, follow: 0.36}
@@ -210,6 +227,8 @@ initial_guess:
 selection:
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
                                    # is below this; the best start is the farthest feasible one
+                                   # (max_distance) or the feasible one with the lowest objective
+                                   # (target_distance)
 
 output:
   dir: docs/runs/traj_opt   # where runs go (--out overrides); one start_XX/ per start

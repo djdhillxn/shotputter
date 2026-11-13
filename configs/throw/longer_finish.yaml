@@ -1,0 +1,10 @@
+extends: optimization.yaml
+time:
+  knots: {follow: 24}          # was 12; the last plan used all of its 0.48 s
+finish:
+  max_com_speed_m_s: 0.1       # was 0.3
+initial_guess:
+  starts:                      # a list is replaced whole; these fit 24 steps of 20-40 ms
+    - {turn: 0.6, strike: 0.3, follow: 0.8}
+    - {turn: 0.45, strike: 0.24, follow: 0.7}
+    - {turn: 0.75, strike: 0.34, follow: 0.9}

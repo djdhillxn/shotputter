@@ -50,8 +50,8 @@
         "right_foot_yaw_deg": -0.1,
         "left_share": 0.5,
         "base_pos": [
-          0.5019,
-          0.0617,
+          0.2929,
+          0.0147,
           0.8996
         ],
         "base_quat": [
@@ -126,8 +126,8 @@
   "start_pose": {
     "planted_foot": "right",
     "planted_foot_xy_m": [
-      0,
-      -0.15
+      -0.209,
+      -0.197
     ],
     "planted_foot_heading_deg": 0,
     "holding_shot": false,
