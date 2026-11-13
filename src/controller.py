@@ -23,7 +23,7 @@ from .configuration import FOOT_ORIGIN_HEIGHT_M, load_config, load_defaults, mer
 from .kinematics import H1Kinematics, solve_planar_leg_ik
 from .dynamics import H1Dynamics
 from .shot import BallisticPlanner, ContactPhysicsError, ReleaseState, ShotContact
-from .stance import StanceSolver
+from .stance import CONTACT_WEIGHTS, StanceSolver
 from .utils import min_jerk, quintic, world_vertices
 
 SHOT_PARKED_XY_M = (4.0, 0.0)   # where the shot lies in a pose without it (start_pose.holding_shot false)
@@ -435,6 +435,10 @@ class WholeBodyShotPutController:
         the floor with the CoM over the configured support point; the throwing hand
         is turned palm-up so the free shot rests in it. With start_pose.holding_shot
         false the robot is balanced alone (no shot weight, the hand left as posed).
+        With start_pose.other_foot_xy_m the feet are held where the file puts them (the
+        planted foot at its spot, the other at that one, each at its heading) instead of
+        near where the posture puts them; balance_solve.pelvis_heading_deg and
+        max_trunk_tilt_deg turn the pelvis to a heading and keep pelvis and torso upright.
         Later waypoints that merely inherited a joint from waypoint 0 inherit the
         solved value instead.
         """
@@ -443,13 +447,21 @@ class WholeBodyShotPutController:
         settings = params.settings["balance_solve"]
         if not settings["on"] or params.mode == "pelvis_supported":
             return
-        holding = params.settings["start_pose"]["holding_shot"]
+        pose = params.settings["start_pose"]
+        holding = pose["holding_shot"]
         if not holding and any(wp.get("feet_planted") for wp in params.settings.get("waypoints") or []):
             raise ValueError("feet_planted waypoints carry the shot; they need start_pose.holding_shot true")
+        targets = {}
+        if pose["other_foot_xy_m"] is not None:
+            targets.update(foot_targets=self._start_foot_targets(pose), weights=dict(CONTACT_WEIGHTS))
+        if settings["pelvis_heading_deg"] is not None:
+            targets["pelvis_yaw_target"] = np.radians(settings["pelvis_heading_deg"])
+        if settings["max_trunk_tilt_deg"] is not None:
+            targets["max_trunk_tilt_deg"] = settings["max_trunk_tilt_deg"]
         solution, palm_tilt = self.stance.solve_with_shot(
             self.q_cocked, self.data.qpos[0:7].copy(),
             support_ratio=settings["left_foot_weight"], cradle=settings["shot_in_palm"], with_shot=holding,
-            stance_scale=settings["foot_spacing_scale"], joint_margin_rad=settings["leg_joint_margin_rad"])
+            stance_scale=settings["foot_spacing_scale"], joint_margin_rad=settings["leg_joint_margin_rad"], **targets)
         self.stance.apply(solution)
         if self.trajectory_waypoints:
             first = self.trajectory_waypoints[0]
@@ -461,6 +473,23 @@ class WholeBodyShotPutController:
         self.q_cocked = solution.q.copy()
         self.stance_solution = solution
         self.stance_palm_tilt_deg = palm_tilt
+
+    def _start_foot_targets(self, pose):
+        """Both feet flat where start_pose puts them, as StanceSolver foot targets: the planted
+        foot at planted_foot_xy_m / planted_foot_heading_deg, the other at other_foot_xy_m /
+        other_foot_heading_deg (each an ankle point, as the file states it; a target is held
+        at the foot's toe edge)."""
+        planted = pose["planted_foot"]
+        other = "left" if planted == "right" else "right"
+        spots = {planted: (pose["planted_foot_xy_m"], pose["planted_foot_heading_deg"]),
+                 other: (pose["other_foot_xy_m"], pose["other_foot_heading_deg"])}
+        targets = {}
+        for side, (xy, heading_deg) in spots.items():
+            yaw = np.radians(heading_deg)
+            turn = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+            targets[side] = {"anchor": np.asarray(xy, dtype=float) + turn @ self.stance.toe_edge_local[side][:2],
+                             "yaw": yaw, "heel": 0.0, "edge": "toe"}
+        return targets
 
     CARRY_RADIUS_M = 0.04   # shot centre within this of the hand site ...
     CARRY_MEMORY_S = 0.05   # ... and in palm contact within this long ago counts as carried

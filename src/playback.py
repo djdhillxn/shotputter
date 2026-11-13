@@ -6,13 +6,17 @@ and look at it, list its knots, and write one knot as a keyframe pose file.
 
 The robot starts in the plan's start stance with the free shot settled in its hand, holds still
 for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
-the planned angles and speeds. The right fingers open at the planned release and the shot leaves
-the hand by itself. Nothing holds or launches the shot; the simulator decides. Once it lands, its
-mark is recorded and it is left at rest there, so the robot's finish keeps running (after_s after
-the plan ends) without a bouncing shot tripping the contact check. Every number
-(timing, gains, the tracker, what counts as landed or fallen, pictures) is in
-configs/throw/playback.yaml; the plan's own model (scene, start keyframe, sole points) comes from
-the run's config.yaml.
+the planned angles and speeds, the planned centre of mass (through the ankles) and the planned
+pelvis heading (through the hips). The right fingers and thumb push the shot as the plan has them
+push it (its cradle forces, through their motors) and open at the planned release; the shot leaves
+the hand by itself. Nothing holds or launches the shot; the simulator decides. At the end of the
+plan whole-body balance takes over: the end stance is solved again for where the feet actually are
+and the robot eases into it and stands (or, finish.mode hold, it holds the plan's last joint
+angles). Once the shot lands, its mark is recorded and it is left at rest there, so the robot's
+finish keeps running (after_s after the plan ends) without a bouncing shot tripping the contact
+check. Every number (timing, gains, the tracker, the grip, the finish, what counts as landed or
+fallen, pictures) is in configs/throw/playback.yaml; the plan's own model (scene, start keyframe,
+sole points, the hand's cradle) comes from the run's config.yaml and cradle.json.
 
     python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, filmstrip.png, throw.gif
     mjpython -m src.traj_opt --view RUN_DIR     # watch the rollout (loops)
@@ -62,7 +66,8 @@ class WholeBodyTracker:
 
     The joint torques then follow from the joint rows of the equations of motion. Unlike joint
     feedback alone, an error of the pelvis is corrected, through the ground forces. The gains and
-    weights are the playback config's "tsid" section.
+    weights are the playback config's "tsid" section. settle_into() turns it into the balance
+    controller of the finish: from then on it follows a path into a still stance instead of the plan.
     """
 
     def __init__(self, model, data, kin, plan, corner_bodies, corner_local, settings):
@@ -96,9 +101,37 @@ class WholeBodyTracker:
         self.pyramid = np.array([[self.MU * e[0], self.MU * e[1], 1.0] for e in edges]).T   # (3, 4)
         self._M = np.zeros((model.nv, model.nv))
         self._diff = np.zeros(model.nv)
+        self._settle = None
+
+    def settle_into(self, q_target, tau_static, t0, ease_s):
+        """From plan time t0 on: follow a smooth path (cubic in the tangent space) from the current
+        state, its velocity included, to the pose q_target, arriving at rest after ease_s, then hold
+        it. q_target's static torques replace the plan's as the torque prior, and the plan's floor
+        forces are no longer wished for (the feet are where they are, not where the plan had them)."""
+        mujoco.mj_differentiatePos(self.m, self._diff, 1.0, self.d.qpos, q_target)
+        self._settle = {"q0": self.d.qpos.copy(), "v0": self.d.qvel[self.dofs].copy(), "delta": self._diff[self.dofs].copy(),
+                        "t0": float(t0), "T": float(ease_s), "tau": np.asarray(tau_static, dtype=float).copy()}
+
+    def _settling(self, t):
+        return self._settle is not None and t >= self._settle["t0"]
+
+    def _settle_reference(self, t):
+        s = self._settle
+        u = float(np.clip((t - s["t0"]) / s["T"], 0.0, 1.0))
+        moving = u < 1.0                           # Hermite basis: v0 at the start, delta at rest at the end
+        p = (u ** 3 - 2 * u ** 2 + u) * s["T"] * s["v0"] + (3 * u ** 2 - 2 * u ** 3) * s["delta"]
+        v = ((3 * u ** 2 - 4 * u + 1) * s["v0"] + (6 * u - 6 * u ** 2) * s["delta"] / s["T"]) if moving else np.zeros_like(p)
+        a = ((6 * u - 4) * s["v0"] / s["T"] + (6 - 12 * u) * s["delta"] / s["T"] ** 2) if moving else np.zeros_like(p)
+        full = np.zeros(self.m.nv)
+        full[self.dofs] = p
+        q = s["q0"].copy()
+        mujoco.mj_integratePos(self.m, q, full, 1.0)
+        return q, v, a
 
     def reference(self, t):
         """Planned qpos, and tangent velocity and acceleration (by differences), at plan time t."""
+        if self._settling(t):
+            return self._settle_reference(t)
         t = float(np.clip(t, self.t[0], self.t[-1]))
         h = 1e-3
         def qpos(tt):
@@ -173,15 +206,18 @@ class WholeBodyTracker:
             Jc = np.vstack(jac)
             rows_a.append(self.W_CONTACT * np.c_[Jc, np.zeros((len(Jc), nb))])
             rows_b.append(-self.W_CONTACT * np.concatenate(jdv))
-            G = np.zeros((3 * len(jac), nb))
-            for c in range(len(jac)):
-                G[3 * c:3 * c + 3, 4 * c:4 * c + 4] = self.pyramid
-            rows_a.append(self.W_FORCE * np.c_[np.zeros((len(G), n)), G])
-            rows_b.append(self.W_FORCE * np.concatenate(f_plan))
+            if not self._settling(t):                    # share the load like the plan
+                G = np.zeros((3 * len(jac), nb))
+                for c in range(len(jac)):
+                    G[3 * c:3 * c + 3, 4 * c:4 * c + 4] = self.pyramid
+                rows_a.append(self.W_FORCE * np.c_[np.zeros((len(G), n)), G])
+                rows_b.append(self.W_FORCE * np.concatenate(f_plan))
         from scipy.optimize import lsq_linear
         lo = np.r_[np.full(n, -np.inf), np.zeros(nb)]
         torque_rows = np.c_[M[6:], -Jt_G[6:]]            # tau = torque_rows @ [a; beta] + h - shot
-        if t < self.t[0]:
+        if self._settling(t):
+            tau_plan = self._settle["tau"]
+        elif t < self.t[0]:
             tau_plan = self.hold_tau
         elif t > self.t[-2]:
             tau_plan = self.settle_tau if t > self.t[-1] else self.plan_tau[-1]
@@ -209,11 +245,14 @@ class WholeBodyTracker:
 
 
 class PlanFollower:
-    """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback
-    and centre-of-mass feedback through the ankles (mode "pd", default; it follows the plans best
-    so far), or whole-body inverse dynamics around the plan (mode "tsid": holds a stance
-    perfectly, still loses dynamic motions). config: the playback config (default
-    configs/throw/playback.yaml); the scene, start keyframe and sole points are the plan's own."""
+    """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback,
+    centre-of-mass feedback through the ankles and heading feedback through the hips (mode "pd",
+    default; it follows the plans best so far), or whole-body inverse dynamics around the plan
+    (mode "tsid": holds a stance perfectly, still loses dynamic motions). While the plan carries
+    the shot, the right fingers push it with the plan's own wall forces (grip.fingers). At the end
+    (finish.mode balance) whole-body balance takes over, toward the end stance solved again for
+    where the feet actually are. config: the playback config (default configs/throw/playback.yaml);
+    the scene, start keyframe and sole points are the plan's own."""
 
     def __init__(self, run_dir, config=None):
         self.config = config = config or load_playback()
@@ -251,14 +290,109 @@ class PlanFollower:
         if mode not in ("pd", "tsid"):
             raise ValueError(f"playback tracker {mode!r}: pd or tsid")
         self.balance = config["pd"]["com_feedback"] and mode == "pd"
+        self.heading = config["pd"].get("heading_feedback", 0.0) if mode == "pd" else 0.0   # 0 in older records
+        self.hold_balance = config["pd"].get("hold_balance", False)                    # off in older records
+        names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
+        self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
         self.control_every = config["tsid"]["control_every_steps"]
         self._plan_com(t)
+        self.tracker = None
         if mode == "tsid":
-            bodies, local = sole_corners(self.model, mujoco.MjData(self.model), kin, self.plan_config["feet"]["points"])
-            self.tracker = WholeBodyTracker(self.model, self.data, kin, self.plan, bodies, local, config["tsid"])
+            self.tracker = self._whole_body_tracker()
+        fingers = config.get("grip", {}).get("fingers", "cupped_pose")          # cupped_pose in older records
+        if fingers not in ("plan_forces", "cupped_pose"):
+            raise ValueError(f"playback grip.fingers {fingers!r}: plan_forces or cupped_pose")
+        self.grip = fingers == "plan_forces"
+        if self.grip:
+            self._grip_walls(cradle)
+        self.finish = config.get("finish", {"mode": "hold"})                    # hold in older records
+        if self.finish["mode"] not in ("balance", "hold"):
+            raise ValueError(f"playback finish.mode {self.finish['mode']!r}: balance or hold")
+        self.t_balance = self.t_end - self.finish.get("before_end_s", 0.0) if self.finish["mode"] == "balance" else None
+        self.finish_report = None
         self._held = None
         self._steps = 0
         self._start_state()
+
+    def _whole_body_tracker(self):
+        bodies, local = sole_corners(self.model, mujoco.MjData(self.model), self.kin, self.plan_config["feet"]["points"])
+        return WholeBodyTracker(self.model, self.data, self.kin, self.plan, bodies, local, self.config["tsid"])
+
+    def _grip_walls(self, cradle):
+        """What grip.fingers plan_forces needs: each finger or thumb wall of the plan's cradle (the
+        palm, wall 0, has no motor) with its body, push direction in the wrist frame and the motors
+        of its finger joints; and the right fingers' angles in the measured hold, where they touch
+        the shot (the plan's hand has them there)."""
+        m, kin = self.model, self.kin
+        motor_of = {int(m.jnt_dofadr[m.actuator_trnid[a, 0]]): a for a in range(m.nu)}
+        self.walls = []
+        for i, wall in enumerate(cradle["walls"][1:], start=1):
+            body = b = m.body(wall["body"]).id
+            dofs = []
+            while b != kin.right_wrist_body_id:
+                dofs += [int(m.jnt_dofadr[j]) for j in range(m.body_jntadr[b], m.body_jntadr[b] + m.body_jntnum[b])]
+                b = int(m.body_parentid[b])
+            self.walls.append((i, body, np.array(wall["normal"]), dofs, [motor_of[dof] for dof in dofs]))
+        self.fingers_touch = self.fingers_held.copy()
+        for name, angle in cradle["finger_qpos"].items():
+            self.fingers_touch[m.actuator(name).id] = angle
+        self.shot_radius = float(m.geom_size[m.geom("shot_geom").id, 0])
+        self._jac = np.zeros((3, m.nv))
+
+    def _grip_torques(self, t):
+        """grip.fingers plan_forces: the motor torques with which each finger and the thumb push the
+        shot as the plan has them push it (its cradle forces at plan time t): tau = J^T f, J the
+        Jacobian of the wall's contact point on the shot (the shot's centre less one radius along
+        the wall's push direction)."""
+        m, d, kin = self.model, self.data, self.kin
+        forces = self.plan["cradle_forces"]
+        rot = d.xmat[kin.right_wrist_body_id].reshape(3, 3)
+        shot = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 3]
+        out = np.zeros(m.nu)
+        for i, body, normal, dofs, motors in self.walls:
+            push = float(np.interp(t, self.plan["t"][:len(forces)], forces[:, i])) * (rot @ normal)
+            mujoco.mj_jac(m, d, self._jac, None, shot - self.shot_radius * (rot @ normal), body)
+            out[motors] += self._jac[:, dofs].T @ push
+        return out
+
+    def _stance_where_the_feet_are(self):
+        """The end stance for the feet where they are now: StanceSolver with each foot flat at its
+        spot and heading (its toe edge where it is), finish.left_share of the weight on the left foot,
+        the trunk within finish.max_trunk_tilt_deg of upright, and the plan's last joint angles as the
+        prior (the upper body keeps them; the legs and pelvis are solved). Returns (qpos, static
+        torques of the body, solved)."""
+        from .stance import CONTACT_WEIGHTS, StanceSolver
+        m, d, kin = self.model, self.data, self.kin
+        scratch = mujoco.MjData(m)
+        scratch.qpos[:] = d.qpos
+        mujoco.mj_forward(m, scratch)
+        solver = StanceSolver(m, scratch, H1Kinematics(m, scratch))
+        feet = solver.foot_targets()
+        for foot in feet.values():
+            foot["heel"] = 0.0
+        q_now, _ = kin.get_actuated_q_dq()
+        prior = q_now.copy()
+        prior[:BODY] = self.plan["qpos"][-1][kin.act_qpos_adr[:BODY]]
+        solution = solver.solve(prior, d.qpos[0:7].copy(), support_ratio=self.finish["left_share"], q_start=q_now,
+                                weights=CONTACT_WEIGHTS, foot_targets=feet, with_shot=False,
+                                max_trunk_tilt_deg=self.finish["max_trunk_tilt_deg"])
+        solver.apply(solution)
+        tau, _ = solver.static_contact_torques(include_shot=False)
+        q = d.qpos.copy()
+        q[0:7] = solution.base_qpos
+        q[kin.act_qpos_adr] = solution.q
+        return q, tau[:BODY], solution.success
+
+    def _begin_balance(self, t):
+        """finish.mode balance: from plan time t whole-body balance (WholeBodyTracker, the tsid
+        settings) moves the robot into the end stance solved for where its feet are, over
+        finish.ease_s, and holds it there."""
+        q, tau, solved = self._stance_where_the_feet_are()
+        if self.tracker is None:
+            self.tracker = self._whole_body_tracker()
+        self.tracker.settle_into(q, tau, t, self.finish["ease_s"])
+        self._held = None
+        self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved)}
 
     def _plan_com(self, t):
         """The planned centre of mass (robot + shot while carried) and each foot's planned load."""
@@ -268,7 +402,7 @@ class PlanFollower:
         robot = float(m.body_subtreemass[kin.pelvis_id])
         shot = self.ctrl.shot_contact.mass_kg
         w = kin.right_wrist_body_id
-        com = []
+        com, yaw, yaw_rate = [], [], []
         for k, q in enumerate(self.plan["qpos"]):
             d.qpos[:] = q
             mujoco.mj_kinematics(m, d)
@@ -277,7 +411,10 @@ class PlanFollower:
             if k < r:
                 c = (robot * c + shot * (d.xpos[w] + d.xmat[w].reshape(3, 3) @ self.center)) / (robot + shot)
             com.append(c[:2])
+            yaw.append(quat_to_euler(q[3:7])[0])
+            yaw_rate.append(self._yaw_rate(q[3:7], self.plan["vel"][k, 3:6]))
         self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
+        self.yaw_ref = CubicHermiteSpline(t, np.unwrap(yaw), np.array(yaw_rate))
         loads = self.plan["forces"][:, :, 2]
         half = loads.shape[1] // 2                      # sole points per foot
         self.load_t = t[:-1]
@@ -291,12 +428,16 @@ class PlanFollower:
         """CoM feedback through the ankles of the loaded feet (as the stance controller does):
         an ankle moves its foot's centre of pressure, which pushes the CoM back toward the plan.
         Each foot's share follows the plan's loads; a foot on an edge (fewer than
-        pd.min_loaded_points loaded points) cannot move its centre of pressure and gets none."""
+        pd.min_loaded_points loaded points) cannot move its centre of pressure and gets none.
+        After the plan (pd.hold_balance) the target is the plan's last CoM, at rest, on its last loads."""
         kin, d, dt = self.kin, self.data, float(self.model.opt.timestep)
         com = kin.get_whole_body_com(include_shot=not self.ctrl.released)[:2]
         vel = np.zeros(2) if self._prev_com is None else (com - self._prev_com) / dt
         self._prev_com = com
-        err, err_v = com - self.com_ref(t), vel - self.com_ref(t, 1)
+        if t <= self.t_end:
+            err, err_v = com - self.com_ref(t), vel - self.com_ref(t, 1)
+        else:
+            err, err_v = com - self.com_ref(self.t_end), vel
         gains = self.ctrl.control_settings["balance"]
         out = np.zeros(BODY)
         k = int(np.clip(np.searchsorted(self.load_t, t) - 1, 0, len(self.load_t) - 1))
@@ -311,6 +452,32 @@ class PlanFollower:
             e, v = rot.T @ err, rot.T @ err_v
             out[pitch] += share * (gains["standing_sagittal"]["kp"] * e[0] + gains["standing_sagittal"]["kd"] * v[0])
             out[roll] -= share * (gains["ankle_roll"]["kp"] * e[1] + gains["ankle_roll"]["kd"] * v[1])
+        return out
+
+    @staticmethod
+    def _yaw_rate(quat, omega):
+        """How fast a body turns about the vertical: the world z of its angular velocity (omega in
+        the body frame, as MuJoCo's free joint has it)."""
+        rot = np.zeros(9)
+        mujoco.mju_quat2Mat(rot, np.asarray(quat, dtype=float))
+        return float(rot.reshape(3, 3)[2] @ omega)
+
+    def _heading_torques(self, t):
+        """Heading feedback (pd.heading_feedback): the joints follow the plan, but the pelvis's
+        heading comes from the floor, so joint feedback cannot see the body turn less than planned.
+        The hip yaw of each loaded foot, whose foot holds against the floor, turns the pelvis back
+        toward the planned heading, with heading_feedback times that joint's own PD gains. After
+        the plan (pd.hold_balance) the target is the plan's last heading, at rest."""
+        d = self.data
+        yaw = quat_to_euler(d.qpos[3:7])[0]
+        rate = self._yaw_rate(d.qpos[3:7], d.qvel[3:6])
+        err = (float(self.yaw_ref(min(t, self.t_end))) - yaw + math.pi) % (2 * math.pi) - math.pi
+        err_v = (float(self.yaw_ref(t, 1)) if t <= self.t_end else 0.0) - rate
+        k = int(np.clip(np.searchsorted(self.load_t, t) - 1, 0, len(self.load_t) - 1))
+        out = np.zeros(BODY)
+        for corners, j in ((self.left_corners[k], self.hip_yaw[0]), (self.right_corners[k], self.hip_yaw[1])):
+            if corners >= self.config["pd"]["min_loaded_points"]:
+                out[j] -= self.heading * (self.kp[j] * err + self.kd[j] * err_v)
         return out
 
     def _start_state(self):
@@ -342,8 +509,11 @@ class PlanFollower:
         return float(self.data.time) - self.hold_s
 
     def torques(self):
-        """Feedforward + joint feedback for the body; cupped (then opening) fingers."""
+        """Feedforward + joint feedback for the body (whole-body balance once the finish takes
+        over); the right fingers hold the shot (with the plan's push, or cupped), then open."""
         t = self.plan_time()
+        if self.t_balance is not None and self.finish_report is None and t >= self.t_balance:
+            self._begin_balance(t)
         q, dq = self.kin.get_actuated_q_dq()
         target, speed = self.fingers_held.copy(), np.zeros(self.model.nu)
         if t < 0.0:
@@ -364,16 +534,24 @@ class PlanFollower:
                 self.ctrl.release_command_time_s = float(self.data.time)
             blend, _ = min_jerk(opening / self.config["release"]["finger_open_s"])
             target[BODY:] = (1 - blend) * self.fingers_held[BODY:] + blend * self.fingers_open[BODY:]
+        pushing = self.grip and 0.0 <= t and opening < 0.0 and not self.ctrl.released
+        if pushing:                                   # the plan's push, about the angles that touch the shot
+            target[BODY:] = self.fingers_touch[BODY:]
         tau = self.kp * (target - q) + self.kd * (speed - dq)
-        if self.mode == "tsid":
+        if pushing:
+            tau += self._grip_torques(t)
+        if self.mode == "tsid" or self.finish_report is not None:
             if self._held is None or self._steps % self.control_every == 0:
                 self._held = self.tracker.torques(t)
             self._steps += 1
             tau[:BODY] = self._held
             return tau
         tau[:BODY] += ff
-        if self.balance and 0.0 <= t <= self.t_end:
-            tau[:BODY] += self._balance_torques(t)
+        if 0.0 <= t and (t <= self.t_end or self.hold_balance):
+            if self.balance:
+                tau[:BODY] += self._balance_torques(t)
+            if self.heading:
+                tau[:BODY] += self._heading_torques(t)
         return tau
 
     def run(self, after_s=None, until_landing=True, max_s=None):
@@ -430,6 +608,8 @@ class PlanFollower:
             names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
             worst = np.argsort(-err.max(axis=0))[:5]
             out["tracking_error_rad"] = {names[j]: round(float(err[:, j].max()), 3) for j in worst}
+        if self.finish_report is not None:
+            out["finish"] = self.finish_report
         out["lowest_pelvis_m"] = round(min(pelvis_z), 3) if pelvis_z else None
         out["fell"] = bool(pelvis_z) and min(pelvis_z) < judging["fallen_pelvis_height_m"]
         out["feet_max_radius_m"] = round(max(feet_r), 3) if feet_r else None

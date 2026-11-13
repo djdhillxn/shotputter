@@ -191,6 +191,24 @@ def validate_config(config):
         raise ValueError("start_pose.planted_foot_xy_m must be [x, y]")
     if pose["other_foot"] not in ("free", "toe"):
         raise ValueError("start_pose.other_foot must be free or toe")
+    spot, facing = pose["other_foot_xy_m"], pose["other_foot_heading_deg"]
+    if (spot is None) != (facing is None):
+        raise ValueError("start_pose.other_foot_xy_m and other_foot_heading_deg go together (both null or both set)")
+    if spot is not None:
+        if not isinstance(spot, (list, tuple)) or len(spot) != 2:
+            raise ValueError("start_pose.other_foot_xy_m must be [x, y] or null")
+        for value in (*spot, facing):
+            _number(value, "start_pose.other_foot_xy_m / other_foot_heading_deg")
+        if pose["planted_foot"] == "none" or not solve["on"]:
+            raise ValueError("start_pose.other_foot_xy_m places the other foot through the balance solve: it needs "
+                             "a planted_foot and balance_solve.on true")
+    if solve["pelvis_heading_deg"] is not None:
+        _number(solve["pelvis_heading_deg"], "balance_solve.pelvis_heading_deg")
+    tilt = solve["max_trunk_tilt_deg"]
+    if tilt is not None:
+        _number(tilt, "balance_solve.max_trunk_tilt_deg")
+        if not 0 < tilt < 90:
+            raise ValueError("balance_solve.max_trunk_tilt_deg must be between 0 and 90 (degrees from upright) or null")
     if pose["pelvis_placement"]["lower_onto"] not in ("auto", "left", "right", "lowest", "none"):
         raise ValueError("start_pose.pelvis_placement.lower_onto must be auto, left, right, lowest, or none")
     run = config["run"]

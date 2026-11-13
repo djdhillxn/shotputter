@@ -41,6 +41,8 @@ LEG_INDICES = np.arange(12)
 HEEL_UP_RAD = np.radians(0.5)      # above this heel lift a foot is treated as on its toe edge
 HEEL_FULL_RAD = np.radians(3.0)    # load fully at the toe edge from this heel lift on
 HORIZONTAL_FORCE_WEIGHT = 0.01     # feedforward cost on foot shear (N^2) vs CoP moments (Nm^2)
+CONTACT_WEIGHTS = {"placement": 300.0, "yaw": 100.0, "height": 300.0, "flat": 100.0}   # solve() with the feet
+                                   # held at given spots (contact keyframes, the playback's finish)
 # Cradle tilt: world 'up' in the wrist-yaw link frame. A perfectly level palm lets the
 # free 7.26 kg ball roll at 2-3 deg of wobble (the 1 Nm fingers cannot grip it), so
 # the palm is tipped ~11 deg toward the finger wall (-x) and ~11 deg toward the side
@@ -616,7 +618,7 @@ class StanceSolver:
         by a smooth move; continuation keeps the branch the robot is actually on.
         Returns (StanceSolution, palm_tilt_deg).
         """
-        weights = {"placement": 300.0, "yaw": 100.0, "height": 300.0, "flat": 100.0}
+        weights = dict(CONTACT_WEIGHTS)
         weights.update(solve_options.pop("weights", None) or {})
         self.apply(previous)
         if feet_previous is None:
