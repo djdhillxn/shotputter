@@ -7,7 +7,9 @@ and look at it, list its knots, and write one knot as a keyframe pose file.
 The robot starts in the plan's start stance with the free shot settled in its hand, holds still
 for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
 the planned angles and speeds. The right fingers open at the planned release and the shot leaves
-the hand by itself. Nothing holds or launches the shot; the simulator decides. Every number
+the hand by itself. Nothing holds or launches the shot; the simulator decides. Once it lands, its
+mark is recorded and it is left at rest there, so the robot's finish keeps running (after_s after
+the plan ends) without a bouncing shot tripping the contact check. Every number
 (timing, gains, the tracker, what counts as landed or fallen, pictures) is in
 configs/throw/playback.yaml; the plan's own model (scene, start keyframe, sole points) comes from
 the run's config.yaml.
@@ -383,7 +385,6 @@ class PlanFollower:
         frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
         landing, error = None, None
         stop = self.hold_s + self.t_end + after_s
-        radius = self.ctrl.shot_contact.radius_m
         step = 0
         while d.time < max_s:
             try:
@@ -403,8 +404,9 @@ class PlanFollower:
                 if 0.0 <= t <= self.t_end:
                     q, _ = kin.get_actuated_q_dq()
                     tracking.append(np.abs(q[:BODY] - self.ref(t)))
-            if self.ctrl.released and landing is None and shot[2] <= radius + judging["landing_height_m"]:
+            if self.ctrl.released and landing is None and self._landing(shot):
                 landing = shot[:2].copy()
+                self._rest_shot(landing)
             if d.time >= stop and (landing is not None or not until_landing or not self.ctrl.released):
                 break
         rel = self.ctrl.release_state
@@ -434,6 +436,23 @@ class PlanFollower:
         out["feet_inside_circle"] = bool(feet_r) and max(feet_r) <= self.circle_r
         self.frames, self.times, self.shot_path = np.array(frames), np.array(times), np.array(shot_path)
         return out
+
+    def _landing(self, shot):
+        """Whether the released shot lands now: its centre is within judging.landing_height_m of
+        resting on the floor, or the next step would sink it into the floor deeper than the
+        contact check allows (a fast landing, which that check would reject)."""
+        contact = self.ctrl.shot_contact
+        if shot[2] <= contact.radius_m + self.config["judging"]["landing_height_m"]:
+            return True
+        _, vel = self.kin.get_shot_state()
+        return shot[2] + vel[2] * self.model.opt.timestep < contact.radius_m - contact.settings["max_penetration_m"]
+
+    def _rest_shot(self, xy):
+        """Leave the landed shot at rest at its mark: the throw is measured, and a bouncing or
+        rolling shot would only trip the contact check, so the robot's finish can run on."""
+        a = self.kin.shot_dof_adr
+        self.data.qvel[a:a + 6] = 0.0
+        self.ctrl.shot_contact.park(xy)
 
     def _foot_reach(self, geom):
         world = world_vertices(self.model, self.data, geom)

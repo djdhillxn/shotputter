@@ -9,7 +9,9 @@ The robot is MuJoCo's own model with contacts switched off in the equations of m
 hand forces are decision variables instead, so the solver chooses them. Time has three segments
 with free time steps, "turn" (start stance to the turned keyframe), "strike" (to release) and
 "follow" (after release); knots k = 0..N, release at knot r. The shot rides in the hand's cradle
-for k < r and flies ballistically from k = r.
+for k < r and flies ballistically from k = r. Keyframes (pose files) pull the plan toward human
+poses at the segment ends: start, end_of_turn, release and end (k = 0, N_1, r, N), the start one
+always, the others as the config lists them.
 
   variables   x_k    = [pelvis x, y, z, yaw, pitch, roll, 27 body joint angles]   (k = 0..N)
               tau_k  = 27 joint torques                                          (k < N)
@@ -19,9 +21,12 @@ for k < r and flies ballistically from k = r.
                        static end stance (tau, f) at x_N
 
   minimize    -D + s sum_j |x_kj - xhat_j|^2_Wj + w_tau mean_k |tau_k/tau_max|^2
+              + w_E sum_k dt_k |tau_k/tau_max|^2
               + w_dtau sum_k |d(tau/tau_max)|^2 + w_df sum_k |d(f/mg)|^2 + w_v |qdot_N/qdot_max|^2
               D = |p_land| - R (distance past the rim); the release state is the shot at knot r,
-              moving with a backward difference over the last three carried knots
+              moving with a backward difference over the last three carried knots. That is
+              objective.kind max_distance; target_distance drops -D and adds |D - D*| <= delta to
+              the constraints: reach a given distance with the least effort (Kim 2011)
 
   subject to  M(q) a + c(q, v) - passive + J_s^T F_h - sum_c J_c^T f_c = [0_6; tau]    (mj_inverse)
               m_s (p_s'' - g) = F_h = R_hand sum_i lam_i n_i,  0 <= lam_i <= cap_i,  lam_palm >= lam_min
@@ -70,13 +75,16 @@ from .configuration import (OPTIMIZATION_YAML, PLAYBACK_YAML, dump_yaml, load_op
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .stance import StanceSolver
-from .utils import azimuth_deg, descends, elevation_deg, euler_to_quat, quat_to_euler
+from .utils import azimuth_deg, descends, elevation_deg, euler_to_quat, heading, quat_to_euler
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
 NX = 6 + BODY             # pose coordinates per knot: pelvis x, y, z, yaw, pitch, roll and the 27 joints
 POINT_NAMES = ("toe+y", "toe-y", "heel+y", "heel-y", "ball")    # the sole points a config may use
-KEYFRAME_KNOTS = ("start", "end_of_turn", "release")             # where this version's keyframes sit
+SEGMENTS = ("turn", "strike", "follow")                          # the three segments of knot intervals
+KEYFRAME_KNOTS = ("start", "end_of_turn", "release", "end")      # the segment ends: k = 0, N_1, r, N
+KEYFRAME_KEYS = ("file", "knot", "weight", "joint_scale", "placement")   # of one keyframe; the first three needed
+OBJECTIVE_KINDS = ("max_distance", "target_distance")           # objective.kind
 # Everything else (knots, bounds, margins, weights, rounds, solver options, files) is in
 # configs/throw/optimization.yaml.
 
@@ -88,14 +96,32 @@ def default_config():
 
 def check_config(config):
     """Reject a config this version of the optimizer cannot solve as written."""
-    knots = tuple(kf["knot"] for kf in config["keyframes"])
-    if knots != KEYFRAME_KNOTS:
-        raise ValueError(f"keyframes: this optimizer needs them at {list(KEYFRAME_KNOTS)}, in order, not {list(knots)}")
+    knots = [kf.get("knot") for kf in config["keyframes"]]
+    order = [KEYFRAME_KNOTS.index(k) for k in knots if k in KEYFRAME_KNOTS]
+    if (len([k for k in knots if k != "end"]) < 2 or knots[0] != "start" or len(order) != len(knots)
+            or order != sorted(set(order))):
+        raise ValueError(f"keyframes: at most one at each of {list(KEYFRAME_KNOTS)}, in this order, the first at "
+                         f"start, and two or more besides one at end (the initial guess follows the path through "
+                         f"them); not {knots}")
+    for kf in config["keyframes"]:
+        problems = ([f"unknown key {key!r}" for key in kf if key not in KEYFRAME_KEYS]
+                    + [f"no {key!r}" for key in KEYFRAME_KEYS[:3] if key not in kf])
+        if kf.get("placement", "pulled") not in ("pulled", "free"):
+            problems.append(f"placement is pulled or free, not {kf['placement']!r}")
+        if problems:
+            raise ValueError(f"keyframes: {kf.get('file', kf)}: " + ", ".join(problems))
     points = list(config["feet"]["points"])
     if len(set(points)) != len(points) or not set(POINT_NAMES[:4]) <= set(points) <= set(POINT_NAMES):
         raise ValueError(f"feet.points: the four corners {list(POINT_NAMES[:4])} and optionally 'ball', each once")
-    if config["objective"]["kind"] != "max_distance":
-        raise ValueError(f"objective.kind {config['objective']['kind']!r}: only max_distance is implemented")
+    objective = config["objective"]
+    if objective["kind"] not in OBJECTIVE_KINDS:
+        raise ValueError(f"objective.kind {objective['kind']!r}: one of {list(OBJECTIVE_KINDS)}")
+    if objective["kind"] == "target_distance":
+        target, tolerance = objective.get("target_distance_m"), objective.get("target_tolerance_m")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (target, tolerance)) \
+                or target <= 0 or tolerance < 0:
+            raise ValueError("objective: target_distance needs target_distance_m > 0 (m past the rim) and "
+                             f"target_tolerance_m >= 0, not {target!r} and {tolerance!r}")
     return config
 
 
@@ -448,8 +474,10 @@ class ThrowProblem:
         self.mu = config["feet"]["friction"]
         self.limit_r2 = (model.circle_r - config["rules"]["circle_margin_m"]) ** 2
         self.tan_sector = math.tan(math.radians(config["rules"]["sector_half_angle_deg"]))
+        self.kind = config["objective"]["kind"]
+        self.w_integral = config["objective"].get("torque_integral", 0.0)    # 0 in configs that predate it
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
-        at = {"start": 0, "end_of_turn": self.na, "release": self.r}
+        at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
         self.keyframe_knots = tuple(at[kf["knot"]] for kf in config["keyframes"])
         self._prior_weights()
         self._margin_rows()
@@ -458,6 +486,7 @@ class ThrowProblem:
         self.set_round(config["rounds"][0])
         self.iterations = 0
         self.log = []
+        self.on_iteration = None         # solve() may set it: called with (iteration, infeasibility)
 
     # --------------------------------------------------------------------- variable layout
     def ix(self, k):
@@ -513,14 +542,21 @@ class ThrowProblem:
     # -------------------------------------------------------------------------- bounds
     def _prior_weights(self):
         """Per keyframe, the diagonal of its pull W_j: the per-coordinate pattern times its weight,
-        times joint_scale for the joints listed (the release keyframe's hand is only a rough guess)."""
+        times joint_scale for the joints listed (the release keyframe's hand is only a rough guess).
+        With placement free, nothing on the pelvis x, y and yaw: the pull then ignores where the
+        robot stands and which way it faces (pitch and roll are about the yawed axes, so they do not
+        change when the whole robot turns), and only the pose itself counts."""
         pull = self.cfg["objective"]["keyframe_pull"]
         pattern = np.r_[np.full(3, pull["pelvis_position"]), np.full(3, pull["pelvis_orientation"]),
                         np.full(BODY, pull["joints"])]
         self.prior_w = []
         for kf in self.cfg["keyframes"]:
             vec = pattern * kf["weight"]
+            if kf.get("placement", "pulled") == "free":
+                vec[[0, 1, 3]] = 0.0
             for name, factor in (kf.get("joint_scale") or {}).items():
+                if name not in self.tm.names:
+                    raise ValueError(f"keyframes: {kf['file']}: joint_scale names {name!r}, not a body joint")
                 vec[6 + self.tm.names.index(name)] *= factor
             self.prior_w.append(vec)
 
@@ -718,8 +754,13 @@ class ThrowProblem:
             np.r_[np.zeros(NX + 2 * self.nc), np.full(nm, np.inf)], lc, pattern)
         lc = self._release_columns()
         nrow = 2 + self.n_sep * self.nw
-        add("release", r, np.r_[-np.inf, -np.inf, np.zeros(nrow - 2)], np.r_[0.0, 0.0, np.full(nrow - 2, np.inf)],
-            lc, [(row, i) for row in range(nrow) for i in range(len(lc))])
+        lo, hi = np.r_[-np.inf, -np.inf, np.zeros(nrow - 2)], np.r_[0.0, 0.0, np.full(nrow - 2, np.inf)]
+        pattern = [(row, i) for row in range(nrow) for i in range(len(lc))]
+        if self.kind == "target_distance":          # D itself, from the release state (3 knots, strike step)
+            target, tolerance = self.cfg["objective"]["target_distance_m"], self.cfg["objective"]["target_tolerance_m"]
+            lo, hi = np.r_[lo, target - tolerance], np.r_[hi, target + tolerance]
+            pattern += [(nrow, i) for i in range(3 * NX + 1)]
+        add("release", r, lo, hi, lc, pattern)
         lc = np.r_[self.ix(N - 1), self.ix(N), self.idt(2)]
         add("final", N, [-np.inf], [self.cfg["finish"]["max_com_speed_m_s"] ** 2], lc, [(0, i) for i in range(len(lc))])
         self.cl, self.cu = np.array(self.cl, dtype=float), np.array(self.cu, dtype=float)
@@ -1132,6 +1173,8 @@ class ThrowProblem:
             ball = rel["pos"] + rel["vel"] * t + 0.5 * tm.gravity * t ** 2
             rel_wrist = d.xmat[tm.wrist].reshape(3, 3).T @ (ball - tm.shot_point(d))
             out.extend(tm.normals @ rel_wrist)
+        if self.kind == "target_distance":
+            out.append(rel["distance"])
         return np.array(out)
 
     def _release_block(self, z, want_jac):
@@ -1248,9 +1291,15 @@ class ThrowProblem:
                 + w["force_rate"] * float(np.sum((F[1:] - F[:-1]) ** 2)))
         vN = (X[self.N, 6:] - X[self.N - 1, 6:]) / dt[2] / self.tm.v_max
         final = w["final_joint_speed"] * float(vN @ vN)
+        integral = self.w_integral * self.torque_integral(T, dt)
         dist = self.release(X, dt)["distance"]
+        reach = -dist if self.kind == "max_distance" else 0.0    # a target is a constraint instead
         return {"distance": dist, "prior": prior, "effort": effort, "rate": rate, "final": final,
-                "total": -dist + prior + effort + rate + final}
+                "torque_integral": integral, "total": reach + prior + effort + rate + final + integral}
+
+    def torque_integral(self, T, dt):
+        """sum over knots of dt_k sum_j (tau_kj / tau_max_j)^2, in s: the effort over time."""
+        return float(dt[self.seg] @ np.sum(T ** 2, axis=1))
 
     def objective(self, z):
         return self.objective_terms(z)["total"]
@@ -1266,6 +1315,11 @@ class ThrowProblem:
         dT = T[1:] - T[:-1]
         gT[1:] += 2 * w["torque_rate"] * dT
         gT[:-1] -= 2 * w["torque_rate"] * dT
+        if self.w_integral:
+            gT += 2 * self.w_integral * dt[self.seg][:, None] * T
+            squares = np.sum(T ** 2, axis=1)
+            for segment in range(3):
+                grad[self.idt(segment)] += self.w_integral * squares[self.seg == segment].sum() * self.dt_unit
         grad[it0:it0 + self.N * BODY] += gT.ravel()
         dF = F[1:] - F[:-1]
         gF = np.zeros_like(F)
@@ -1277,11 +1331,12 @@ class ThrowProblem:
         grad[self.ix(self.N)[6:]] += coef
         grad[self.ix(self.N - 1)[6:]] -= coef
         grad[self.idt(2)] += -2 * w["final_joint_speed"] * float(vN @ vN) / dt[2] * self.dt_unit
-        base = self.release(X, dt)["distance"]
-        for i in self._release_columns()[:3 * NX + 2]:
-            z2 = z.copy()
-            z2[i] += self.fd
-            grad[i] -= (self.release(*self._x_dt(z2))["distance"] - base) / self.fd
+        if self.kind == "max_distance":
+            base = self.release(X, dt)["distance"]
+            for i in self._release_columns()[:3 * NX + 2]:
+                z2 = z.copy()
+                z2[i] += self.fd
+                grad[i] -= (self.release(*self._x_dt(z2))["distance"] - base) / self.fd
         return grad
 
     def constraints(self, z):
@@ -1297,9 +1352,8 @@ class ThrowProblem:
                      regularization_size, alpha_du, alpha_pr, ls_trials):
         self.iterations = iter_count
         self.log.append((iter_count, obj_value, inf_pr, inf_du))
-        if iter_count % 10 == 0:
-            print(f"    iter {iter_count:4d}  objective {obj_value:9.4f}  infeasibility {inf_pr:9.2e}  "
-                  f"dual {inf_du:9.2e}", flush=True)
+        if self.on_iteration is not None:
+            self.on_iteration(iter_count, obj_value, inf_pr)
         return True
 
     def violations(self, z):
@@ -1318,6 +1372,8 @@ class ThrowProblem:
                 _, _, spec = self._feet_columns(b["k"])
                 for row, (kind, _) in enumerate(spec):
                     out[f"feet {kind}"] = max(out.get(f"feet {kind}", 0.0), float(v[row]))
+            elif name == "release" and self.kind == "target_distance":     # its last row is the target
+                out["release"], out["target distance"] = float(v[:-1].max()), float(v[-1])
             else:
                 out[name] = max(out.get(name, 0.0), float(v.max()) if len(v) else 0.0)
         return out
@@ -1325,35 +1381,62 @@ class ThrowProblem:
 
 # ---------------------------------------------------------------------------- initial guess
 def initial_guess(problem, durations=None):
-    """The keyframe path (src.dynamics.KeyframePath: joints on a cubic spline, left foot flat and
-    pivoting between its keyframe spots) on the knots, then coasting after release; forces from a
-    least-squares fit of each knot's base wrench; torques from the joint rows."""
+    """The keyframe path (src.dynamics.KeyframePath: joints on a cubic spline through the
+    keyframes, left foot flat and pivoting between its keyframe spots) on the knots: each keyframe
+    at its knot, the knots between two keyframes evenly along the path between them. A keyframe at
+    the end is not on the path: after the path's last keyframe the joints move to its pose on a
+    cubic in time that starts at the path's speed and arrives at rest, the left foot sliding to
+    its spot if it must; without one they coast to a stop. Forces from a least-squares fit of each
+    knot's base wrench; torques from the joint rows."""
     tm, guess = problem.tm, problem.cfg["initial_guess"]
     durations = durations or guess["starts"][0]
     decay = guess["follow_decay_s"]
-    na, nb, nf, N, r = problem.na, problem.nb, problem.nf, problem.N, problem.r
+    N, keyframes = problem.N, problem.cfg["keyframes"]
+    finish = keyframes[-1]["knot"] == "end"
+    knots = problem.keyframe_knots[:-1] if finish else problem.keyframe_knots     # those on the path
+    counts = dict(zip(SEGMENTS, (problem.na, problem.nb, problem.nf)))
     data = mujoco.MjData(tm.sim)
     kin = H1Kinematics(tm.sim, data)
-    path = KeyframePath(tm.sim, data, kin, tm.keyframe_qpos)
+    path = KeyframePath(tm.sim, data, kin, tm.keyframe_qpos[:len(knots)])
     X = np.zeros((N + 1, NX))
-    for k in range(r + 1):
-        sk = k / na if k <= na else 1.0 + (k - na) / nb
-        X[k] = tm.pose(path.qpos(sk))
-    joints_r = path.joints(2.0)
-    speed = path.joints(2.0, 1) / durations["strike"]
-    foot = path.foot(2.0)
+    for k in range(knots[-1] + 1):
+        a = max(0, int(np.searchsorted(knots, k)) - 1)          # k lies between keyframes a and a + 1
+        X[k] = tm.pose(path.qpos(a + (k - knots[a]) / (knots[a + 1] - knots[a])))
     margin = problem.cfg["limits"]["joint_margin_rad"] + 1e-3
-    for j, k in enumerate(range(r + 1, N + 1), start=1):
-        t = j * durations["follow"] / nf
-        joints = np.clip(joints_r + speed * decay * (1 - math.exp(-t / decay)),
-                         tm.q_lo + margin, tm.q_hi - margin)
-        data.qpos[:] = path.template
-        data.qpos[tm.qadr] = joints
-        kin.ground_from_stance_foot("left", foot[:3], foot[3])
-        X[k] = tm.pose(data.qpos)
+    if knots[-1] < N:
+        s = float(path.length)                                   # the path's last keyframe
+        ends = [KEYFRAME_KNOTS.index(kf["knot"]) for kf in keyframes[len(knots) - 2:len(knots)]]
+        last = sum(durations[name] for name in SEGMENTS[ends[0]:ends[1]])    # its last piece, in s
+        joints_end, speed, foot = path.joints(s), path.joints(s, 1) / last, path.foot(s)
+        if finish:
+            span = sum(durations[name] for name in SEGMENTS[ends[1]:])        # to the end keyframe, in s
+            goal = tm.keyframe_qpos[-1]
+            data.qpos[:] = goal
+            mujoco.mj_kinematics(tm.sim, data)
+            body = kin.left_foot_body_id
+            turn = heading(data.xmat[body].reshape(3, 3)) - foot[3]
+            foot_goal = np.r_[data.xpos[body], foot[3] + math.remainder(turn, 2 * math.pi)]
+        for k in range(knots[-1] + 1, N + 1):
+            t, start = 0, knots[-1]                              # time since the path's last keyframe
+            for name in SEGMENTS[ends[1]:]:
+                t += (min(k, start + counts[name]) - start) * durations[name] / counts[name]
+                start += counts[name]
+                if start >= k:
+                    break
+            if finish:                                           # cubic Hermite: path speed -> at rest
+                u = t / span
+                joints = (joints_end + speed * span * (u - 2 * u ** 2 + u ** 3)
+                          + (goal[tm.qadr] - joints_end) * (3 * u ** 2 - 2 * u ** 3))
+                spot = foot + (foot_goal - foot) * (3 * u ** 2 - 2 * u ** 3)
+            else:
+                joints, spot = joints_end + speed * decay * (1 - math.exp(-t / decay)), foot
+            data.qpos[:] = path.template
+            data.qpos[tm.qadr] = np.clip(joints, tm.q_lo + margin, tm.q_hi - margin)
+            kin.ground_from_stance_foot("left", spot[:3], spot[3])
+            X[k] = tm.pose(data.qpos)
     X[:, 3] = np.unwrap(X[:, 3])
     X[:, 6:] = np.clip(X[:, 6:], tm.q_lo + margin, tm.q_hi - margin)
-    dt = np.array([durations["turn"] / na, durations["strike"] / nb, durations["follow"] / nf])
+    dt = np.array([durations[name] / counts[name] for name in SEGMENTS])
     z = np.zeros(problem.n)
     z[problem.off["x"]:problem.off["x"] + (N + 1) * NX] = X.ravel()
     z[problem.off["dt"]:problem.off["dt"] + 3] = dt / problem.dt_unit
@@ -1451,11 +1534,15 @@ def _fit_forces(problem, z, X, T, F, L, hold, dt, P, k):
 
 
 # ---------------------------------------------------------------------------------- solving
-def solve(problem, z0, rounds=None, log_file=None, verbose=True):
-    """Continuation over the settings' rounds; each round warm-starts IPOPT from the last."""
+def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
+    """Continuation over the settings' rounds; each round warm-starts IPOPT from the last.
+    say(text) reports the start and end of each round (None: nothing). step(round, iteration,
+    distance, objective, infeasibility), if given, is called at every IPOPT iteration with the
+    current iterate's distance past the rim; rounds count from 1 (the progress bars of optimize)."""
     import cyipopt
     rounds = rounds or problem.cfg["rounds"]
     options = problem.cfg["solver"]
+    say = say or (lambda text: None)
     z, mult, info = z0.copy(), None, None
     history = []
     for i, rnd in enumerate(rounds):
@@ -1470,9 +1557,13 @@ def solve(problem, z0, rounds=None, log_file=None, verbose=True):
         if mult is not None:                         # start from the previous round's solution
             for key, value in options["warm_start"].items():
                 nlp.add_option(key, value)
-        if verbose:
-            print(f"  round {i + 1}/{len(rounds)}: keyframe pull x{rnd['keyframe_scale']}, "
-                  f"complementarity {rnd['complementarity']:.0e}, slip {rnd['slip']:.0e}", flush=True)
+        if step is not None:
+            def report(iteration, objective, infeasibility, nlp=nlp, number=i + 1):
+                x = nlp.get_current_iterate(scaled=False)["x"]
+                step(number, iteration, problem.release(*problem._x_dt(x))["distance"], objective, infeasibility)
+            problem.on_iteration = report
+        say(f"round {i + 1}/{len(rounds)}: keyframe pull x{rnd['keyframe_scale']}, "
+            f"complementarity {rnd['complementarity']:.0e}, slip {rnd['slip']:.0e}")
         start = time.time()
         if mult is None:
             z, info = nlp.solve(z)
@@ -1484,9 +1575,9 @@ def solve(problem, z0, rounds=None, log_file=None, verbose=True):
                         "message": info["status_msg"].decode() if isinstance(info["status_msg"], bytes) else str(info["status_msg"]),
                         "iterations": problem.iterations, "seconds": round(time.time() - start, 1),
                         "distance_m": round(terms["distance"], 4), "objective": round(terms["total"], 5)})
-        if verbose:
-            print(f"  round {i + 1}: {history[-1]['message']}  distance {terms['distance']:.3f} m  "
-                  f"({history[-1]['seconds']} s)", flush=True)
+        say(f"round {i + 1}: {history[-1]['message']}  distance {terms['distance']:.3f} m  "
+            f"({history[-1]['iterations']} iterations, {history[-1]['seconds']} s)")
+    problem.on_iteration = None
     return z, info, history
 
 
@@ -1513,6 +1604,15 @@ def summarize(problem, z):
         left = "".join(marks[c] if loaded[k, c] else "." for c in range(problem.per_foot))
         right = "".join(marks[c] if loaded[k, problem.per_foot + c] else "." for c in range(problem.per_foot))
         phases.append(f"{t[k]:.3f}s L[{left}] R[{right}]")
+    gaps = []                            # how far the plan is from each keyframe at its knot
+    for kf, k, xh in zip(problem.cfg["keyframes"], problem.keyframe_knots, problem.keyframe_x):
+        joint_deg = np.degrees(np.abs(X[k, 6:] - xh[6:]))
+        gaps.append({"file": kf["file"], "knot": kf["knot"], "k": k,
+                     "pelvis_xy_m": round(float(np.linalg.norm(X[k, :2] - xh[:2])), 3),
+                     "pelvis_height_m": round(float(X[k, 2] - xh[2]), 3),
+                     "joints_rms_deg": round(float(np.sqrt(np.mean(joint_deg ** 2))), 1),
+                     "largest_joint_gaps_deg": {names[j]: round(float(joint_deg[j]), 1)
+                                                for j in np.argsort(-joint_deg)[:4]}})
     return {
         "durations_s": {"turn": round(dt[0] * problem.na, 4), "strike": round(dt[1] * problem.nb, 4),
                         "follow": round(dt[2] * problem.nf, 4), "release_time_s": round(float(t[problem.r]), 4)},
@@ -1523,11 +1623,15 @@ def summarize(problem, z):
                     "flight_s": round(rel["flight_s"], 3)},
         "landing": {"xy_m": np.round(land, 3).tolist(),
                     "sector_angle_deg": round(azimuth_deg(land), 2),
-                    "distance_past_rim_m": round(rel["distance"], 3)},
+                    "distance_past_rim_m": round(rel["distance"], 3),
+                    **({"target_distance_m": problem.cfg["objective"]["target_distance_m"]}
+                       if problem.kind == "target_distance" else {})},
+        "torque_integral_s": round(problem.torque_integral(T, dt), 4),    # the effort over time, unweighted
         "busiest_motors": {names[j]: round(float(tau_frac[j] / problem.tau_frac[j]), 3) for j in top},
         "fastest_joints": {names[j]: round(float(speed_frac[j]), 3) for j in np.argsort(-speed_frac)[:6]},
         "palm_force_n": [round(float(v), 1) for v in L[:, tm.palm] * tm.shot_weight],
         "feet_loaded_corners": phases[::max(1, problem.N // 18)],
+        "keyframe_gaps": gaps,
         "objective": {k: round(v, 5) for k, v in problem.objective_terms(z).items()},
         "violations": {k: float(f"{v:.3g}") for k, v in problem.violations(z).items()},
     }
@@ -1562,25 +1666,66 @@ def save_solution(problem, z, out_dir, extra=None):
 
 # ------------------------------------------------------------------------- several starts
 def _run_start(args):
-    """One start, in its own process: build the problem, guess, solve, save."""
-    index, durations, config, cradle, keyframe_qpos, out_dir = args
+    """One start, in its own process: build the problem, guess, solve, save. Its progress goes to
+    the main process through the queue, as (start, "line", text) and (start, "step", (round,
+    iteration, distance, infeasibility))."""
+    index, durations, config, cradle, keyframe_qpos, out_dir, queue = args
+    say = lambda text: queue.put((index, "line", f"[start {index}] {text}"))
+    step = lambda *values: queue.put((index, "step", values))
     model = ThrowModel(cradle, config, keyframe_qpos)
     problem = ThrowProblem(model, config)
     z0 = guess_from_plan(problem, durations["warm"]) if "warm" in durations else initial_guess(problem, durations)
     run_dir = Path(out_dir) / f"start_{index:02d}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[start {index}] {durations}: initial distance "
-          f"{problem.objective_terms(z0)['distance']:.3f} m", flush=True)
-    z, info, history = solve(problem, z0, log_file=str(run_dir / "ipopt"), verbose=True)
+    say(f"{durations}: initial distance {problem.objective_terms(z0)['distance']:.3f} m")
+    z, info, history = solve(problem, z0, log_file=str(run_dir / "ipopt"), say=say, step=step)
     summary = save_solution(problem, z, run_dir, {"start": index, "start_durations_s": durations,
                                                    "rounds": history})
-    print(f"[start {index}] done: {summary['landing']['distance_past_rim_m']} m, "
-          f"violations {summary['violations']}", flush=True)
+    worst = max(summary["violations"], key=summary["violations"].get)
+    say(f"done: {summary['landing']['distance_past_rim_m']} m past the rim, effort {summary['torque_integral_s']} s, "
+        f"largest violation {summary['violations'][worst]:.1e} ({worst}); {run_dir}")
+    queue.put((index, "done", summary["landing"]["distance_past_rim_m"]))
     return index, summary
 
 
+def _progress_bars(queue, futures, rounds, show_objective=False):
+    """While the starts run: one bar per start over the IPOPT iterations of all its rounds (a round
+    that converges early jumps to the next), with the round, the planned distance (and the
+    objective, when it is not just the distance) and the infeasibility; the starts' report lines
+    are printed above the bars. Without a terminal (output to a file) there are no bars, only the
+    lines."""
+    from queue import Empty
+    from tqdm import tqdm
+    before = np.cumsum([0] + [int(r["max_iter"]) for r in rounds])       # iterations before each round
+    bars = [tqdm(total=int(before[-1]), desc=f"start {i}", position=i, unit="it", smoothing=0.0,
+                 dynamic_ncols=True, disable=None) for i in range(len(futures))]
+    while True:
+        try:
+            index, kind, value = queue.get(timeout=0.5)
+        except Empty:
+            if all(f.done() for f in futures):
+                break
+            continue
+        bar = bars[index]
+        if kind == "line":
+            tqdm.write(value)
+        elif kind == "step":
+            number, iteration, distance, objective, infeasibility = value
+            shown = f", objective {objective:.4f}" if show_objective else ""
+            bar.set_postfix_str(f"round {number}/{len(rounds)}, {distance:.3f} m{shown}, "
+                                f"infeasibility {infeasibility:.1e}", refresh=False)
+            bar.update(int(before[number - 1]) + iteration - bar.n)
+        else:
+            bar.set_postfix_str(f"done, {value} m", refresh=False)
+            bar.update(bar.total - bar.n)
+    for bar in bars:
+        bar.close()
+
+
 def optimize(out_dir, starts=None, config=None, workers=None):
-    """Measure the cradle, then solve from several start timings in parallel; keep the best."""
+    """Measure the cradle, then solve from several start timings in parallel, with a progress bar
+    per start; keep the best."""
+    from multiprocessing import Manager
     config = check_config(config or default_config())
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1593,17 +1738,24 @@ def optimize(out_dir, starts=None, config=None, workers=None):
     workers = workers or min(len(jobs), max(1, (os.cpu_count() or 2) - 1))
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[var] = "1"        # the workers multiply many small matrices: threads only add overhead
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(_run_start, jobs))
-    def score(item):
+    with Manager() as manager, ProcessPoolExecutor(max_workers=workers) as pool:
+        queue = manager.Queue()
+        futures = [pool.submit(_run_start, job + (queue,)) for job in jobs]
+        _progress_bars(queue, futures, config["rounds"], show_objective=config["objective"]["kind"] != "max_distance")
+        results = [f.result() for f in futures]
+    def score(item):                 # feasible first; then the farthest, or for a target the least objective
         v = item[1]["violations"]
         ok = max(v.values()) < config["selection"]["max_violation"]
-        return (ok, item[1]["landing"]["distance_past_rim_m"])
+        if config["objective"]["kind"] == "max_distance":
+            return (ok, item[1]["landing"]["distance_past_rim_m"])
+        return (ok, -item[1]["objective"]["total"])
     best = max(results, key=score)
     (out_dir / "best.json").write_text(json.dumps({"best_start": best[0], "results": {
-        i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "violations": s["violations"]}
+        i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "objective": s["objective"]["total"],
+            "torque_integral_s": s["torque_integral_s"], "violations": s["violations"]}
         for i, s in results}}, indent=2))
-    print(f"Best: start {best[0]}, {best[1]['landing']['distance_past_rim_m']} m past the rim", flush=True)
+    print(f"Best: start {best[0]}, {best[1]['landing']['distance_past_rim_m']} m past the rim, "
+          f"objective {best[1]['objective']['total']}", flush=True)
     return results
 
 

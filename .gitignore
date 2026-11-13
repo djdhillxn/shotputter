@@ -3,3 +3,16 @@ __pycache__/
 .DS_Store
 .venv/
 docs/runs/
+
+
+# LaTeX Auxiliary Files
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
