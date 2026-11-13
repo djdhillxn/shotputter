@@ -1,0 +1,15 @@
+extends: with_the_finish_at_rest.yaml
+# A follow-through the robot can stop from. Every earlier run used all the follow-through time
+# it had (24 steps at the 40 ms cap) and braked into the end stance in its last 0.12 s, with
+# the capture point 1.6 cm from the edge of the feet; physics could not follow that and fell.
+time:
+  knots: {follow: 40}              # up to 1.6 s after the release (40 steps of 20-40 ms)
+finish:
+  rest_knots: 6                    # the last 0.24 s (at 40 ms) standing still on flat feet
+  capture_knots: 24                # the last ~1 s can always stop where it stands
+  capture_margin_m: 0.025          # the capture point at least this far inside the feet
+initial_guess:
+  starts:                          # a list is replaced whole; these fit 40 steps of 20-40 ms
+    - {turn: 0.6, strike: 0.3, follow: 1.4}
+    - {turn: 0.45, strike: 0.24, follow: 1.2}
+    - {turn: 0.75, strike: 0.34, follow: 1.6}

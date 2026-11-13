@@ -100,9 +100,12 @@ limits:
 feet:
   # Floor contact is free: every sole point may push (then it must touch the floor and not slide)
   # or not (then it may lift), so the solver decides when a foot is flat, on its toe, pivots or flies.
-  points: [toe+y, toe-y, heel+y, heel-y, ball]   # per foot, the set [C]: the four corners of the sole
-                                                 # and the ball (middle of the toe edge, to pivot on);
-                                                 # the four corners are required, the ball optional
+  points: [tip+y, tip-y, toe+y, toe-y, heel+y, heel-y, tip]   # per foot, the set [C] on the sole's
+                                   # outline: the ends of its front edge (tip), where the 81 mm width
+                                   # starts to taper toward it (toe), the back ends of the width
+                                   # (heel), and the middle of the front edge (tip, to pivot on). A
+                                   # raised heel stands on the front edge. tip+-y and heel+-y are
+                                   # required; toe+-y and tip optional.
   friction: 0.8                    # [mu] while moving (the simulator uses 1.2 for foot on floor)
   still_friction: 0.3              # [mu_s] at the held start and the end stance: MuJoCo's soft
                                    # friction gives sideways force only by creeping, so a still
@@ -110,12 +113,22 @@ feet:
   support_band: [0.8, 1.3]         # [kappa_lo, kappa_hi] the floor carries this share of the total
                                    # weight at every knot: no hops or launches (the simulator's soft
                                    # feet cannot reproduce abrupt load swings)
-  cop_margin_m:                    # each loaded foot's centre of pressure stays this far inside its
-    still: 0.015                   # [delta_s] sole, sideways and from the heel (a toe stance passes)
+  cop_margin_m:                    # each loaded foot's centre of pressure stays this far inside the
+    still: 0.015                   # [delta_s] outline of its points, from every edge but the front
+                                   # one (a stance on the tip edge passes)
     moving: 0.01                   # [delta_m]
   max_point_force:                 # bounds on each point's force, in units of the total weight [mg]
     horizontal: 2.0
     vertical: 3.0
+  lift_to_move:                    # a foot that carries no weight lifts before it moves: between two
+                                   # knots each of its points moves sideways at most s_0 + k_lift z (z
+                                   # its mean height over the step). Without it a swinging foot skims
+                                   # the floor at no load, and in the simulator the floor catches it.
+                                   # null: off (runs before 2026-11-13)
+    slide_m: 0.003                 # [s_0] per step, on the floor
+    per_height: 3.0                # [k_lift] per m of height: 2 cm up, 6 cm a step
+    exempt_share: 0.05             # [kappa_lift] a foot carrying this share of the weight may pivot
+                                   # on the floor (its loaded points still may not slip)
 
 hand:
   # The shot rides in a cradle of hand surfaces, measured from the start keyframe's physical hold:
@@ -152,6 +165,27 @@ release:
 finish:
   max_com_speed_m_s: 0.3           # [v_end] horizontal centre-of-mass speed over the last step: the
                                    # follow-through ends nearly at rest, in a static stance
+  # The end stance [x_N] can be held still (with its own torques and floor forces), but the motion
+  # may still arrive in it moving, or on one foot's toe. These make it arrive at rest on two flat
+  # feet; null is off.
+  max_speed:                       # [qdot_end] each coordinate's speed over the last step
+    pelvis_m_s: null               #   pelvis x, y, z
+    pelvis_rad_s: null             #   pelvis yaw, pitch, roll
+    joints_rad_s: null             #   every body joint (never above its URDF speed)
+  max_sole_height_m: null          # [z_end] every sole point at most this high at x_N: both feet flat
+  cop_margin_m: null               # [delta_end] each loaded foot's centre of pressure this far inside
+                                   # its sole at x_N, from every edge; null: delta_s, from every edge
+                                   # but the front one, as at the start
+  rest_knots: 1                    # [N_rest] max_com_speed_m_s, max_speed and max_sole_height_m hold
+                                   # over the last this many knots: the plan stands still that long
+                                   # before it ends (1: the last step only)
+  # Being at rest at the end is not enough: a follow-through that rushes into the end stance and
+  # brakes at the last moment cannot be followed. Over its last capture_knots knots the robot can
+  # always stop where it stands: its capture point [p_cap = c + cdot sqrt(z_c / g)] (the CoM c
+  # plus its velocity times sqrt(CoM height / g): where the CoM would come to rest) stays on the
+  # floor contact of its feet, each sole's outline shrunk by capture_margin_m.
+  capture_knots: 0                 # [N_cap] 0: off
+  capture_margin_m: null           # [delta_cap] less than 0.04 (the sole is 81 mm wide)
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):

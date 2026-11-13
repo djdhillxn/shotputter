@@ -1,0 +1,5 @@
+extends: with_the_finish.yaml
+finish:                        # the follow-through arrives at rest on two flat feet (see optimization.yaml)
+  max_speed: {pelvis_m_s: 0.05, pelvis_rad_s: 0.1, joints_rad_s: 0.1}
+  max_sole_height_m: 0.002
+  cop_margin_m: 0.025          # the sole is 81 mm wide: the centre of pressure stays in its middle 31 mm

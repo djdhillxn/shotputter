@@ -10,8 +10,10 @@
 #
 #  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
 #  then follows the plan in full MuJoCo physics (contacts, friction; nothing holds the shot): the
-#  planned torques plus feedback. The right fingers open at the planned release and the simulator
-#  decides when the shot leaves the hand. Each play writes the config it used to RUN_DIR/playback.yaml.
+#  planned torques plus feedback. The right fingers push the shot as planned (grip) and open at the
+#  planned release; the simulator decides when the shot leaves the hand. When the plan ends the
+#  robot balances into its end stance (finish). Each play writes the config it used to
+#  RUN_DIR/playback.yaml.
 
 hold_s: 0.4                        # stand still in the start stance this long before the plan starts
 after_s: 0.6                       # keep simulating this long after the plan ends (and until the
@@ -22,19 +24,52 @@ release:
   finger_open_s: 0.08              # the right fingers open over this long (quintic blend)
   open_lead_s: 0.0                 # start opening this much before the planned release time
 
+grip:
+  fingers: plan_forces             # while the plan carries the shot, its right fingers and thumb:
+                                   # plan_forces: push it as the plan has them push it (its cradle
+                                   #   forces, as motor torques J^T f), with their PD gains about the
+                                   #   angles at which they touch it in the measured hold (cradle.json),
+                                   #   as the plan's hand has them
+                                   # cupped_pose: PD toward the cupped grip; its squeeze rolls the shot
+                                   #   out of the plan's cradle and the hand loses it (plays recorded
+                                   #   before 2026-11-13)
+
 tracker: pd                        # pd:   planned torques + joint PD + CoM feedback at the ankles
                                    #       (transfers the plans best so far)
                                    # tsid: whole-body inverse dynamics around the plan (holds a
                                    #       stance perfectly, still loses dynamic motions)
 
+finish:
+  # How the robot comes to rest once the plan ends.
+  mode: balance                    # balance: whole-body balance (the tsid settings below) moves the
+                                   #   robot into the end stance solved again for where its feet
+                                   #   actually are (StanceSolver: both feet flat on their spots, the
+                                   #   plan's last upper body, the CoM over left_share), easing in over
+                                   #   ease_s, and holds it. Joint angles alone cannot stand: on feet a
+                                   #   few cm off the plan's, the plan's last angles put the robot on
+                                   #   the edges of its feet
+                                   # hold: keep the plan's last joint angles with its static torques
+                                   #   and the pd feedback (plays recorded before 2026-11-13)
+  before_end_s: 0.0                # take over this long before the plan ends (in its at-rest knots)
+  ease_s: 1.0                      # move into the re-solved stance over this long
+  left_share: 0.5                  # share of the weight on the left foot in that stance
+  max_trunk_tilt_deg: 15.0         # pelvis and torso within this of upright in it
+
 pd:
   # The joint PD gains are the controller's (joint_gains in configs/controller/default.json),
-  # times gain_scale. After the plan ends the robot holds the plan's end stance with its static
-  # torques.
-  gain_scale: 1.0
+  # times gain_scale. With finish.mode hold, after the plan ends the robot holds the plan's end
+  # stance with its static torques.
+  gain_scale: 2.0                  # (earlier plays used 1.0; the body turned 20 deg less than planned)
   com_feedback: true               # push the CoM back toward the plan's through the ankles of the
                                    # loaded feet, with the controller's balance gains
                                    # (standing_sagittal, ankle_roll), while the plan runs
+  heading_feedback: 1.0            # turn the pelvis back toward the plan's heading through the hip
+                                   # yaw of each loaded foot, with this times that joint's own gains
+                                   # (0: off; joint feedback alone cannot see the body turn too little)
+  hold_balance: true               # with finish.mode hold: keep doing both after it ends, toward the
+                                   # plan's last CoM and heading, at rest (false: the end stance is
+                                   # held by the PD and its static torques alone; plays recorded
+                                   # before 2026-11-12 ran that way)
   loaded_point_n: 20.0             # a sole point the plan loads above this counts as loaded
   min_loaded_points: 3             # a foot with fewer loaded points is on an edge: no CoM feedback
 
