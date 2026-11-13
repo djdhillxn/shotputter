@@ -1,0 +1,237 @@
+% =====================================================================================
+% CS 580 lightning presentation: Shot-Putting Humanoid (Beamer, Madrid theme)
+% In class 12/8; slides due 12/7 by 5 pm. Talk length: 2-3 min (the exact slot is announced later).
+%
+% Rubric (assets/cs580_final_project.pdf, Table 2, 5 pts) and where each item is covered:
+%   Timeliness 1.0 ............ never over the slot: budget below, rehearse with a timer
+%   Motivation 1.0 ............ slide 1 "The task"
+%   Technical 1.0 ............. slide 2 "Approach"
+%   System video 0.5 .......... slide 3 "The robot doing it" (at least ONE video of the robot completing the task)
+%   Experiments 1.0 ........... slide 4 "Experiments"
+%   Engagement & delivery 0.5 . few words per slide, big pictures, speak to the audience
+%
+% Time budget (about 2:20 in all; for a 2:00 slot cut the Approach to ~0:35 and skip the takeaways line):
+%   title 0:05 | task 0:25 | approach 0:45 | video 0:25 | experiments 0:40
+%
+% Placeholders:
+%   \tbd{...}          provisional text or numbers, printed in orange. Most numbers are from the
+%                      3-keyframe baseline run (docs/throw_optimization) and will change.
+%   \placeholder{w}{h}{...}  a dashed orange box that describes a figure still to be made.
+%   Set \draftfalse below to print \tbd text in normal colour once the numbers are final.
+%
+% CLAUDE suggestions, ranked (each is repeated at its slide):
+%   CLAUDE-1 (MUST)    a real video on slide 3; the filmstrip is only the poster frame for now.
+%   CLAUDE-2 (MUST)    E1 table: torque caps 100/80/60 % -> planned and physics distance.
+%   CLAUDE-3 (MUST)    E2 plot: effort vs target distance (the effort-distance front).
+%   CLAUDE-4 (SHOULD)  re-check every orange number on the final 4-keyframe runs.
+%   CLAUDE-5 (SHOULD)  one sentence of motivation the audience remembers (slide 1 speaker line).
+%   CLAUDE-6 (IF TIME) open with the video instead (hook first), then task, approach, results.
+%   CLAUDE-7 (IF TIME) a backup slide with the full NLP after \appendix, only for questions.
+% =====================================================================================
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{Madrid}
+% \usecolortheme[RGB={197,5,12}]{structure}  % UW red instead of Madrid blue, if you prefer
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{caption}{\raggedright\insertcaption\par}
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+% Images are read straight from the repo, as in final_paper/, so nothing is duplicated.
+\graphicspath{{../assets/the_keyframes/}{../docs/throw_optimization/}}
+
+% ---- placeholders --------------------------------------------------------------------
+\newif\ifdraft
+\drafttrue  % \draftfalse prints \tbd text in normal colour
+\newcommand{\tbd}[1]{\ifdraft\textcolor{orange!85!black}{#1}\else#1\fi}
+\newcommand{\placeholder}[3]{%
+  \begin{tikzpicture}
+    \node[draw=orange!85!black, dashed, thick, rounded corners=3pt,
+          minimum width=#1, minimum height=#2, text width=#1-8mm, align=center,
+          font=\scriptsize\itshape, text=orange!70!black] {#3};
+  \end{tikzpicture}}
+
+% ---- title page -------------------------------------------------------------------------
+\title[Shot-Putting Humanoid]{Shot-Putting Humanoid}
+\subtitle{Whole-body trajectory optimization for the Unitree H1-2 in MuJoCo}
+\author[Dhillon \& Bader]{Dheeraj Dhillon \and Danny Bader}
+\institute[UW--Madison]{CS 580 Intelligent Robotics, University of Wisconsin--Madison}
+\date[Dec 8, 2026]{December 8, 2026}
+\titlegraphic{\includegraphics[height=0.32\textheight]{the_release_position.png}}
+
+\begin{document}
+
+% -------------------------------------------------------------------------------------
+% Title (0:05). Say only the title and the names.
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+% Slide 1: Motivation (0:25). Rubric: Motivation 1.0.
+% Say: what the task is, why a humanoid shot put is hard, and that nobody has shown it.
+% CLAUDE-5 (SHOULD) end this slide with one line people remember, e.g. "a 7.26 kg ball, one push,
+%   and every joint at its limit". Your words; the fact is that the shot is the men's 7.26 kg one.
+% Facts: shot 7.26 kg, radius 5.5 cm, circle radius 1.0675 m (assets/h1_2_shotput_scene.xml);
+%   sector 34.92 deg (World Athletics); 27 actuated + 24 finger joints (URDF).
+% The 2.55x / 2.33x numbers are from interpolating the 3 throw keyframes under full dynamics
+%   (proposal notes, 2026-11-08). Re-check them on the 4 keyframes before the talk (CLAUDE-4).
+\begin{frame}{The task: a humanoid shot put}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+      \begin{itemize}\setlength\itemsep{0.7em}
+        \item \textbf{Goal:} the Unitree H1-2 puts a \textbf{7.26\,kg shot} as far as it can,
+              in full physics (MuJoCo), by World Athletics rules.
+        \item \textbf{Rules as constraints:} stay inside the 2.135\,m circle,
+              land in the 34.92\textdegree{} sector, push from the shoulder.
+        \item \textbf{Why it is hard:} fast, whole-body, contact-rich, and every motor is
+              torque-limited. Just interpolating human-like poses needs
+              \tbd{2.55$\times$} the ankle and \tbd{2.33$\times$} the elbow torque limit.
+        \item \textbf{Gap:} simulated humanoids run, walk and throw the javelin
+              [Luo~et~al.~2024], but no one has shown the shot put.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{the_initial_stance_a_more_scenic_view.png}\\[0.2em]
+      {\scriptsize Unitree H1-2: 27 actuated joints + 24 finger joints}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+% Slide 2: Technical approach (0:45). Rubric: Technical 1.0.
+% Say: left to right along the pipeline; name the course topics (FK and Jacobians, trajectory
+%   generation as the initial guess, trajectory optimization, control in playback).
+% The equation is the paper's eq. for the dynamics (final_paper, Appendix "Equations of motion"),
+%   rearranged; the symbols match the paper. Point at it, do not read it out.
+% Sizes are from the 3-keyframe baseline (57 knots, 5415 variables, 7265 constraints); with the
+%   end keyframe a YAML variant had 68 knots, 6495 variables, 8729 constraints. Update (CLAUDE-4).
+\begin{frame}{Approach: human keyframes $\rightarrow$ trajectory optimization $\rightarrow$ physics}
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw=structure.fg, fill=structure.fg!8, rounded corners=3pt, thick,
+                  text width=0.27\textwidth, align=left, font=\scriptsize, inner sep=5pt,
+                  minimum height=1.9cm},
+      head/.style={font=\footnotesize\bfseries, text=structure.fg},
+      arr/.style={-{Stealth[length=3mm]}, thick, draw=structure.fg}]
+    \node[box] (kf) {\textcolor{structure.fg}{\footnotesize\textbf{1. Keyframes}}\\[2pt]
+      4 poses from athlete videos (start, power position, release, finish).
+      Start pose balance-solved: CoM inside the support polygon (FK).};
+    \node[box, right=0.55cm of kf] (to) {\textcolor{structure.fg}{\footnotesize\textbf{2. Trajectory optimization}}\\[2pt]
+      Direct transcription, \tbd{57} knots, IPOPT. Unknowns: poses, torques, foot and hand forces,
+      time steps. Feet are contact-implicit.};
+    \node[box, right=0.55cm of to] (pb) {\textcolor{structure.fg}{\footnotesize\textbf{3. Physics playback}}\\[2pt]
+      Full MuJoCo contact physics. Planned torques + joint PD tracking.
+      Distance measured where the shot lands.};
+    \draw[arr] (kf) -- (to);
+    \draw[arr] (to) -- (pb);
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \includegraphics[width=0.24\linewidth]{the_initial_stance_a_more_scenic_view.png}\hfill
+      \includegraphics[width=0.24\linewidth]{the_one_after_the_initial_stance_but_more_square_scaled_which_is_good_for_us.png}\hfill
+      \includegraphics[width=0.24\linewidth]{the_release_position.png}\hfill
+      \includegraphics[width=0.24\linewidth]{the_final_resting_one.png}\\[0.2em]
+      {\scriptsize keyframes: the initial guess and a soft pull, not a fixed path}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \small
+      \[
+      \min_{\mathbf z}\; -D \;+\; w_{\mathrm{kf}}\sum_{a}\big\|\mathbf x_{k_a}-\hat{\mathbf x}_a\big\|^2_{\mathbf Q_a}
+      \;+\;\text{effort, smoothness}
+      \]
+      \vspace{-0.6em}
+      \begin{itemize}\scriptsize\setlength\itemsep{0.1em}
+        \item[s.t.] $\mathbf M(\mathbf q_k)\ddot{\mathbf q}_k+\mathbf h(\mathbf q_k,\dot{\mathbf q}_k)
+                    =\mathbf S^\top\boldsymbol\tau_k+\sum_{c}\mathbf J_c^\top\mathbf f_{k,c}
+                    -\mathbf J_s^\top\mathbf F_k$
+        \item[] friction cones, no slip while loaded, shot held by the hand
+        \item[] URDF joint, speed and torque limits; no self-collision
+        \item[] feet in the circle, put from the shoulder, landing in the sector
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+% Slide 3: System video (0:25). Rubric: System video 0.5.
+% CLAUDE-1 (MUST) put a real video here. Options, most reliable first:
+%   (a) Play the video from a separate file or tab during the talk, and keep this slide as its
+%       poster. The picture below links to the project page; make sure the page and video exist.
+%   (b) Embed it: \usepackage{multimedia} then
+%       \movie[width=0.9\textwidth,poster]{\includegraphics[...]{filmstrip.png}}{throw.mp4}
+%       plays only in some viewers (Acrobat, Okular), not in macOS Preview. Test on the class laptop.
+%   (c) Animate the GIF: split docs/throw_optimization/throw.gif into PNG frames and use the
+%       animate package. Also Acrobat only.
+%   `python -m src.traj_opt --play RUN_DIR` writes filmstrip.png and throw.gif (src/playback.py).
+%   For an MP4 from the GIF: ffmpeg -i throw.gif -movflags faststart -pix_fmt yuv420p throw.mp4
+% Say: release, flight, landing distance. One line on what the robot found on its own.
+% Numbers: physics release 4.31 m/s at 16.7 deg, lands 3.289 m past the rim (metrics.json of
+%   docs/throw_optimization). The feet ended outside the circle and the later replay falls, so do
+%   not claim a legal put until the final run shows it.
+\begin{frame}{The robot doing it}
+  \centering
+  \href{https://djdhillxn.github.io/projects/shotputter}{%
+    \includegraphics[width=0.86\textwidth]{filmstrip.png}}\\[0.4em]
+  \small
+  Release at \tbd{4.3\,m/s} and \tbd{17\textdegree} $\;\cdot\;$
+  lands \tbd{3.29\,m} past the rim $\;\cdot\;$ \tbd{[video link or embedded player here]}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+% Slide 4: Experiments (0:40). Rubric: Experiments 1.0.
+% Two experiments from the proposal (after Kim 2011):
+%   E1 max distance; varied: the share of the URDF torque limits the plan may use.
+%   E2 target distances below D_max; minimize normalized effort sum dt (tau/tau_max)^2.
+% CLAUDE-2 (MUST) fill the E1 table. Row 100 % is the current baseline (planned 3.60 m, physics
+%   3.29 m, planned release 4.99 m/s); 80 % and 60 % are still to be solved.
+% CLAUDE-3 (MUST) E2 figure: x = target distance (e.g. 30/50/70/85/95 % of D_max), y = effort,
+%   with the max-distance run as the end point. One sentence: how much effort the last metres cost.
+% Say: one result per experiment, then the takeaway line. No more than that.
+\begin{frame}{Experiments: how far, and at what cost?}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{E1 \,Max distance vs.\ torque budget}\\[0.2em]
+      {\scriptsize Varied: share of the URDF torque limits.
+       Measured: planned and physics distance, release speed.}\\[0.5em]
+      \centering\small
+      \begin{tabular}{@{}cccc@{}}
+        \toprule
+        torque cap & planned & physics & release \\
+        \midrule
+        100\,\% & \tbd{3.60\,m} & \tbd{3.29\,m} & \tbd{5.0\,m/s} \\
+        80\,\%  & \tbd{--}      & \tbd{--}      & \tbd{--} \\
+        60\,\%  & \tbd{--}      & \tbd{--}      & \tbd{--} \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{E2 \,Target distances at least effort}\\[0.2em]
+      {\scriptsize Varied: \tbd{5} targets $\le D_{\max}$.
+       Measured: torque effort $\sum_k \Delta t_k\,\|\boldsymbol\tau_k/\boldsymbol\tau^{\max}\|^2$.}\\[0.5em]
+      \centering
+      \placeholder{0.92\linewidth}{2.6cm}{Plot: effort vs.\ target distance, 5 targets and the
+        max-distance run as the end point (the effort--distance front).}
+    \end{column}
+  \end{columns}
+
+  \vspace{0.9em}
+  \begin{block}{Takeaway}
+    \small\tbd{The optimizer finds the standing-put footwork on its own: a pivot on the right toes,
+    a heel-first left block, hips before shoulders.} \tbd{[one line on E1 / E2 here]}
+  \end{block}
+\end{frame}
+
+% CLAUDE-7 (IF TIME) backup slide for questions, not presented:
+% \appendix
+% \begin{frame}{Backup: the nonlinear program}
+%   variables and constraint counts, the six constraint groups, the IPOPT rounds (final_paper eq. (1))
+% \end{frame}
+
+\end{document}
