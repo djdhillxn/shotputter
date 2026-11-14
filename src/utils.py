@@ -2,7 +2,7 @@
 utils.py
 --------
 General helpers shared by the other modules: rotations and angles, the MuJoCo body tree and mesh
-vertices, smooth blends between two values, and offscreen pictures of a model. Nothing here is
+vertices, a smooth blend between two values, and offscreen pictures of a model. Nothing here is
 specific to the shot put.
 """
 
@@ -66,7 +66,7 @@ def world_vertices(model, data, geom):
     return mesh_vertices(model, geom) @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom]
 
 
-# ------------------------------------------------------------------------- smooth blends
+# -------------------------------------------------------------------------- smooth blend
 def min_jerk(s, duration=1.0):
     """(p, dp/dt) of the minimum-jerk blend p(s) = 10 s^3 - 15 s^4 + 6 s^5, for s clipped to
     [0, 1] and running over `duration` seconds."""
@@ -74,23 +74,6 @@ def min_jerk(s, duration=1.0):
     poly = 10.0 * (s_c**3) - 15.0 * (s_c**4) + 6.0 * (s_c**5)
     dpoly = (30.0 * (s_c**2) - 60.0 * (s_c**3) + 30.0 * (s_c**4)) / max(duration, 1e-4)
     return poly, dpoly
-
-
-def quintic(q0, v0, a0, q1, v1, a1, duration, t):
-    """(position, velocity) at time t of the quintic from (q0, v0, a0) to (q1, v1, a1) in
-    `duration` seconds; t is clipped to [0, duration]."""
-    t_c = float(np.clip(t, 0.0, duration))
-    T = max(float(duration), 1e-4)
-    dq = q1 - q0
-    c0 = q0
-    c1 = v0
-    c2 = 0.5 * a0
-    c3 = (10.0 * dq - (6.0 * v0 + 4.0 * v1) * T - (1.5 * a0 - 0.5 * a1) * (T**2)) / (T**3)
-    c4 = (-15.0 * dq + (8.0 * v0 + 7.0 * v1) * T + (1.5 * a0 - a1) * (T**2)) / (T**4)
-    c5 = (6.0 * dq - 3.0 * (v0 + v1) * T - (0.5 * a0 - 0.5 * a1) * (T**2)) / (T**5)
-    pos = c0 + c1 * t_c + c2 * (t_c**2) + c3 * (t_c**3) + c4 * (t_c**4) + c5 * (t_c**5)
-    vel = c1 + 2.0 * c2 * t_c + 3.0 * c3 * (t_c**2) + 4.0 * c4 * (t_c**3) + 5.0 * c5 * (t_c**4)
-    return pos, vel
 
 
 # ------------------------------------------------------------------------------ pictures

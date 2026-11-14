@@ -670,6 +670,16 @@
     }
 
     /* Changed Cell Highlight: Directional Blue (Increase) vs Red/Negative (Decrease) */
+    .val-solved {
+      font-size: 10px;
+      color: #7c3aed;
+      margin-top: 2px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+    }
+    .val-solved.moved { font-weight: 700; }
+    .val-solved.not-stance { color: #94a3b8; }
+
     .cell-changed-increase {
       position: relative;
       box-shadow: 0 0 0 2px #2563eb;
@@ -889,14 +899,6 @@
       font-family: var(--font-mono);
       margin-right: 4px;
     }
-    .support-manual-pill { display: inline-flex; align-items: center; gap: 3px; }
-    .planted-pill { cursor: pointer; font: inherit; color: var(--text-subtle); }
-    .planted-pill.on { color: #047857; background: #ecfdf5; border-color: #a7f3d0; font-weight: 700; }
-    .pill-x {
-      border: none; background: none; cursor: pointer; padding: 0 2px;
-      font-size: 11px; line-height: 1; color: var(--text-muted);
-    }
-    .pill-x:hover { color: #e11d48; }
     .wp-stance-yaw-row {
       display: flex;
       flex-wrap: wrap;
@@ -1046,6 +1048,23 @@
       background: #ffffff;
     }
 
+    /* Path timing panel */
+    .timing-files { display:flex; flex-direction:column; gap:6px; }
+    .timing-file-row { display:flex; align-items:center; gap:6px; }
+    .timing-file-row .num { width:18px; color:var(--text-muted); font-weight:700; text-align:right; }
+    .timing-file-row select { flex:1; }
+    .timing-opts { display:flex; flex-wrap:wrap; gap:14px; align-items:center; }
+    .timing-result { border:1px solid var(--border-subtle); border-radius:8px; padding:10px 12px; margin-top:12px; }
+    .timing-result h4 { margin:0 0 6px; font-size:13px; display:flex; justify-content:space-between; gap:8px; }
+    .timing-result table { width:100%; border-collapse:collapse; font-size:11.5px; margin-top:6px; }
+    .timing-result th, .timing-result td { text-align:left; padding:3px 6px; border-bottom:1px solid var(--border-subtle); vertical-align:top; }
+    .timing-result th { color:var(--text-muted); font-weight:600; }
+    .timing-badge { font-size:11px; font-weight:700; padding:1px 8px; border-radius:10px; }
+    .timing-badge.ok { background:#dcfce7; color:#166534; }
+    .timing-badge.bad { background:var(--danger-bg); color:var(--danger-text); }
+    .timing-note { color:var(--text-muted); font-size:11.5px; line-height:1.45; }
+    .timing-strip { width:100%; height:64px; display:block; margin-top:6px; }
+
     textarea.raw-json-editor {
       width: 100%;
       height: 380px;
@@ -1129,16 +1148,13 @@
       <label style="display:flex; align-items:center; gap:6px; font-weight:600; font-size:12px;">
         Config:
         <select id="configSelect" class="input-select" title="Select Experiment Configuration">
-          <option value="configs/experiments/new_start.json" selected>new_start.json (Template)</option>
-          <option value="configs/experiments/the_standing_technique.json">the_standing_technique.json (Active)</option>
-          <option value="configs/experiments/optimized_glide.json">optimized_glide.json</option>
-          <option value="configs/experiments/glide.json">glide.json</option>
-          <option value="configs/experiments/full_body.json">full_body.json</option>
-          <option value="configs/experiments/arm_only.json">arm_only.json</option>
-          <option value="configs/experiments/balance.json">balance.json</option>
-          <option value="configs/experiments/pelvis_supported.json">pelvis_supported.json</option>
+          <option value="configs/experiments/the_pilot.json" selected>the_pilot.json</option>
         </select>
       </label>
+
+      <button id="btnNewFile" class="btn" title="Create a new JSON config in configs/experiments/ (e.g. a keyframe like power_position)">
+        ＋ New File
+      </button>
 
       <input type="file" id="fileInput" accept=".json" style="display:none;" />
       <button id="btnOpenFile" class="btn" title="Open Custom JSON File from Computer">
@@ -1155,6 +1171,10 @@
 
       <button id="btnDownloadConfig" class="btn" title="Download Updated JSON">
         ⬇️ Download
+      </button>
+
+      <button id="btnTiming" class="btn" title="Fastest feasible timing along the path through keyframe files (speed, torque and contact limits)">
+        ⏱ Time it
       </button>
 
       <button id="btnOpenRaw" class="btn" title="View / Edit Raw JSON Document">
@@ -1178,13 +1198,13 @@
       </div>
     </div>
 
-    <!-- Base Placement & Pelvis Grounding Configuration Card -->
+    <!-- Start Pose Configuration Card -->
     <div class="base-config-card" id="baseConfigCard">
       <div class="base-config-header">
         <div class="base-config-title">
           <span style="font-size: 14px;">🌐</span>
-          <span>Base Placement & Pelvis Grounding</span>
-          <span class="base-badge" id="baseFootBadge">Right Foot Grounded</span>
+          <span>Start Pose (<code style="font-size:11px;">start_pose</code>)</span>
+          <span class="base-badge" id="baseFootBadge">Right foot planted</span>
         </div>
         <div class="base-header-meta">
           <span id="baseDistanceNotice">IAAF Ring Radius: 1.0675 m | Stop Board at +1.0675 m</span>
@@ -1193,103 +1213,43 @@
       </div>
       <div class="base-config-body" id="baseConfigBody">
         <div class="base-grid">
-          <!-- Item 1: Grounding Datum -->
           <div class="base-field">
-            <div class="base-field-label">
-              <span>Grounding Datum (<code style="font-size:10px;">ground_datum</code>)</span>
-            </div>
-            <select id="selectGroundDatum" class="input-select" style="width: 100%; font-weight: 600;">
-              <option value="right_foot">right_foot: ⚡ Foot-Up Datum (Right Flat, Natural 3D Pelvis)</option>
-              <option value="pelvis">pelvis: Pelvis-First Datum (Legacy Level Pelvis)</option>
-              <option value="left_foot">left_foot: Ground Left Foot</option>
+            <div class="base-field-label"><span>Planted foot (<code style="font-size:10px;">planted_foot</code>)</span></div>
+            <select id="selectPlantedFoot" class="input-select" style="width: 100%; font-weight: 600;" title="This foot is put flat on the floor at the point and heading below; the rest of the body follows from the joint angles">
+              <option value="right">right: right sole flat on the floor</option>
+              <option value="left">left: left sole flat on the floor</option>
             </select>
           </div>
-
-          <!-- Item 2: Left Brace Contact Mode -->
           <div class="base-field">
-            <div class="base-field-label">
-              <span>Left Brace Mode (<code style="font-size:10px;">left_contact_mode</code>)</span>
-            </div>
-            <select id="selectLeftContactMode" class="input-select" style="width: 100%; font-weight: 600;">
-              <option value="toe">toe: ⚡ Athletic Brace (Toe Kiss at z=0, Elevated Heel)</option>
-              <option value="flat">flat: Full Planar Sole</option>
+            <div class="base-field-label"><span>Other foot (<code style="font-size:10px;">other_foot</code>)</span></div>
+            <select id="selectOtherFoot" class="input-select" style="width: 100%; font-weight: 600;">
+              <option value="free">free: where the joint angles put it</option>
+              <option value="toe">toe: bend its ankle until the toe touches the floor</option>
             </select>
           </div>
-
-          <!-- Item 3: Right Stance Foot Placement -->
           <div class="base-field">
-            <div class="base-field-label">
-              <span>Stance Foot Placement (X, Y in m)</span>
-            </div>
+            <div class="base-field-label"><span>Planted foot on the floor (<code style="font-size:10px;">planted_foot_xy_m</code>)</span></div>
             <div class="base-input-group">
               <span class="unit-label">X:</span>
-              <input type="number" id="inputRightFootX" step="0.02" class="base-num-input" value="-0.28" style="width: 75px;" />
+              <input type="number" id="inputFootX" step="0.01" class="base-num-input" style="width: 75px;" />
               <span class="unit-label">Y:</span>
-              <input type="number" id="inputRightFootY" step="0.02" class="base-num-input" value="-0.15" style="width: 75px;" />
+              <input type="number" id="inputFootY" step="0.01" class="base-num-input" style="width: 75px;" />
+              <span class="unit-label">m</span>
             </div>
           </div>
-
-          <!-- Item 4: Forward X -->
           <div class="base-field">
-            <div class="base-field-label">
-              <span>Pelvis Forward X (m)</span>
-            </div>
+            <div class="base-field-label"><span>Planted foot heading (<code style="font-size:10px;">planted_foot_heading_deg</code>)</span></div>
             <div class="base-input-group">
-              <input type="number" id="inputPelvisX" step="0.05" class="base-num-input" value="0.00" />
-              <button class="step-mini-btn" data-target="inputPelvisX" data-step="-0.05">-0.05</button>
-              <button class="step-mini-btn" data-target="inputPelvisX" data-step="+0.05">+0.05</button>
+              <input type="number" id="inputFootHeading" step="1" class="base-num-input" style="width: 80px;" />
+              <span class="unit-label">deg (0 = toes toward the sector, + = counter-clockwise)</span>
             </div>
           </div>
-
-          <!-- Item 5: Lateral Y -->
           <div class="base-field">
-            <div class="base-field-label">
-              <span>Pelvis Lateral Y (m)</span>
-            </div>
+            <div class="base-field-label"><span>Raise whole robot (<code style="font-size:10px;">raise_m</code>)</span></div>
             <div class="base-input-group">
-              <input type="number" id="inputPelvisY" step="0.05" class="base-num-input" value="0.00" />
-              <button class="step-mini-btn" data-target="inputPelvisY" data-step="-0.05">-0.05</button>
-              <button class="step-mini-btn" data-target="inputPelvisY" data-step="+0.05">+0.05</button>
-            </div>
-          </div>
-
-          <!-- Item 6: Pelvis Yaw Orientation -->
-          <div class="base-field base-field-wide">
-            <div class="base-field-label">
-              <span>Stance / Pelvis Initial Yaw Orientation</span>
-            </div>
-            <div class="base-yaw-controls">
-              <div class="base-input-group" style="width: auto;">
-                <input type="number" id="inputPelvisYawRad" step="0.05" class="base-num-input" value="-1.5708" style="width: 85px;" />
-                <span class="unit-label">rad</span>
-                <input type="number" id="inputPelvisYawDeg" step="1" class="base-num-input" value="-90.0" style="width: 70px;" />
-                <span class="unit-label">deg</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Item 7: Grounded Foot Alignment (align_foot) -->
-          <div class="base-field">
-            <div class="base-field-label">
-              <span>Legacy Foot Alignment (<code style="font-size:10px;">align_foot</code>)</span>
-            </div>
-            <select id="selectAlignFoot" class="input-select" style="width: 100%; font-weight: 600;">
-              <option value="right">right: Ground Right Foot</option>
-              <option value="lowest">lowest: Lowest Foot Point</option>
-              <option value="left">left: Ground Left Foot</option>
-              <option value="none">none: Disable Ground Leveling</option>
-            </select>
-          </div>
-
-          <!-- Item 8: Height Offset -->
-          <div class="base-field">
-            <div class="base-field-label">
-              <span>Ground Height Offset (m)</span>
-            </div>
-            <div class="base-input-group">
-              <input type="number" id="inputHeightOffset" step="0.002" class="base-num-input" value="0.000" />
-              <button class="step-mini-btn" data-target="inputHeightOffset" data-step="-0.002">-2mm</button>
-              <button class="step-mini-btn" data-target="inputHeightOffset" data-step="+0.002">+2mm</button>
+              <input type="number" id="inputRaise" step="0.002" class="base-num-input" />
+              <button class="step-mini-btn" data-target="inputRaise" data-step="-0.002">-2mm</button>
+              <button class="step-mini-btn" data-target="inputRaise" data-step="+0.002">+2mm</button>
             </div>
           </div>
         </div>
@@ -1299,13 +1259,13 @@
           <div class="stance-section-title">
             <label class="stance-toggle" title="Replace the waypoint-0 pose by the nearest pose that stands: both soles flat, CoM over the chosen weight split">
               <input type="checkbox" id="stanceEnabled" />
-              <span>Stance solve</span>
+              <span>Balance solve (<code style="font-size:10px;">balance_solve.on</code>)</span>
             </label>
           </div>
           <div class="base-grid" id="stanceFields">
             <div class="base-field">
               <div class="base-field-label">
-                <span>Left-foot weight (<code style="font-size:10px;">support_ratio</code>)</span>
+                <span>Left-foot weight (<code style="font-size:10px;">left_foot_weight</code>)</span>
               </div>
               <div class="base-input-group">
                 <input type="number" id="stanceSupportRatio" min="0" max="1" step="0.05" class="base-num-input" value="0.50" style="width: 75px;" />
@@ -1314,7 +1274,7 @@
             </div>
             <div class="base-field">
               <div class="base-field-label">
-                <span>Foot spacing scale (<code style="font-size:10px;">stance_scale</code>)</span>
+                <span>Foot spacing scale (<code style="font-size:10px;">foot_spacing_scale</code>)</span>
               </div>
               <div class="base-input-group">
                 <input type="number" id="stanceScale" min="0.5" max="1.5" step="0.05" class="base-num-input" value="1.00" style="width: 75px;" />
@@ -1322,7 +1282,7 @@
             </div>
             <div class="base-field">
               <div class="base-field-label">
-                <span>Leg limit margin (<code style="font-size:10px;">joint_margin_rad</code>)</span>
+                <span>Leg limit margin (<code style="font-size:10px;">leg_joint_margin_rad</code>)</span>
               </div>
               <div class="base-input-group">
                 <input type="number" id="stanceJointMargin" min="0" max="0.3" step="0.01" class="base-num-input" value="0.06" style="width: 75px;" />
@@ -1331,7 +1291,7 @@
             </div>
             <div class="base-field">
               <div class="base-field-label">
-                <span>Shot in palm (<code style="font-size:10px;">cradle_shot</code>)</span>
+                <span>Shot in palm (<code style="font-size:10px;">shot_in_palm</code>)</span>
               </div>
               <label class="stance-toggle" title="Also adjust the right shoulder, elbow and wrist so the palm faces up and carries the shot">
                 <input type="checkbox" id="stanceCradle" />
@@ -1374,6 +1334,10 @@
           <input type="checkbox" id="toggleLimits" checked />
           <span>Show Joint Limits</span>
         </label>
+        <label class="toggle-label" title="Show the stance-solved value (waypoint.solved.posture, written on every run_shotput.py run) under each raw value">
+          <input type="checkbox" id="toggleSolved" checked />
+          <span>Show Solved Values</span>
+        </label>
       </div>
     </div>
 
@@ -1394,7 +1358,7 @@
       <div class="info-left">
         <div class="meta-stat">
           <span>Active Config:</span>
-          <strong id="activeConfigName">the_standing_technique.json</strong>
+          <strong id="activeConfigName">the_pilot.json</strong>
         </div>
         <div class="meta-stat">
           <span>Waypoints:</span>
@@ -1491,6 +1455,76 @@
     </div>
   </div>
 
+  <!-- New Config File Modal -->
+  <div id="newFileModal" class="modal-backdrop">
+    <div class="modal-box" style="max-width: 520px;">
+      <div class="modal-header">
+        <div class="modal-title">New config file</div>
+        <button id="btnCloseNewFile" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:12px; font-size:12px;">
+        <label style="display:flex; flex-direction:column; gap:4px; font-weight:600;">
+          Name
+          <input type="text" id="newFileName" class="base-num-input" style="width:100%; text-align:left;" placeholder="power position" />
+          <span style="font-weight:400; color:#64748b;">Saved as <code id="newFilePreview">configs/experiments/….json</code> (never overwrites an existing file)</span>
+        </label>
+        <label style="display:flex; flex-direction:column; gap:4px; font-weight:600;">
+          Start from
+          <select id="newFileSource" class="input-select" style="width:100%;"></select>
+        </label>
+        <label style="display:flex; flex-direction:column; gap:4px; font-weight:600;">
+          Description (optional)
+          <input type="text" id="newFileDesc" class="base-num-input" style="width:100%; text-align:left;" placeholder="Release keyframe: weight on left, right toe kiss, arm extended" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCancelNewFile" class="btn">Cancel</button>
+        <button id="btnCreateNewFile" class="btn btn-success">Create &amp; open</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Path Timing Modal -->
+  <div id="timingModal" class="modal-backdrop">
+    <div class="modal-box" style="max-width: 860px;">
+      <div class="modal-header">
+        <div class="modal-title">⏱ Path timing: how fast can the robot go through these keyframes?</div>
+        <button id="btnCloseTiming" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:12px; font-size:12px;">
+        <div class="timing-note">A smooth path is drawn through the first pose of each file, in order. The left foot stays flat and pivots between the files' left-foot spots; the shot rides in the hand as in the first file. The robot starts at rest and is free to be moving at the last file. Information only: nothing is saved.</div>
+        <div>
+          <div style="font-weight:600; margin-bottom:6px;">Keyframe files, in order</div>
+          <div id="timingFiles" class="timing-files"></div>
+          <button id="btnTimingAddFile" class="btn" style="margin-top:6px; font-size:11px;">＋ Add keyframe</button>
+        </div>
+        <div class="timing-opts">
+          <label style="font-weight:600;">Limits
+            <select id="timingMode" class="input-select">
+              <option value="both">Speed &amp; acceleration, and torque &amp; contact</option>
+              <option value="kinematic">Speed &amp; acceleration only (faster)</option>
+            </select>
+          </label>
+          <label style="font-weight:600;" title="push: the palm can only push the shot, so it can slip off. grip: the hand holds it with any force.">Hand
+            <select id="timingHand" class="input-select">
+              <option value="push">palm can only push the shot</option>
+              <option value="grip">hand grips the shot</option>
+            </select>
+          </label>
+          <label style="font-weight:600;" title="Path points per segment: more is finer and slower">Resolution
+            <input type="number" id="timingPoints" class="base-num-input" value="40" min="10" max="120" step="10" style="width:60px;" />
+          </label>
+        </div>
+        <div id="timingResults"></div>
+      </div>
+      <div class="modal-footer">
+        <span id="timingStatus" class="timing-note" style="margin-right:auto;"></span>
+        <button id="btnCancelTiming" class="btn">Close</button>
+        <button id="btnRunTiming" class="btn btn-primary">Run</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Notification Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
@@ -1569,21 +1603,12 @@
     // Minimal offline starter template (used only when opened directly via file:// without server)
     const STARTER_TEMPLATE = {
       "extends": "../base.json",
-      "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
-      "controller": {
-        "balance": {
-          "neutral_forward_offset_m": 0.0
-        }
-      },
-      "parameters": {
-        "initial_pelvis_x_m": -0.2
-      },
-      "initial_base": {
-        "pelvis_y_m": 0.0,
-        "pelvis_yaw_rad": 0.0,
-        "height_offset_m": 0.0,
-        "align_foot": "lowest",
-        "ground_datum": "pelvis"
+      "description": "New keyframe: describe the pose here.",
+      "start_pose": {
+        "planted_foot": "right",
+        "planted_foot_xy_m": [-0.28, -0.15],
+        "planted_foot_heading_deg": 0.0,
+        "other_foot": "free"
       },
       "waypoints": [
         {
@@ -1613,21 +1638,14 @@
             "right_elbow_joint": -0.85
           }
         }
-      ],
-      "run": {
-        "duration_s": 2.0,
-        "paused": false,
-        "speed": 1.0,
-        "release_shot": false,
-        "camera_azimuth_deg": 45
-      }
+      ]
     };
 
     // =========================================================================
     // APPLICATION STATE
     // =========================================================================
     let currentConfig = JSON.parse(JSON.stringify(STARTER_TEMPLATE));
-    let currentFilePath = "configs/experiments/new_start.json";
+    let currentFilePath = "configs/experiments/the_pilot.json";
     let isServerConnected = false;
     let selectedCategory = "active";
     let searchQuery = "";
@@ -1744,94 +1762,52 @@
     }
 
     // =========================================================================
-    // BASE PLACEMENT & PELVIS CONFIGURATION
+    // START POSE CONFIGURATION
     // =========================================================================
+    // Values the file inherits (from base.json), sent by the server.
+    let inheritedSections = null;
+    const START_POSE_DEFAULTS = { planted_foot: "right", planted_foot_xy_m: [-0.28, -0.15], planted_foot_heading_deg: -90.0,
+      other_foot: "free", raise_m: 0.0 };
+    const BALANCE_SOLVE_DEFAULTS = { on: false, left_foot_weight: 0.5, foot_spacing_scale: 1.0, shot_in_palm: true, leg_joint_margin_rad: 0.06 };
+
+    // Effective start pose: the file's own keys over what it inherits.
+    function getStartPose() {
+      const inh = (inheritedSections && inheritedSections.start_pose) || START_POSE_DEFAULTS;
+      const own = currentConfig.start_pose || {};
+      return Object.assign({}, inh, own);
+    }
+
+    function setStartPose(key, value) {
+      currentConfig.start_pose = Object.assign({}, currentConfig.start_pose || {}, { [key]: value });
+    }
+
     function syncBaseInputsFromConfig() {
-      const params = currentConfig.parameters || {};
-      const base = currentConfig.initial_base || {};
+      const pose = getStartPose();
+      const setVal = (id, v, digits) => {
+        const el = document.getElementById(id);
+        if (el && document.activeElement !== el) el.value = Number(v).toFixed(digits);
+      };
+      document.getElementById("selectPlantedFoot").value = pose.planted_foot;
+      document.getElementById("selectOtherFoot").value = pose.other_foot;
+      setVal("inputFootX", pose.planted_foot_xy_m[0], 3);
+      setVal("inputFootY", pose.planted_foot_xy_m[1], 3);
+      setVal("inputFootHeading", pose.planted_foot_heading_deg, 2);
+      setVal("inputRaise", pose.raise_m, 3);
 
-      const groundDatum = base.ground_datum || "right_foot";
-      const leftContactMode = base.left_contact_mode || "toe";
-      const rfPos = Array.isArray(base.right_foot_pos) ? base.right_foot_pos : [-0.28, -0.15, 0.045];
-      const rfX = rfPos[0] !== undefined ? Number(rfPos[0]) : -0.28;
-      const rfY = rfPos[1] !== undefined ? Number(rfPos[1]) : -0.15;
-
-      const x = params.initial_pelvis_x_m !== undefined ? Number(params.initial_pelvis_x_m) : 0.0;
-      const y = base.pelvis_y_m !== undefined ? Number(base.pelvis_y_m) : 0.0;
-      const yawRad = (groundDatum === "right_foot" && base.right_foot_yaw_rad !== undefined)
-        ? Number(base.right_foot_yaw_rad)
-        : (base.pelvis_yaw_rad !== undefined ? Number(base.pelvis_yaw_rad) : -1.5707963267948966);
-      const yawDeg = (yawRad * 180.0 / Math.PI);
-      const align = base.align_foot || "lowest";
-      const heightOff = base.height_offset_m !== undefined ? Number(base.height_offset_m) : 0.0;
-
-      const selectGround = document.getElementById("selectGroundDatum");
-      if (selectGround) selectGround.value = groundDatum;
-
-      const selectLeft = document.getElementById("selectLeftContactMode");
-      if (selectLeft) selectLeft.value = leftContactMode;
-
-      const inputRfX = document.getElementById("inputRightFootX");
-      if (inputRfX && document.activeElement !== inputRfX) inputRfX.value = rfX.toFixed(2);
-
-      const inputRfY = document.getElementById("inputRightFootY");
-      if (inputRfY && document.activeElement !== inputRfY) inputRfY.value = rfY.toFixed(2);
-
-      const inputX = document.getElementById("inputPelvisX");
-      if (inputX && document.activeElement !== inputX) inputX.value = x.toFixed(2);
-
-      const inputY = document.getElementById("inputPelvisY");
-      if (inputY && document.activeElement !== inputY) inputY.value = y.toFixed(2);
-
-      const inputRad = document.getElementById("inputPelvisYawRad");
-      if (inputRad && document.activeElement !== inputRad) inputRad.value = yawRad.toFixed(4);
-
-      const inputDeg = document.getElementById("inputPelvisYawDeg");
-      if (inputDeg && document.activeElement !== inputDeg) inputDeg.value = yawDeg.toFixed(1);
-
-      const selectAlign = document.getElementById("selectAlignFoot");
-      if (selectAlign) selectAlign.value = align;
-
-      const inputHeight = document.getElementById("inputHeightOffset");
-      if (inputHeight && document.activeElement !== inputHeight) inputHeight.value = heightOff.toFixed(3);
-
-      // Update foot badge
       const badge = document.getElementById("baseFootBadge");
       if (badge) {
-        if (groundDatum === "right_foot") {
-          badge.textContent = "⚡ Foot-Up: Right Flat + Left Toe";
-          badge.style.background = "#ecfdf5";
-          badge.style.color = "#047857";
-          badge.style.borderColor = "#a7f3d0";
-        } else if (align === "right") {
-          badge.textContent = "Right Foot Grounded";
-          badge.style.background = "#eff6ff";
-          badge.style.color = "#1d4ed8";
-          badge.style.borderColor = "#bfdbfe";
-        } else if (align === "left") {
-          badge.textContent = "Left Foot Grounded";
-          badge.style.background = "#f0fdf4";
-          badge.style.color = "#15803d";
-          badge.style.borderColor = "#bbf7d0";
-        } else if (align === "lowest") {
-          badge.textContent = "Lowest Foot Auto-Level";
-          badge.style.background = "#f8fafc";
-          badge.style.color = "#475569";
-          badge.style.borderColor = "#cbd5e1";
-        } else {
-          badge.textContent = "No Auto-Level";
-          badge.style.background = "#fff1f2";
-          badge.style.color = "#e11d48";
-          badge.style.borderColor = "#fecdd3";
-        }
+        const other = pose.planted_foot === "right" ? "left" : "right";
+        badge.textContent = `${pose.planted_foot} foot planted · ${other} foot ${pose.other_foot === "toe" ? "on its toe" : "free"}`;
+        badge.style.background = "#ecfdf5";
+        badge.style.color = "#047857";
+        badge.style.borderColor = "#a7f3d0";
       }
     }
 
-    // ---- Stance solve section (config "stance"; defaults mirror configs/base.json) ----
-    const STANCE_DEFAULTS = { enabled: false, support_ratio: 0.5, stance_scale: 1.0, cradle_shot: true, joint_margin_rad: 0.06 };
-
+    // ---- Balance solve section (config "balance_solve") ----
     function getStance() {
-      return Object.assign({}, STANCE_DEFAULTS, currentConfig.stance || {});
+      const inh = (inheritedSections && inheritedSections.balance_solve) || BALANCE_SOLVE_DEFAULTS;
+      return Object.assign({}, inh, currentConfig.balance_solve || {});
     }
 
     function syncStanceInputsFromConfig() {
@@ -1841,28 +1817,28 @@
         if (el && document.activeElement !== el) el.value = Number(v).toFixed(digits);
       };
       const en = document.getElementById("stanceEnabled");
-      if (en) en.checked = !!st.enabled;
+      if (en) en.checked = !!st.on;
       const cr = document.getElementById("stanceCradle");
-      if (cr) cr.checked = !!st.cradle_shot;
-      set("stanceSupportRatio", st.support_ratio, 2);
-      set("stanceScale", st.stance_scale, 2);
-      set("stanceJointMargin", st.joint_margin_rad, 2);
+      if (cr) cr.checked = !!st.shot_in_palm;
+      set("stanceSupportRatio", st.left_foot_weight, 2);
+      set("stanceScale", st.foot_spacing_scale, 2);
+      set("stanceJointMargin", st.leg_joint_margin_rad, 2);
       const split = document.getElementById("stanceSplitLabel");
       if (split) {
-        const l = Math.round(st.support_ratio * 100);
+        const l = Math.round(st.left_foot_weight * 100);
         split.textContent = `L ${l}% · R ${100 - l}%`;
       }
       const fields = document.getElementById("stanceFields");
-      if (fields) fields.classList.toggle("stance-off", !st.enabled);
-      // With the stance solve on, both soles end flat, so the toe brace is not used.
-      const leftMode = document.getElementById("selectLeftContactMode");
-      if (leftMode) {
-        leftMode.disabled = !!st.enabled;
-        leftMode.title = st.enabled ? "Not used while the stance solve is on: both feet end flat" : "";
+      if (fields) fields.classList.toggle("stance-off", !st.on);
+      // With the balance solve on, both soles end flat, so the toe touch is not used.
+      const other = document.getElementById("selectOtherFoot");
+      if (other) {
+        other.disabled = !!st.on;
+        other.title = st.on ? "Not used while the balance solve is on: both feet end flat" : "";
       }
       const badge = document.getElementById("baseFootBadge");
-      if (badge && st.enabled) {
-        badge.textContent = "Stance solve: both feet flat";
+      if (badge && st.on) {
+        badge.textContent = "Balance solve: both feet flat";
         badge.style.background = "#ecfdf5";
         badge.style.color = "#047857";
         badge.style.borderColor = "#a7f3d0";
@@ -1870,8 +1846,8 @@
     }
 
     function setStance(key, value) {
-      currentConfig.stance = Object.assign({}, currentConfig.stance || {}, { [key]: value });
-      renderApp();   // also re-syncs these inputs, like the base-placement fields
+      currentConfig.balance_solve = Object.assign({}, currentConfig.balance_solve || {}, { [key]: value });
+      renderApp();   // also re-syncs these inputs, like the start-pose fields
     }
 
     function setupStanceInputListeners() {
@@ -1884,120 +1860,29 @@
         if (!el) return;
         el.addEventListener("change", (e) => {
           let v = parseFloat(e.target.value);
-          if (isNaN(v)) v = STANCE_DEFAULTS[key];
+          if (isNaN(v)) v = BALANCE_SOLVE_DEFAULTS[key];
           setStance(key, Number(Math.max(lo, Math.min(hi, v)).toFixed(3)));
         });
       };
-      bindCheck("stanceEnabled", "enabled");
-      bindCheck("stanceCradle", "cradle_shot");
-      bindNum("stanceSupportRatio", "support_ratio", 0, 1);
-      bindNum("stanceScale", "stance_scale", 0.05, 3);
-      bindNum("stanceJointMargin", "joint_margin_rad", 0, 0.5);
+      bindCheck("stanceEnabled", "on");
+      bindCheck("stanceCradle", "shot_in_palm");
+      bindNum("stanceSupportRatio", "left_foot_weight", 0, 1);
+      bindNum("stanceScale", "foot_spacing_scale", 0.05, 3);
+      bindNum("stanceJointMargin", "leg_joint_margin_rad", 0, 0.5);
     }
 
     function setupBaseInputListeners() {
-      const selectGround = document.getElementById("selectGroundDatum");
-      if (selectGround) {
-        selectGround.addEventListener("change", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.ground_datum = e.target.value;
-          syncBaseInputsFromConfig();
-          renderApp();
-        });
-      }
-
-      const selectLeft = document.getElementById("selectLeftContactMode");
-      if (selectLeft) {
-        selectLeft.addEventListener("change", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.left_contact_mode = e.target.value;
-          syncBaseInputsFromConfig();
-          renderApp();
-        });
-      }
-
-      const inputRfX = document.getElementById("inputRightFootX");
-      if (inputRfX) {
-        inputRfX.addEventListener("input", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          if (!Array.isArray(currentConfig.initial_base.right_foot_pos)) {
-            currentConfig.initial_base.right_foot_pos = [-0.28, -0.15, 0.045];
-          }
-          currentConfig.initial_base.right_foot_pos[0] = parseFloat(e.target.value) || 0.0;
-          syncBaseInputsFromConfig();
-        });
-      }
-
-      const inputRfY = document.getElementById("inputRightFootY");
-      if (inputRfY) {
-        inputRfY.addEventListener("input", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          if (!Array.isArray(currentConfig.initial_base.right_foot_pos)) {
-            currentConfig.initial_base.right_foot_pos = [-0.28, -0.15, 0.045];
-          }
-          currentConfig.initial_base.right_foot_pos[1] = parseFloat(e.target.value) || 0.0;
-          syncBaseInputsFromConfig();
-        });
-      }
-
-      const inputX = document.getElementById("inputPelvisX");
-      if (inputX) {
-        inputX.addEventListener("input", e => {
-          if (!currentConfig.parameters) currentConfig.parameters = {};
-          const val = parseFloat(e.target.value) || 0.0;
-          currentConfig.parameters.initial_pelvis_x_m = val;
-          syncBaseInputsFromConfig();
-        });
-      }
-
-      const inputY = document.getElementById("inputPelvisY");
-      if (inputY) {
-        inputY.addEventListener("input", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.pelvis_y_m = parseFloat(e.target.value) || 0.0;
-        });
-      }
-
-      const inputRad = document.getElementById("inputPelvisYawRad");
-      const inputDeg = document.getElementById("inputPelvisYawDeg");
-      if (inputRad && inputDeg) {
-        inputRad.addEventListener("input", e => {
-          const r = parseFloat(e.target.value) || 0.0;
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.pelvis_yaw_rad = r;
-          currentConfig.initial_base.right_foot_yaw_rad = r;
-          inputDeg.value = (r * 180.0 / Math.PI).toFixed(1);
-          syncBaseInputsFromConfig();
-          renderApp();
-        });
-        inputDeg.addEventListener("input", e => {
-          const d = parseFloat(e.target.value) || 0.0;
-          const r = d * Math.PI / 180.0;
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.pelvis_yaw_rad = r;
-          currentConfig.initial_base.right_foot_yaw_rad = r;
-          inputRad.value = r.toFixed(4);
-          syncBaseInputsFromConfig();
-          renderApp();
-        });
-      }
-
-      const selectAlign = document.getElementById("selectAlignFoot");
-      if (selectAlign) {
-        selectAlign.addEventListener("change", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.align_foot = e.target.value;
-          syncBaseInputsFromConfig();
-        });
-      }
-
-      const inputHeight = document.getElementById("inputHeightOffset");
-      if (inputHeight) {
-        inputHeight.addEventListener("input", e => {
-          if (!currentConfig.initial_base) currentConfig.initial_base = {};
-          currentConfig.initial_base.height_offset_m = parseFloat(e.target.value) || 0.0;
-        });
-      }
+      const num = (v) => { const x = parseFloat(v); return isNaN(x) ? 0.0 : x; };
+      const onChange = (id, ev, fn) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener(ev, (e) => { fn(e.target.value); syncBaseInputsFromConfig(); renderApp(); });
+      };
+      onChange("selectPlantedFoot", "change", v => setStartPose("planted_foot", v));
+      onChange("selectOtherFoot", "change", v => setStartPose("other_foot", v));
+      onChange("inputFootX", "change", v => setStartPose("planted_foot_xy_m", [num(v), getStartPose().planted_foot_xy_m[1]]));
+      onChange("inputFootY", "change", v => setStartPose("planted_foot_xy_m", [getStartPose().planted_foot_xy_m[0], num(v)]));
+      onChange("inputFootHeading", "change", v => setStartPose("planted_foot_heading_deg", num(v)));
+      onChange("inputRaise", "input", v => setStartPose("raise_m", num(v)));
 
       document.querySelectorAll(".step-mini-btn").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -2098,6 +1983,7 @@
       const tbody = document.getElementById("matrixBody");
       const changesOnly = document.getElementById("toggleChangesOnly").checked;
       const showDegrees = document.getElementById("toggleDegrees").checked;
+      const showSolved = document.getElementById("toggleSolved").checked;
       const showLimits = document.getElementById("toggleLimits").checked;
 
       // --- Build Header ---
@@ -2110,17 +1996,11 @@
         const t = times[idx];
         const dur = getWaypointDuration(wp);
         const durType = getWaypointDurationType(wp);
-        const isAutoSupport = (wp.support_ratio === undefined || wp.support_ratio === null || wp.support_ratio === "auto");
-        const supRatio = !isAutoSupport ? Number(wp.support_ratio) : 0.5;
-        // Correct semantics from src/controller.py (alpha = weight fraction on Left foot):
-        // support = (1 - alpha) * rf_pos + alpha * lf_pos
-        // alpha = 1.0 -> 100% Left; alpha = 0.0 -> 100% Right
-        const leftPct = Math.round(supRatio * 100);
 
-        // World yaws come from the stance solver (python -m src.stance --write-turn writes
+        // World yaws come from the stance solver (python -m src.stance FILE --write-solved writes
         // a read-only "solved" entry per waypoint). They depend on the balance solve, so
         // the explorer does not guess them: a waypoint without "solved" shows a dash.
-        const solved = wp.solved || null;
+        const solved = (wp.solved && wp.solved.stance_solved !== false) ? wp.solved : null;
         const fmtYaw = (v) => (v === undefined || v === null) ? "—" : `${Number(v).toFixed(1)}°`;
 
         headHtml += `<th id="wp-col-${idx}">
@@ -2142,16 +2022,9 @@
             </div>
 
             <div class="wp-stance-yaw-row" title="World yaw from the stance solve (0° = facing the sector)">
-              <span class="stance-pill ${solved ? '' : 'unsolved-pill'}" title="${solved ? 'Solved pelvis world yaw (0° = facing the sector)' : 'Not solved: written by python -m src.stance --write-turn'}">Pelvis: <strong>${fmtYaw(solved && solved.pelvis_yaw_deg)}</strong></span>
+              <span class="stance-pill ${solved ? '' : 'unsolved-pill'}" title="${solved ? 'Solved pelvis world yaw (0° = facing the sector)' : 'Not solved: written by python -m src.stance FILE --write-solved'}">Pelvis: <strong>${fmtYaw(solved && solved.pelvis_yaw_deg)}</strong></span>
               <span class="stance-pill ${solved ? '' : 'unsolved-pill'}" title="${solved ? 'Solved chest (torso link) world yaw' : 'Not solved'}">Chest: <strong>${fmtYaw(solved && solved.chest_yaw_deg)}</strong></span>
               ${solved ? `<span class="stance-pill" title="Solved foot world yaws, left / right">Feet: <strong>${fmtYaw(solved.left_foot_yaw_deg)} / ${fmtYaw(solved.right_foot_yaw_deg)}</strong></span>` : ''}
-              ${Object.entries(wp.feet || {}).map(([side, f]) => {
-                  const lift = f.toe_deg !== undefined ? `toe ${f.toe_deg}°` : `heel ${f.heel_deg || 0}°`;
-                  const edge = f.toe_deg !== undefined ? 'heel edge, toe lifted' : 'toe edge, heel lifted';
-                  return `<span class="stance-pill" title="feet.${side}: foot turned ${f.turn_deg || 0} deg about its ${edge} (relative to the stance)">${side[0].toUpperCase()} ${f.turn_deg || 0}° · ${lift}</span>`;
-                }).join('')}
-              ${idx === 0 ? '' : `<button class="stance-pill planted-pill ${wp.feet_planted ? 'on' : ''}" onclick="toggleFeetPlanted(${idx})" title="feet_planted: move into this pose with both feet kept planted (needs the stance solve). Click to toggle.">Planted</button>`}
-              ${isAutoSupport ? '' : `<span class="stance-pill support-manual-pill" title="${wp.feet_planted ? 'Left-foot weight share this planted pose is solved for' : 'Manual support_ratio from the JSON: left-foot weight share'}. Click × to return to adaptive.">L ${leftPct}% <button class="pill-x" onclick="resetSupportToAuto(${idx})" title="Return to adaptive">×</button></span>`}
             </div>
 
             <div class="wp-actions">
@@ -2159,6 +2032,7 @@
               <button class="wp-btn-action" onclick="duplicateWaypoint(${idx})" title="Duplicate waypoint">📋</button>
               <button class="wp-btn-action" onclick="moveWaypoint(${idx}, -1)" ${idx === 0 ? 'disabled style="opacity:0.4;"' : ''} title="Move Earlier">◀</button>
               <button class="wp-btn-action" onclick="moveWaypoint(${idx}, 1)" ${idx === waypoints.length - 1 ? 'disabled style="opacity:0.4;"' : ''} title="Move Later">▶</button>
+              ${wp.solved && wp.solved.posture ? `<button class="wp-btn-action" onclick="copySolvedPosture(${idx})" title="Copy this waypoint's solved posture (all ${Object.keys(wp.solved.posture).length} joints, rad) as JSON">⧉</button>` : ''}
               <button class="wp-btn-action btn-del" onclick="deleteWaypoint(${idx})" ${waypoints.length <= 1 ? 'disabled style="opacity:0.4;"' : ''} title="Delete Waypoint">🗑️</button>
             </div>
           </div>
@@ -2260,6 +2134,17 @@
             // Out-of-bounds warning
             const isExceeded = (val < j.min - 0.001 || val > j.max + 0.001);
 
+            // Stance-solved value for the same joint (read-only, from waypoint.solved.posture)
+            const solvedEntry = waypoints[w].solved;
+            const solvedVal = solvedEntry && solvedEntry.posture ? solvedEntry.posture[j.name] : undefined;
+            let solvedHtml = "";
+            if (showSolved && solvedVal !== undefined) {
+              const isStance = solvedEntry.stance_solved !== false;
+              const diff = solvedVal - val;
+              const moved = Math.abs(diff) > 0.0005;
+              solvedHtml = `<div class="val-solved ${isStance ? '' : 'not-stance'} ${moved ? 'moved' : ''}" title="${isStance ? 'Stance-solved' : 'Not stance-solved (resolved raw target)'} value${moved ? `; solver moved it by ${diff >= 0 ? '+' : ''}${diff.toFixed(4)} rad` : ''}">⇢ ${formatRad(solvedVal)}${showDegrees ? ` (${radToDeg(solvedVal)}°)` : ''}</div>`;
+            }
+
             bodyHtml += `<td>
               <div class="cell-angle-btn ${colorClass} ${changeClass}" 
                    onclick="openCellEdit(event, ${w}, '${j.name}')"
@@ -2268,6 +2153,7 @@
                 <div class="val-rad">${formatRad(val)}</div>
                 ${showDegrees ? `<div class="val-deg">(${deg >= 0 ? '+' : ''}${deg}°)</div>` : ''}
                 ${isExceeded ? `<span style="font-size:9px; color:#b91c1c; font-weight:700;">⚠️ Limit!</span>` : ''}
+                ${solvedHtml}
               </div>
             </td>`;
           }
@@ -2326,21 +2212,6 @@
         });
       });
     }
-
-    window.toggleFeetPlanted = function(idx) {
-      const wp = currentConfig.waypoints[idx];
-      if (!wp) return;
-      if (wp.feet_planted) delete wp.feet_planted; else wp.feet_planted = true;
-      renderApp();
-    };
-
-    window.resetSupportToAuto = function(idx) {
-      const wp = currentConfig.waypoints[idx];
-      if (!wp) return;
-      delete wp.support_ratio;
-      renderApp();
-      showToast(`Waypoint #${idx + 1}: Reverted to Adaptive CoM (Auto)`, "success");
-    };
 
     // =========================================================================
     // CELL EDIT POPOVER
@@ -2514,12 +2385,6 @@
         transition_duration_s: 0.25,
         posture: newPosture
       };
-      if (waypoints[idx].feet_planted) {
-        newWp.feet_planted = true;
-      }
-      if (waypoints[idx].support_ratio !== undefined) {
-        newWp.support_ratio = waypoints[idx].support_ratio;
-      }
 
       waypoints.splice(idx + 1, 0, newWp);
       renderApp();
@@ -2594,11 +2459,13 @@
       }
     }
 
+    let serverConfigs = [];
     async function loadConfigListFromServer() {
       try {
         const resp = await fetch("/api/configs");
         if (resp.ok) {
           const data = await resp.json();
+          serverConfigs = data.configs;
           const sel = document.getElementById("configSelect");
           sel.innerHTML = "";
           data.configs.forEach(cfg => {
@@ -2622,6 +2489,7 @@
             const json = await resp.json();
             currentConfig = json.data;
             currentFilePath = path;
+            inheritedSections = json.inherited || null;
             renderApp();
             showToast(`Loaded ${path}`, "success");
             return;
@@ -2686,7 +2554,7 @@
       if (window.showSaveFilePicker) {
         try {
           const handle = await window.showSaveFilePicker({
-            suggestedName: currentFilePath.split("/").pop() || "the_standing_technique.json",
+            suggestedName: currentFilePath.split("/").pop() || "the_pilot.json",
             types: [{ description: "JSON Document", accept: { "application/json": [".json"] } }]
           });
           const writable = await handle.createWritable();
@@ -2700,7 +2568,7 @@
       }
 
       // Final fallback: Direct Download
-      downloadJsonBlob(jsonStr, currentFilePath.split("/").pop() || "the_standing_technique.json");
+      downloadJsonBlob(jsonStr, currentFilePath.split("/").pop() || "the_pilot.json");
     }
 
     function downloadJsonBlob(jsonStr, filename) {
@@ -2721,7 +2589,7 @@
     // =========================================================================
     document.getElementById("btnSaveConfig").addEventListener("click", saveCurrentConfig);
     document.getElementById("btnDownloadConfig").addEventListener("click", () => {
-      downloadJsonBlob(JSON.stringify(currentConfig, null, 2), currentFilePath.split("/").pop() || "the_standing_technique.json");
+      downloadJsonBlob(JSON.stringify(currentConfig, null, 2), currentFilePath.split("/").pop() || "the_pilot.json");
     });
 
     document.getElementById("btnAddWaypointTop").addEventListener("click", addWaypointToEnd);
@@ -2771,6 +2639,14 @@
 
     document.getElementById("toggleChangesOnly").addEventListener("change", renderApp);
     document.getElementById("toggleDegrees").addEventListener("change", renderApp);
+    document.getElementById("toggleSolved").addEventListener("change", renderApp);
+
+    function copySolvedPosture(idx) {
+      const wp = currentConfig.waypoints[idx];
+      if (!wp.solved || !wp.solved.posture) return;
+      navigator.clipboard.writeText(JSON.stringify(wp.solved.posture, null, 2));
+      showToast(`Copied solved posture of #${idx + 1} (${Object.keys(wp.solved.posture).length} joints)`, "success");
+    }
     document.getElementById("toggleLimits").addEventListener("change", renderApp);
 
     // Raw JSON Modal
@@ -2795,6 +2671,226 @@
         showToast(`JSON Parse Error: ${err.message}`, "error");
       }
     });
+
+    // =========================================================================
+    // NEW CONFIG FILE
+    // =========================================================================
+    // Same rule as sanitize_config_name() in waypoint_explorer.py (server is authoritative).
+    function sanitizeConfigName(name) {
+      let stem = String(name || "").trim();
+      if (stem.toLowerCase().endsWith(".json")) stem = stem.slice(0, -5);
+      stem = stem.toLowerCase().replace(/[\s\-]+/g, "_").replace(/[^a-z0-9_]/g, "").replace(/^_+|_+$/g, "");
+      return stem ? stem + ".json" : "";
+    }
+
+    const newFileModal = document.getElementById("newFileModal");
+    function openNewFileDialog() {
+      const src = document.getElementById("newFileSource");
+      const wps = currentConfig.waypoints || [];
+      const cur = currentFilePath.split("/").pop();
+      let opts = `<option value="all">Full copy of ${escapeHtml(cur)} (all ${wps.length} waypoints)</option>`;
+      if (wps.length) opts += `<option value="0">Start pose only (#1 ${escapeHtml(wps[0].name || '')})</option>`;
+      wps.forEach((wp, i) => {
+        if (i > 0) opts += `<option value="0,${i}">Start pose + #${i + 1} ${escapeHtml(wp.name || '')}</option>`;
+      });
+      opts += `<option value="blank">Blank template</option>`;
+      src.innerHTML = opts;
+      src.value = wps.length ? "0" : "all";
+      document.getElementById("newFileName").value = "";
+      document.getElementById("newFileDesc").value = "";
+      updateNewFilePreview();
+      newFileModal.classList.add("open");
+      document.getElementById("newFileName").focus();
+    }
+    function updateNewFilePreview() {
+      const fn = sanitizeConfigName(document.getElementById("newFileName").value);
+      document.getElementById("newFilePreview").textContent = `configs/experiments/${fn || "….json"}`;
+    }
+    function buildNewConfig(sourceChoice, description) {
+      let cfg;
+      if (sourceChoice === "blank") {
+        cfg = JSON.parse(JSON.stringify(STARTER_TEMPLATE));
+      } else {
+        cfg = JSON.parse(JSON.stringify(currentConfig));
+        if (sourceChoice !== "all") {
+          const keep = sourceChoice.split(",").map(Number);
+          cfg.waypoints = keep.map(i => cfg.waypoints[i]).filter(Boolean);
+        }
+      }
+      // "solved" entries belong to the file they were solved in; drop them so the copy shows unsolved.
+      (cfg.waypoints || []).forEach(wp => delete wp.solved);
+      if (description) cfg.description = description;
+      return cfg;
+    }
+    async function createNewConfigFile() {
+      const rawName = document.getElementById("newFileName").value;
+      const filename = sanitizeConfigName(rawName);
+      if (!filename) { showToast("Enter a file name (letters or digits).", "error"); return; }
+      const cfg = buildNewConfig(document.getElementById("newFileSource").value,
+                                 document.getElementById("newFileDesc").value.trim());
+      const violations = findLimitViolations(cfg);
+      if (violations.length) {
+        showToast(`Not created: ${violations.length} joint value(s) outside the robot's limits. ${violations.slice(0, 3).join("; ")}`, "error");
+        return;
+      }
+      if (!isServerConnected) {
+        downloadJsonBlob(JSON.stringify(cfg, null, 2), filename);
+        newFileModal.classList.remove("open");
+        return;
+      }
+      try {
+        const resp = await fetch("/api/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: rawName, data: cfg })
+        });
+        const res = await resp.json();
+        if (!resp.ok) { showToast(`Not created: ${res.error || resp.status}`, "error"); return; }
+        newFileModal.classList.remove("open");
+        currentFilePath = res.path;
+        await loadConfigListFromServer();
+        await loadConfigFromPath(res.path);
+        showToast(`Created ${res.path}`, "success");
+      } catch (e) {
+        showToast(`Create failed: ${e.message}`, "error");
+      }
+    }
+    document.getElementById("btnNewFile").addEventListener("click", openNewFileDialog);
+    document.getElementById("newFileName").addEventListener("input", updateNewFilePreview);
+    document.getElementById("newFileName").addEventListener("keydown", (e) => { if (e.key === "Enter") createNewConfigFile(); });
+    document.getElementById("btnCreateNewFile").addEventListener("click", createNewConfigFile);
+    document.getElementById("btnCancelNewFile").addEventListener("click", () => newFileModal.classList.remove("open"));
+    document.getElementById("btnCloseNewFile").addEventListener("click", () => newFileModal.classList.remove("open"));
+
+    // =========================================================================
+    // PATH TIMING (POST /api/timing -> src.dynamics.time_keyframes)
+    // =========================================================================
+    const timingModal = document.getElementById("timingModal");
+    const TIMING_DEFAULT_FILES = ["the_pilot.json", "the_one_after_the_initial_stance.json", "the_release_position.json"];
+    let timingFiles = null;
+    const fileLabel = (path) => String(path).split("/").pop().replace(/\.json$/, "");
+
+    function renderTimingFiles() {
+      const opts = serverConfigs.map(c => `<option value="${escapeHtml(c.path)}">${escapeHtml(c.name)}</option>`).join("");
+      document.getElementById("timingFiles").innerHTML = timingFiles.map((f, i) => `
+        <div class="timing-file-row">
+          <span class="num">${i}</span>
+          <select class="input-select" data-i="${i}">${opts}</select>
+          <button class="btn btn-icon" data-up="${i}" title="Move up" ${i === 0 ? "disabled" : ""}>▲</button>
+          <button class="btn btn-icon" data-del="${i}" title="Remove">✕</button>
+        </div>`).join("");
+      document.querySelectorAll("#timingFiles select").forEach(sel => {
+        sel.value = timingFiles[+sel.dataset.i];
+        sel.addEventListener("change", () => { timingFiles[+sel.dataset.i] = sel.value; });
+      });
+      document.querySelectorAll("#timingFiles [data-del]").forEach(b => b.addEventListener("click", () => {
+        timingFiles.splice(+b.dataset.del, 1); renderTimingFiles();
+      }));
+      document.querySelectorAll("#timingFiles [data-up]").forEach(b => b.addEventListener("click", () => {
+        const i = +b.dataset.up; [timingFiles[i - 1], timingFiles[i]] = [timingFiles[i], timingFiles[i - 1]]; renderTimingFiles();
+      }));
+    }
+
+    async function openTimingPanel() {
+      if (!serverConfigs.length) await loadConfigListFromServer();
+      if (!serverConfigs.length) { showToast("Path timing needs the explorer server (python waypoint_explorer.py)", "error"); return; }
+      if (!timingFiles) {
+        const byName = Object.fromEntries(serverConfigs.map(c => [c.name, c.path]));
+        timingFiles = TIMING_DEFAULT_FILES.map(n => byName[n]).filter(Boolean);
+        if (timingFiles.length < 2) timingFiles = [currentFilePath, currentFilePath];
+      }
+      renderTimingFiles();
+      timingModal.classList.add("open");
+    }
+
+    async function runTiming() {
+      const btn = document.getElementById("btnRunTiming"), status = document.getElementById("timingStatus");
+      if (timingFiles.length < 2) { showToast("Pick at least two keyframe files", "error"); return; }
+      const mode = document.getElementById("timingMode").value;
+      btn.disabled = true;
+      status.textContent = mode === "kinematic" ? "Running… (a few seconds)" : "Running… (about 5–15 s)";
+      const t0 = performance.now();
+      try {
+        const resp = await fetch("/api/timing", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ files: timingFiles, mode, hand: document.getElementById("timingHand").value,
+                                 points: parseInt(document.getElementById("timingPoints").value) || 40 }),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || resp.statusText);
+        renderTimingResults(res);
+        status.textContent = `Done in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+      } catch (e) {
+        status.textContent = "";
+        document.getElementById("timingResults").innerHTML = `<div class="timing-result"><span class="timing-badge bad">Error</span> ${escapeHtml(e.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // Strip along the path: keyframe ticks, path speed (feasible) or impossible stretches (red).
+    function timingStrip(report, names, L, res) {
+      const W = 800, H = 64, pad = 14, x = s => pad + (W - 2 * pad) * s / L;
+      let svg = `<svg class="timing-strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+      svg += `<line x1="${x(0)}" y1="${H - 16}" x2="${x(L)}" y2="${H - 16}" stroke="#cbd5e1" stroke-width="2"/>`;
+      if (report.profile) {
+        const v = report.profile.path_speed, vmax = Math.max(...v) || 1;
+        const pts = report.profile.s.map((s, i) => `${x(s).toFixed(1)},${(H - 16 - (H - 26) * v[i] / vmax).toFixed(1)}`).join(" ");
+        svg += `<polyline points="${pts}" fill="none" stroke="#4f46e5" stroke-width="2"/>`;
+      }
+      (report.impossible_at_any_speed || []).forEach(st => {
+        const half = 0.5 / (res.points_per_segment || 40);
+        const w = x(Math.min(st.to_s + half, L)) - x(Math.max(st.from_s - half, 0));
+        svg += `<rect x="${x(Math.max(st.from_s - half, 0))}" y="6" width="${w}" height="${H - 22}" fill="#ef4444" opacity="0.35"><title>${escapeHtml(st.reason)} (s ${st.from_s}–${st.to_s})</title></rect>`;
+      });
+      for (let k = 0; k <= L; k++) {
+        svg += `<line x1="${x(k)}" y1="4" x2="${x(k)}" y2="${H - 12}" stroke="#0f172a" stroke-width="1"/>`;
+        svg += `<text x="${x(k)}" y="${H - 1}" font-size="10" text-anchor="${k === 0 ? "start" : k === L ? "end" : "middle"}" fill="#475569">${escapeHtml(names[k])}</text>`;
+      }
+      return svg + "</svg>";
+    }
+
+    function renderTimingResults(res) {
+      const names = res.keyframes.map(fileLabel), L = res.path_length;
+      const segName = seg => { const [a, b] = seg.split(" -> ").map(Number); return `${escapeHtml(names[a])} → ${escapeHtml(names[b])}`; };
+      const dict = (d, unit = "") => Object.entries(d || {}).map(([k, v]) => `${escapeHtml(k.replace(/_joint$/, ""))} ${v}${unit}`).join("<br>") || "–";
+      const titles = { kinematic: "Speed & acceleration limits", dynamic: "Torque & contact limits" };
+      let html = "";
+      for (const mode of ["kinematic", "dynamic"]) {
+        const r = res[mode];
+        if (!r) continue;
+        html += `<div class="timing-result"><h4><span>${titles[mode]}</span>`;
+        if (!r.feasible) {
+          html += `<span class="timing-badge bad">No speed works for this path</span></h4>`;
+          html += timingStrip(r, names, L, res);
+          if (r.start_speed_range) html += `<div class="timing-note">The first pose cannot be held at rest (allowed start speed ${r.start_speed_range.map(v => v.toFixed(2)).join("–")}).</div>`;
+          const rows = (r.impossible_at_any_speed || []).map(st => `<tr><td>${st.from_s}–${st.to_s}</td><td>${escapeHtml(st.reason)}</td><td>${dict(st.torque_needed_x, "×")}</td></tr>`).join("");
+          html += rows ? `<table><tr><th>Path stretch (s)</th><th>Impossible at any speed because</th><th>Torque needed (× limit)</th></tr>${rows}</table>`
+                       : `<div class="timing-note">Every point is possible on its own, but no speed profile links them (stuck near s = ${r.stuck_at_s}).</div>`;
+          html += `<div class="timing-note" style="margin-top:6px;">s counts along the path: file 0 is at s = 0, file 1 at s = 1, and so on.</div></div>`;
+          continue;
+        }
+        html += `<span class="timing-badge ok">Total ${r.total_s.toFixed(3)} s</span></h4>`;
+        html += timingStrip(r, names, L, res);
+        html += `<table><tr><th>Segment</th><th>Fastest time</th><th>If every joint ran flat out</th><th>Limited by (points at limit)</th><th>Peak speed (× limit)</th>${mode === "dynamic" ? "<th>Right foot down</th>" : ""}</tr>`;
+        r.segments.forEach(seg => {
+          html += `<tr><td>${segName(seg.segment)}</td><td><b>${seg.duration_s.toFixed(3)} s</b></td><td>${seg.speed_only_bound_s.toFixed(3)} s</td><td>${dict(seg.limiting_joints)}</td><td>${dict(seg.peak_speed_fraction, "×")}</td>${mode === "dynamic" ? `<td>${Math.round(seg.right_foot_on_floor * 100)}%</td>` : ""}</tr>`;
+        });
+        html += `</table><table><tr><th>Passing through</th><th>Fastest joints there (rad/s)</th></tr>`;
+        r.junctions.forEach(j => { html += `<tr><td>${escapeHtml(names[j.keyframe])}</td><td>${dict(j.joint_vel_rad_s)}</td></tr>`; });
+        const rel = r.release;
+        html += `</table><div class="timing-note" style="margin-top:6px;"><b>At ${escapeHtml(names[L])}</b> the shot would be moving at <b>${rel.speed_m_s} m/s</b>, ${rel.angle_deg}° above horizontal, velocity (x, y, z) = (${rel.shot_vel_m_s.join(", ")}) m/s → it would land <b>${rel.throw_m} m</b> past the stop board if released there. The blue line is the speed along the path.</div></div>`;
+      }
+      document.getElementById("timingResults").innerHTML = html;
+    }
+
+    document.getElementById("btnTiming").addEventListener("click", openTimingPanel);
+    document.getElementById("btnTimingAddFile").addEventListener("click", () => {
+      timingFiles.push(timingFiles[timingFiles.length - 1] || currentFilePath); renderTimingFiles();
+    });
+    document.getElementById("btnRunTiming").addEventListener("click", runTiming);
+    document.getElementById("btnCancelTiming").addEventListener("click", () => timingModal.classList.remove("open"));
+    document.getElementById("btnCloseTiming").addEventListener("click", () => timingModal.classList.remove("open"));
 
     function escapeHtml(str) {
       return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

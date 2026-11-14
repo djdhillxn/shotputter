@@ -1,8 +1,14 @@
-"""Generate the top-down IAAF shot-put arena and robot stance configuration diagram.
+"""Draw the top view of the shot-put arena in world coordinates, with the keyframe stances.
+
+One figure: the circle, stop board and landing sector (World Athletics dimensions), the world
+frame and heading convention, both feet of each keyframe file as the controller places them
+(each keyframe's start_pose, then its balance solve), and, when docs/throw_optimization holds a
+played-back run, where that put landed.
 
 From shotputter/: python docs/draw_shotput_arena_layout.py
 """
 
+import json
 import math
 import os
 from pathlib import Path
@@ -12,317 +18,218 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
 import matplotlib
 matplotlib.use("Agg")
+from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
-from matplotlib.patches import Arc, Circle, FancyArrowPatch, PathPatch, Polygon, Rectangle
-from matplotlib.path import Path as MplPath
+from matplotlib.patches import Circle, FancyArrowPatch, Polygon, Wedge
+import mujoco
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# Color palette matching planar_leg_ik
-BLUE = "#2874ba"
-LIGHT_BLUE = "#e8f1fb"
-ORANGE = "#d77923"
-LIGHT_ORANGE = "#fdf1e7"
-GREEN = "#16856b"
-LIGHT_GREEN = "#e7f6f2"
-PURPLE = "#8952b3"
-LIGHT_PURPLE = "#f3ebf9"
-INK = "#203149"
-GRAY = "#8e9bae"
-LIGHT_GRAY = "#e2e7ef"
-BG_COLOR = "#f6f8fc"
-SECTOR_FILL = "#fdf8ee"
-CIRCLE_FILL = "#ffffff"
-TOEBOARD_COLOR = "#d9534f"
+from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController   # noqa: E402
+from src.shot import SECTOR_ANGLE_DEG                                             # noqa: E402
+from src.utils import heading                                                      # noqa: E402
+
+INK, GRAY, GRID = "#203149", "#8e9bae", "#e3e8ef"
+CIRCLE_EDGE, CIRCLE_FILL, SECTOR_EDGE, SECTOR_FILL = "#2874ba", "#f2f6fb", "#d77923", "#fdf6ea"
+BOARD, BOARD_EDGE, SHOT = "#d9534f", "#990000", "#d4a017"
+RADIUS_M = 1.0675            # inside radius of the circle (diameter 2.135 m)
+BOARD_LENGTH_M = 1.22        # stop board, inner edge
+BOARD_WIDTH_M = 0.112        # top width of the board, outward from the rim
+KEYFRAMES = (                # file, label, colour
+    ("the_pilot", "start stance", "#2874ba"),
+    ("the_one_after_the_initial_stance", "turned (power position)", "#d77923"),
+    ("the_release_position", "release", "#16856b"),
+    ("the_final_resting_one", "finish (shot gone)", "#8952b3"),
+)
 
 
-def draw_arrow(ax, start, end, color=INK, lw=1.6, mutation_scale=14, **kwargs):
-    ax.add_patch(
-        FancyArrowPatch(
-            start,
-            end,
-            arrowstyle="->",
-            mutation_scale=mutation_scale,
-            color=color,
-            lw=lw,
-            **kwargs,
-        )
-    )
+def place_keyframes():
+    """Both feet (sole outline, ankle point, heading), the pelvis and the shot of each keyframe,
+    after the controller's reset: the start_pose placement and the balance solve."""
+    model = mujoco.MjModel.from_xml_path(str(ROOT / "assets/h1_2_shotput_scene.xml"))
+    data = mujoco.MjData(model)
+    ctrl = WholeBodyShotPutController(model, data)
+    kin = ctrl.kinematics
+    out = []
+    for name, label, colour in KEYFRAMES:
+        params = ThrowTrajectoryParams.from_config(ROOT / "configs/experiments" / f"{name}.json")
+        ctrl.reset(params)
+        pose = params.settings["start_pose"]
+        feet = {}
+        for side, body in (("left", kin.left_foot_body_id), ("right", kin.right_foot_body_id)):
+            rot = data.xmat[body].reshape(3, 3)
+            poly = ctrl.stance.sole_polygon[side][:, :2]
+            local = np.c_[poly, np.full(len(poly), ctrl.stance.sole_center_local[side][2])]
+            feet[side] = {"sole": (data.xpos[body] + local @ rot.T)[:, :2], "ankle": data.xpos[body][:2].copy(),
+                          "heading_deg": math.degrees(heading(rot))}
+        pelvis = data.xmat[kin.pelvis_id].reshape(3, 3)
+        out.append({"name": name, "label": label, "colour": colour, "feet": feet,
+                    "planted": pose["planted_foot"], "holding": pose["holding_shot"],
+                    "pelvis": data.qpos[:2].copy(), "pelvis_heading_deg": math.degrees(heading(pelvis)),
+                    "shot": data.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 2].copy()})
+    return out
 
 
-def draw_double_arrow(ax, start, end, color=GRAY, lw=1.2, mutation_scale=10, **kwargs):
-    ax.add_patch(
-        FancyArrowPatch(
-            start,
-            end,
-            arrowstyle="<->",
-            mutation_scale=mutation_scale,
-            color=color,
-            lw=lw,
-            **kwargs,
-        )
-    )
+def arrow(ax, start, end, color=INK, lw=1.6, style="-|>", scale=14, **kw):
+    ax.add_patch(FancyArrowPatch(start, end, arrowstyle=style, mutation_scale=scale, color=color, lw=lw, **kw))
 
 
-def draw_foot(ax, center_x, center_y, yaw_rad, length=0.234, width=0.085,
-              ankle_offset_from_heel=0.060, color=BLUE, alpha=0.85, label=None, zorder=5):
-    """
-    Draw a top-down footprint oriented at yaw_rad (0 = points toward +x).
-    ankle_offset_from_heel: distance from back of heel to ankle pivot.
-    """
-    # Foot-local coordinates (heel at -ankle_offset, toe at length - ankle_offset)
-    x_back = -ankle_offset_from_heel
-    x_front = length - ankle_offset_from_heel
-    y_half = width / 2.0
-    
-    # Rounded rectangular shoe profile
-    corners = np.array([
-        [x_back + 0.02, -y_half],
-        [x_front - 0.03, -y_half],
-        [x_front, -y_half + 0.02],
-        [x_front, y_half - 0.02],
-        [x_front - 0.03, y_half],
-        [x_back + 0.02, y_half],
-        [x_back, y_half - 0.02],
-        [x_back, -y_half + 0.02],
-    ])
-    
-    # Rotate by yaw
-    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
-    R = np.array([[c, -s], [s, c]])
-    rot_corners = corners @ R.T + np.array([center_x, center_y])
-    
-    poly = Polygon(rot_corners, closed=True, facecolor=color, edgecolor=INK,
-                   alpha=alpha, lw=1.5, zorder=zorder)
-    ax.add_patch(poly)
-    
-    # Ankle pivot dot
-    ax.scatter([center_x], [center_y], s=35, color="white", edgecolor=INK, lw=1.2, zorder=zorder + 1)
-    
-    # Direction notch / line toward toes
-    toe_dir = np.array([math.cos(yaw_rad), math.sin(yaw_rad)])
-    toe_tip = np.array([center_x, center_y]) + toe_dir * (x_front * 0.85)
-    ax.plot([center_x, toe_tip[0]], [center_y, toe_tip[1]], color=INK, lw=1.0, zorder=zorder + 1)
-    
-    if label:
-        offset_dir = np.array([-math.sin(yaw_rad), math.cos(yaw_rad)])
-        lbl_pos = np.array([center_x, center_y]) + offset_dir * 0.12
-        ax.text(lbl_pos[0], lbl_pos[1], label, fontsize=9.5, weight="bold",
-                color=color, ha="center", va="center", zorder=zorder + 2)
+def ring_arc(r_in, r_out, a0, a1, n=60):
+    a = np.linspace(a0, a1, n)
+    return np.vstack([np.c_[r_in * np.cos(a), r_in * np.sin(a)], np.c_[r_out * np.cos(a[::-1]), r_out * np.sin(a[::-1])]])
 
 
 def main():
-    R_circle = 1.0675
-    theta_sector = math.radians(34.92)  # 34.92 deg total
-    half_sector = theta_sector / 2.0    # 17.46 deg
+    keyframes = place_keyframes()
+    half = math.radians(0.5 * SECTOR_ANGLE_DEG)
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10.5, "text.color": INK, "svg.fonttype": "none",
+                         "axes.edgecolor": "#c3ccd8", "xtick.color": "#56657a", "ytick.color": "#56657a"})
+    fig, ax = plt.subplots(figsize=(16.5, 9.6), facecolor="white")
+    ax.set_facecolor("white")
+    ax.set_aspect("equal")
+    ax.set_xlim(-1.45, 4.95)
+    ax.set_ylim(-1.75, 1.75)
+    ax.grid(True, color=GRID, lw=0.8, zorder=0)
+    ax.set_axisbelow(True)
 
-    plt.rcParams.update({
-        "font.family": "DejaVu Sans",
-        "font.size": 11,
-        "text.color": INK,
-        "svg.fonttype": "none",
-    })
+    # landing sector, with distance-past-the-rim arcs
+    reach = 5.2
+    ax.add_patch(Wedge((0, 0), reach, -math.degrees(half), math.degrees(half), width=reach - RADIUS_M,
+                       facecolor=SECTOR_FILL, edgecolor="none", zorder=1))
+    for sign in (1, -1):
+        ax.plot([RADIUS_M * math.cos(half), reach * math.cos(half)],
+                [sign * RADIUS_M * math.sin(half), sign * reach * math.sin(half)], color=SECTOR_EDGE, lw=1.8, zorder=2)
+    for d in (1, 2, 3):
+        r = RADIUS_M + d
+        a = np.linspace(-half, half, 80)
+        ax.plot(r * np.cos(a), r * np.sin(a), color=SECTOR_EDGE, lw=0.8, ls=(0, (4, 4)), alpha=0.55, zorder=2)
+        ax.text(r * math.cos(half), r * math.sin(half) + 0.07, f"{d} m", color=SECTOR_EDGE, fontsize=9,
+                ha="center", va="bottom")
+    ax.text(3.75, 0.0, f"landing sector {SECTOR_ANGLE_DEG}°\n(arcs: distance past the rim)", color=SECTOR_EDGE,
+            fontsize=10, weight="bold", ha="center", va="center", zorder=3)
 
-    fig = plt.figure(figsize=(19, 10.5), facecolor=BG_COLOR)
-    
-    # Header
-    fig.text(0.04, 0.955, "IAAF Shot Put Arena Geometry & Robot Stance Configuration",
-             fontsize=23, weight="bold", color=INK)
-    fig.text(0.04, 0.925,
-             "World Coordinates  ·  Circular Ring & Sector Dimensions  ·  standing_sideways.json vs. Athletic Power Position",
-             fontsize=12.5, color="#5c6b7e")
+    # circle, its diameter, stop board
+    ax.add_patch(Circle((0, 0), RADIUS_M, facecolor=CIRCLE_FILL, edgecolor=CIRCLE_EDGE, lw=2.4, zorder=2))
+    a_board = BOARD_LENGTH_M / (2 * RADIUS_M)
+    ax.add_patch(Polygon(ring_arc(RADIUS_M, RADIUS_M + BOARD_WIDTH_M, -a_board, a_board), facecolor=BOARD,
+                         edgecolor=BOARD_EDGE, lw=1.2, zorder=4))
+    ax.annotate("stop board: 1.22 m long, 0.10 m high\nfoul if a foot touches its top or beyond",
+                xy=((RADIUS_M + BOARD_WIDTH_M) * math.cos(0.75 * a_board), (RADIUS_M + BOARD_WIDTH_M) * math.sin(0.75 * a_board)),
+                xytext=(1.55, 1.3), fontsize=9.5, color=BOARD_EDGE, weight="bold",
+                arrowprops=dict(arrowstyle="-", color=BOARD_EDGE, lw=1.0), zorder=6)
+    arrow(ax, (-RADIUS_M, -1.33), (RADIUS_M, -1.33), color=GRAY, lw=1.2, style="<|-|>", scale=10)
+    for x in (-RADIUS_M, RADIUS_M):
+        ax.plot([x, x], [-1.41, -1.25], color=GRAY, lw=1.0, zorder=1)
+    ax.text(0, -1.42, "circle: diameter 2.135 m (7 ft), radius R = 1.0675 m", ha="center", va="top", fontsize=9.5,
+            color="#56657a", weight="bold")
 
-    # =========================================================================
-    # Panel 1: Complete World Arena Layout (Macro View)
-    # =========================================================================
-    ax1 = fig.add_axes([0.04, 0.10, 0.44, 0.78])
-    ax1.set_aspect("equal")
-    ax1.set_xlim(-1.6, 3.8)
-    ax1.set_ylim(-2.1, 2.1)
-    ax1.set_facecolor("#ffffff")
-    ax1.set_title("1  ·  World Coordinate Frame & IAAF Field Dimensions",
-                  loc="left", fontsize=14, weight="bold", pad=12)
+    # glide-era zones along x (configs/experiments/glide.json and relatives)
+    for x0, x1, text in ((-0.85, -0.75, "glide start"), (-0.10, 0.20, "centre / power"), (0.65, 0.90, "front delivery")):
+        ax.plot([x0, x1], [-0.93, -0.93], color="#a78bc4", lw=3, solid_capstyle="butt", zorder=3)
+        ax.text(0.5 * (x0 + x1), -0.88, f"{text}\nx {x0:+.2f}…{x1:+.2f}", ha="center", va="bottom", fontsize=7.5,
+                color="#7b5aa6", zorder=3)
+    ax.text(-0.98, -0.93, "glide zones", ha="right", va="center", fontsize=7.5, color="#7b5aa6", style="italic")
 
-    # Sector fan background
-    sector_len = 3.6
-    sector_pts = [[0, 0]]
-    for angle in np.linspace(-half_sector, half_sector, 40):
-        sector_pts.append([sector_len * math.cos(angle), sector_len * math.sin(angle)])
-    sector_pts.append([0, 0])
-    ax1.add_patch(Polygon(sector_pts, facecolor=SECTOR_FILL, edgecolor="#ecd8b5", lw=1.2, zorder=1))
+    # world frame and the heading convention
+    arrow(ax, (0, 0), (1.42, 0), lw=2.2, scale=16, zorder=7)
+    arrow(ax, (0, 0), (0, 1.42), lw=2.2, scale=16, zorder=7)
+    ax.text(1.44, -0.07, "+x: toward the sector", fontsize=10, weight="bold", va="top")
+    ax.text(0.05, 1.45, "+y: left, facing the sector", fontsize=10, weight="bold", va="bottom")
+    ax.scatter([0], [0], s=36, color=INK, zorder=8)
+    ax.text(-0.05, 0.06, "origin (0, 0): circle centre", fontsize=8.5, ha="right", va="bottom", zorder=8)
+    c = np.array([-0.62, 0.42])                                # heading convention
+    arrow(ax, tuple(c), tuple(c + (0.3, 0)), color=GRAY, lw=1.3, scale=10, zorder=7)
+    a = np.linspace(0, math.radians(75), 40)
+    ax.plot(c[0] + 0.2 * np.cos(a), c[1] + 0.2 * np.sin(a), color=GRAY, lw=1.1, zorder=7)
+    arrow(ax, tuple(c + 0.2 * np.array([math.cos(math.radians(65)), math.sin(math.radians(65))])),
+          tuple(c + 0.2 * np.array([math.cos(math.radians(75)), math.sin(math.radians(75))])), color=GRAY, lw=1.1,
+          scale=9, zorder=7)
+    ax.text(c[0] + 0.12, c[1] - 0.06, "heading: 0° = toward the sector,\n+ = counter-clockwise,\n−90° = facing −y",
+            fontsize=8, color="#56657a", ha="center", va="top", zorder=7)
 
-    # Sector lines
-    ax1.plot([0, sector_len * math.cos(half_sector)], [0, sector_len * math.sin(half_sector)],
-             color=ORANGE, lw=2.0, zorder=2, label="Sector boundary (+17.46°)")
-    ax1.plot([0, sector_len * math.cos(-half_sector)], [0, sector_len * math.sin(-half_sector)],
-             color=ORANGE, lw=2.0, zorder=2, label="Sector boundary (−17.46°)")
+    # the keyframes' feet: left solid, right dashed; the planted foot's ankle ringed
+    for kf in keyframes:
+        for side, foot in kf["feet"].items():
+            ax.add_patch(Polygon(foot["sole"], closed=True, facecolor=kf["colour"], alpha=0.22, edgecolor="none", zorder=5))
+            ax.add_patch(Polygon(foot["sole"], closed=True, fill=False, edgecolor=kf["colour"], lw=1.6,
+                                 ls="-" if side == "left" else (0, (3, 2)), zorder=6))
+            if side == kf["planted"]:
+                ax.scatter(*foot["ankle"], s=70, facecolor="white", edgecolor=kf["colour"], lw=1.8, zorder=7)
+    start, turned = keyframes[0], keyframes[1]
+    # start stance: pelvis heading and the shot in the hand
+    p, h = start["pelvis"], math.radians(start["pelvis_heading_deg"])
+    arrow(ax, tuple(p), (p[0] + 0.42 * math.cos(h), p[1] + 0.42 * math.sin(h)), color=start["colour"], lw=2.0, zorder=8)
+    ax.scatter(*p, s=40, color=start["colour"], zorder=8)
+    ax.annotate(f"start: pelvis heading {start['pelvis_heading_deg']:.0f}°\n(sideways, facing −y)",
+                xy=(p[0] + 0.3 * math.cos(h), p[1] + 0.3 * math.sin(h)), xytext=(-1.32, -0.62), fontsize=8.5,
+                color=start["colour"], weight="bold", arrowprops=dict(arrowstyle="-", color=start["colour"], lw=0.8),
+                zorder=8)
+    ax.scatter(*start["shot"], s=110, color=SHOT, edgecolor=INK, lw=1.2, zorder=9)
+    ax.annotate("7.26 kg shot in the right hand", xy=tuple(start["shot"]), xytext=(-1.32, -0.3), fontsize=8.5,
+                color="#855a00", weight="bold", arrowprops=dict(arrowstyle="-", color="#855a00", lw=0.8), zorder=9)
+    # stance widths of the start and the power position, written along the ankle-to-ankle line
+    for kf, side, f in ((start, -1, 0.45), (turned, 1, 0.7)):     # f: where along the line the label sits
+        left, right = kf["feet"]["left"]["ankle"], kf["feet"]["right"]["ankle"]
+        ax.plot([left[0], right[0]], [left[1], right[1]], color=kf["colour"], lw=1.1, ls=(0, (2, 2)), zorder=7)
+        along = (left - right) / np.linalg.norm(left - right)
+        mid = right + f * (left - right) + side * (0.04 if side > 0 else 0.07) * np.array([-along[1], along[0]])
+        ax.text(*mid, f"{np.linalg.norm(left - right):.2f} m", fontsize=8.5, color=kf["colour"], weight="bold",
+                rotation=math.degrees(math.atan2(along[1], along[0])), rotation_mode="anchor",
+                ha="center", va="bottom" if side > 0 else "top", zorder=8)
 
-    # Sector angle arc annotation
-    arc_rad = 2.2
-    arc_angles = np.linspace(-half_sector, half_sector, 50)
-    ax1.plot(arc_rad * np.cos(arc_angles), arc_rad * np.sin(arc_angles), color=ORANGE, lw=1.5, ls="--", zorder=3)
-    ax1.text(arc_rad + 0.12, 0.0, "34.92° IAAF\nLanding Sector", color=ORANGE, fontsize=10, weight="bold", va="center")
+    # the played-back put, if this checkout has it
+    run = ROOT / "docs/throw_optimization"
+    if (run / "metrics.json").exists():
+        metrics = json.loads((run / "metrics.json").read_text())
+        planned = json.loads((run / "summary.json").read_text())["landing"] if (run / "summary.json").exists() else None
+        land = np.array(metrics["landing"]["xy_m"])
+        ax.plot([0, land[0]], [0, land[1]], color=INK, lw=0.9, ls=(0, (1, 2)), zorder=3)
+        ax.scatter(*land, s=110, color=SHOT, edgecolor=INK, lw=1.2, zorder=9)
+        text = f"physics playback: lands {metrics['landing']['distance_past_rim_m']:.2f} m past the rim"
+        if planned:
+            ax.scatter(*planned["xy_m"], s=90, facecolor="white", edgecolor=INK, lw=1.2, zorder=9)
+            text += f"\nplan (open circle): {planned['distance_past_rim_m']:.2f} m"
+        ax.annotate(text + "\ndocs/throw_optimization", xy=tuple(land), xytext=(2.15, -1.62), fontsize=9,
+                    weight="bold", arrowprops=dict(arrowstyle="-", color=INK, lw=0.8), zorder=9)
 
-    # Throwing circle
-    circle = Circle((0, 0), R_circle, facecolor="#f0f4fa", edgecolor=BLUE, lw=2.5, zorder=3)
-    ax1.add_patch(circle)
+    # the pose-file keys that place a keyframe
+    keys = ("POSE-FILE KEYS (configs/README.md)\n"
+            "start_pose.planted_foot          right | left\n"
+            "start_pose.planted_foot_xy_m     its ankle point [x, y]  (ringed)\n"
+            "start_pose.planted_foot_heading_deg\n"
+            "                                 0° = toward the sector, −90° = facing −y\n"
+            "start_pose.other_foot            free | toe\n"
+            "start_pose.other_foot_xy_m,      the other ankle point and heading, held\n"
+            "  other_foot_heading_deg         there by the balance solve (or null)\n"
+            "waypoints[].posture              joint angles (rad); a flat sole needs\n"
+            "                                 hip_pitch + knee + ankle_pitch = 0")
+    ax.text(0.47, -0.085, keys, fontsize=8.6, family="monospace", va="top", ha="left", transform=ax.transAxes,
+            bbox=dict(boxstyle="round,pad=0.5", facecolor="white", edgecolor="#cbd5e1", lw=1.0))
 
-    # Circle diameter / center divider line (y-axis through center)
-    ax1.plot([0, 0], [-R_circle - 0.25, R_circle + 0.25], color=GRAY, lw=1.4, ls="--", zorder=4)
-    # Circle midline extensions (standard IAAF 0.75m side lines)
-    ax1.plot([0, 0], [R_circle, R_circle + 0.75], color=BLUE, lw=2.2, zorder=4)
-    ax1.plot([0, 0], [-R_circle, -R_circle - 0.75], color=BLUE, lw=2.2, zorder=4)
+    handles = [Line2D([0], [0], color=c, lw=6, alpha=0.45, label=f"{label}: {name}.json")
+               for name, label, c in KEYFRAMES]
+    handles += [Line2D([0], [0], color=INK, lw=1.4, label="left foot (solid outline)"),
+                Line2D([0], [0], color=INK, lw=1.4, ls=(0, (3, 2)), label="right foot (dashed outline)"),
+                Line2D([0], [0], marker="o", color="w", markerfacecolor="white", markeredgecolor=INK, markersize=8,
+                       label="planted foot's ankle point (start_pose.planted_foot_xy_m)"),
+                Line2D([0], [0], color=start["colour"], lw=1.1, ls=(0, (2, 2)),
+                       label="ankle to ankle: stance width (start, power position)")]
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, -0.075), fontsize=9, framealpha=1.0,
+              title="keyframe feet, as the controller places them (start_pose, then the balance solve)",
+              title_fontsize=9, alignment="left")
 
-    # Toe board / stop board (curved arc at the front +x)
-    board_angles = np.linspace(-math.asin(0.61 / R_circle), math.asin(0.61 / R_circle), 30)
-    inner_arc = np.column_stack([R_circle * np.cos(board_angles), R_circle * np.sin(board_angles)])
-    outer_arc = np.column_stack([(R_circle + 0.10) * np.cos(board_angles[::-1]), (R_circle + 0.10) * np.sin(board_angles[::-1])])
-    board_poly = np.vstack([inner_arc, outer_arc])
-    ax1.add_patch(Polygon(board_poly, facecolor=TOEBOARD_COLOR, edgecolor="#900", lw=1.5, zorder=5))
-    ax1.text(R_circle + 0.16, 0.45, "Toe Board (Stop Board)\nLength: 1.22 m · Height: 0.10 m\nFOUL if foot touches top/beyond",
-             color="#a00", fontsize=9.5, weight="bold")
-
-    # World coordinate axes arrows at (0, 0)
-    draw_arrow(ax1, (0, 0), (1.5, 0), color=INK, lw=2.5, mutation_scale=16, zorder=6)
-    draw_arrow(ax1, (0, 0), (0, 1.5), color=INK, lw=2.5, mutation_scale=16, zorder=6)
-    ax1.scatter([0], [0], s=60, color=INK, zorder=7)
-    ax1.text(1.55, 0.05, "+x (Throwing Direction)", fontsize=11, weight="bold", color=INK)
-    ax1.text(0.06, 1.55, "+y (Left Lateral)", fontsize=11, weight="bold", color=INK)
-    ax1.text(-0.06, -0.15, "World Origin (0, 0)\nCircle Center", fontsize=9.5, ha="right", color=INK)
-
-    # Annotate Circle Dimensions
-    draw_double_arrow(ax1, (-R_circle, -1.35), (R_circle, -1.35), color=GRAY, lw=1.4)
-    ax1.plot([-R_circle, -R_circle], [-R_circle, -1.45], ":", color=GRAY, lw=1)
-    ax1.plot([R_circle, R_circle], [0, -1.45], ":", color=GRAY, lw=1)
-    ax1.text(0, -1.48, "Diameter: 2.135 m (7 ft)  ·  Radius R = 1.0675 m",
-             ha="center", va="top", fontsize=10.5, weight="bold", color=GRAY)
-
-    # Circle Zones Annotations
-    ax1.text(-0.75, 0.85, "Glide Start Zone\n(x ≈ -0.75 to -0.85 m)", fontsize=9.5,
-             color=PURPLE, weight="bold", ha="center", bbox=dict(boxstyle="round,pad=0.3", fc=LIGHT_PURPLE, ec=PURPLE, lw=0.8))
-    ax1.text(0.0, -0.85, "Center Power Zone\n(x ≈ -0.10 to +0.20 m)", fontsize=9.5,
-             color=BLUE, weight="bold", ha="center", bbox=dict(boxstyle="round,pad=0.3", fc=LIGHT_BLUE, ec=BLUE, lw=0.8))
-    ax1.text(0.70, 0.85, "Front Delivery Zone\n(x ≈ +0.65 to +0.90 m)", fontsize=9.5,
-             color=GREEN, weight="bold", ha="center", bbox=dict(boxstyle="round,pad=0.3", fc=LIGHT_GREEN, ec=GREEN, lw=0.8))
-
-    # Grid & ticks
-    ax1.set_xlabel("World x [meters] (down-sector)", fontsize=11, labelpad=6)
-    ax1.set_ylabel("World y [meters] (cross-sector)", fontsize=11, labelpad=6)
-    ax1.grid(True, linestyle=":", alpha=0.5, color="#cad2de")
-
-    # =========================================================================
-    # Panel 2: Detailed Circle Stance & Config Parameter Mapping
-    # =========================================================================
-    ax2 = fig.add_axes([0.53, 0.10, 0.43, 0.78])
-    ax2.set_aspect("equal")
-    ax2.set_xlim(-1.25, 1.35)
-    ax2.set_ylim(-1.25, 1.25)
-    ax2.set_facecolor("#ffffff")
-    ax2.set_title("2  ·  Foot Stance & Config Parameters inside the Circle",
-                  loc="left", fontsize=14, weight="bold", pad=12)
-
-    # Circle background in panel 2
-    circle2 = Circle((0, 0), R_circle, facecolor="#fafcff", edgecolor=BLUE, lw=2.2, zorder=2)
-    ax2.add_patch(circle2)
-    ax2.plot([0, 0], [-R_circle, R_circle], "--", color=LIGHT_GRAY, lw=1.2, zorder=2)
-    ax2.plot([-R_circle, R_circle], [0, 0], "--", color=LIGHT_GRAY, lw=1.2, zorder=2)
-
-    # Toe board visual
-    board_poly2 = np.vstack([inner_arc, outer_arc])
-    ax2.add_patch(Polygon(board_poly2, facecolor=TOEBOARD_COLOR, edgecolor="#900", lw=1.2, zorder=3))
-
-    # --- Stance A: Actual standing_sideways.json (Current Baseline) ---
-    # In standing_sideways: pelvis_yaw_rad = -pi/2 (robot faces world -y).
-    # Robot left hip is at world x = +0.163, y = 0.0. Feet point toward -y (yaw = -pi/2).
-    lf_x_side, lf_y_side = 0.163, 0.000
-    rf_x_side, rf_y_side = -0.163, 0.000
-    foot_yaw_side = -math.pi / 2.0  # points toward -y
-
-    draw_foot(ax2, lf_x_side, lf_y_side, foot_yaw_side, color=BLUE, label="Left Foot\n(x=+0.163)")
-    draw_foot(ax2, rf_x_side, rf_y_side, foot_yaw_side, color=PURPLE, label="Right Foot\n(x=-0.163)")
-
-    # Pelvis Marker & Heading Arrow for standing_sideways
-    ax2.scatter([0.0], [0.0], s=120, color=INK, zorder=7, marker="o")
-    draw_arrow(ax2, (0, 0), (0, -0.45), color=INK, lw=2.2, mutation_scale=15, zorder=8)
-    ax2.text(0.04, -0.40, "Pelvis Heading\nyaw = -1.571 rad (-90°)\n(Facing -y sideways)",
-             fontsize=9.5, weight="bold", color=INK)
-    ax2.text(0.03, 0.06, "Pelvis (0.0, 0.0)", fontsize=10, weight="bold", color=INK)
-
-    # Dimension: Hip-to-hip / Ankle-to-ankle Stance Width in standing_sideways
-    draw_double_arrow(ax2, (-0.163, 0.18), (0.163, 0.18), color=INK, lw=1.3)
-    ax2.plot([-0.163, -0.163], [0, 0.22], ":", color=GRAY)
-    ax2.plot([0.163, 0.163], [0, 0.22], ":", color=GRAY)
-    ax2.text(0.0, 0.21, "Natural Stance Width: 0.326 m\n(2 × hip offset 0.163 m)",
-             fontsize=9, weight="bold", ha="center", color=INK)
-
-    # Shot & Hand Position
-    shot_x, shot_y = -0.1899, -0.0299
-    ax2.scatter([shot_x], [shot_y], s=160, color="#d4a017", edgecolor=INK, lw=1.5, zorder=9)
-    ax2.text(shot_x - 0.08, shot_y - 0.12, "Shot & Hand\n(-0.19, -0.03) m\n(Tucked at neck)",
-             fontsize=9, weight="bold", color="#855a00")
-
-    # --- Stance B: Proposed Athletic Power Position (Future Glide Destination) ---
-    # Athletic power position has wide base: Right foot near center (turned ~60 deg),
-    # Left foot forward toward board (staggered slightly +y to open hips).
-    rf_power_x, rf_power_y = -0.05, -0.18
-    rf_power_yaw = -math.pi / 3.0  # -60 deg
-    lf_power_x, lf_power_y = 0.65, 0.18
-    lf_power_yaw = -math.pi / 12.0  # -15 deg
-
-    draw_foot(ax2, rf_power_x, rf_power_y, rf_power_yaw, color=ORANGE, alpha=0.35)
-    draw_foot(ax2, lf_power_x, lf_power_y, lf_power_yaw, color=GREEN, alpha=0.35)
-
-    # Label the proposed power stance
-    ax2.plot([rf_power_x, lf_power_x], [rf_power_y, lf_power_y], "--", color="#16856b", lw=1.6, alpha=0.7)
-    ax2.text(0.30, -0.05, "Athletic Power Stance (Roadmap)\nStance Spread ≈ 0.75 m · Heel-Toe Stagger",
-             fontsize=9.5, color=GREEN, weight="bold", rotation=25, alpha=0.9, ha="center")
-
-    # Explanatory Parameter Callout Box
-    props = dict(boxstyle="round,pad=0.5", facecolor="#ffffff", edgecolor="#cbd5e1", lw=1.2)
-    info_text = (
-        "CONFIG PARAMETER REFERENCE:\n"
-        "────────────────────────────────────────────\n"
-        "• parameters.initial_pelvis_x_m :\n"
-        "   Translates pelvis along World x (+x = sector).\n"
-        "• initial_base.pelvis_y_m :\n"
-        "   Translates pelvis laterally (+y = left side).\n"
-        "• initial_base.pelvis_yaw_rad :\n"
-        "   0.0 = face +x (sector)  |  -1.571 = face -y (sideways)\n"
-        "   +3.142 = face -x (rear-facing glide start)\n"
-        "• initial_base.align_foot : 'lowest' / 'left' / 'right'\n"
-        "   Auto-computes vertical z drop so sole rests at z=0.\n"
-        "• postures.initial : joint angles in radians.\n"
-        "   Leg pitch: hip_pitch + knee + ankle_pitch = 0\n"
-        "   (use solve_planar_leg_ik(dx, dz) for exact foot reach!)"
-    )
-    ax2.text(-1.18, -1.18, info_text, fontsize=8.8, va="bottom", ha="left",
-             bbox=props, fontfamily="monospace", color=INK)
-
-    # Grid & ticks
-    ax2.set_xlabel("World x [meters]", fontsize=11, labelpad=6)
-    ax2.set_ylabel("World y [meters]", fontsize=11, labelpad=6)
-    ax2.grid(True, linestyle=":", alpha=0.5, color="#cad2de")
-
-    # Legend for Panel 2
-    legend_elements = [
-        matplotlib.lines.Line2D([0], [0], marker="s", color="w", markerfacecolor=BLUE, markersize=10, label="Left Foot (standing_sideways)"),
-        matplotlib.lines.Line2D([0], [0], marker="s", color="w", markerfacecolor=PURPLE, markersize=10, label="Right Foot (standing_sideways)"),
-        matplotlib.lines.Line2D([0], [0], marker="o", color="w", markerfacecolor="#d4a017", markersize=11, label="7.26 kg Shot at right hand"),
-        matplotlib.lines.Line2D([0], [0], marker="s", color="w", markerfacecolor=GREEN, alpha=0.5, markersize=10, label="Ideal Power Stance (Phase A)"),
-        matplotlib.lines.Line2D([0], [0], color=TOEBOARD_COLOR, lw=3, label="Toe Board Barrier"),
-    ]
-    ax2.legend(handles=legend_elements, loc="upper left", fontsize=9, framealpha=0.92)
-
-    # Save SVG and PNG
-    out_svg = ROOT / "docs/shotput_arena_layout.svg"
-    out_png = ROOT / "docs/shotput_arena_layout.png"
-    plt.savefig(out_svg, format="svg", bbox_inches="tight")
-    plt.savefig(out_png, format="png", dpi=180, bbox_inches="tight")
-    plt.close()
-    print(f"Saved: {out_svg}")
-    print(f"Saved: {out_png}")
+    ax.set_xlabel("world x [m]  (toward the sector)")
+    ax.set_ylabel("world y [m]  (left)")
+    ax.set_title("Shot-put arena, world frame and the keyframe stances (top view)", fontsize=15, weight="bold",
+                 loc="left", pad=12)
+    fig.tight_layout()
+    for suffix in ("svg", "png"):
+        out = ROOT / f"docs/shotput_arena_layout.{suffix}"
+        fig.savefig(out, format=suffix, dpi=180 if suffix == "png" else None, facecolor="white", bbox_inches="tight")
+        print(f"Saved: {out}")
+    plt.close(fig)
 
 
 if __name__ == "__main__":

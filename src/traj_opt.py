@@ -191,7 +191,6 @@ def measure_cradle(config=None):
     data = mujoco.MjData(model)
     ctrl = WholeBodyShotPutController(model, data)
     params = ThrowTrajectoryParams.from_config(keyframe_files(config)[0])
-    params.settings["run"]["hold_pose"] = True
     ctrl.reset(params)
     for _ in range(int(round(settle_s / model.opt.timestep))):
         ctrl.step(params)

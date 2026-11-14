@@ -1,14 +1,6 @@
 {
   "extends": "../base.json",
   "description": "New Start: Template configuration with the robot standing symmetrically on both toes facing the arena (+X forward).",
-  "controller": {
-    "balance": {
-      "neutral_forward_offset_m": 0
-    }
-  },
-  "parameters": {
-    "initial_pelvis_x_m": 0
-  },
   "waypoints": [
     {
       "name": "the_final_resting_one",
@@ -116,13 +108,6 @@
       }
     }
   ],
-  "run": {
-    "duration_s": 2,
-    "paused": false,
-    "speed": 1,
-    "release_shot": false,
-    "camera_azimuth_deg": 45
-  },
   "start_pose": {
     "planted_foot": "right",
     "planted_foot_xy_m": [
@@ -130,12 +115,7 @@
       -0.197
     ],
     "planted_foot_heading_deg": 0,
-    "holding_shot": false,
-    "pelvis_placement": {
-      "y_m": 0,
-      "heading_deg": -130,
-      "lower_onto": "lowest"
-    }
+    "holding_shot": false
   },
   "balance_solve": {
     "on": true,

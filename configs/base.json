@@ -1,82 +1,33 @@
 {
   "schema_version": 1,
-  "description": "Shared original parameters and runtime defaults. Experiment files override only differences.",
-  "parameters": {
-    "mode": "full_body",
-    "initial_pelvis_x_m": 0.0,
-    "settle_duration_s": 0.6,
-    "glide_duration_s": 0.36,
-    "push_duration_s": 0.35,
-    "release_fraction": 0.8,
-    "squat_knee_rad": 0.76,
-    "extend_knee_rad": 0.24,
-    "torso_cocked_rad": -0.5,
-    "torso_extend_rad": 0.4,
-    "shoulder_pitch_cocked_rad": -0.55,
-    "shoulder_pitch_extend_rad": -1.75,
-    "shoulder_roll_cocked_rad": -0.2,
-    "shoulder_roll_extend_rad": 0.05,
-    "shoulder_yaw_cocked_rad": 0.25,
-    "shoulder_yaw_extend_rad": -0.35,
-    "elbow_cocked_rad": -0.92,
-    "elbow_extend_rad": 0.35,
-    "wrist_pitch_cocked_rad": 0.0,
-    "wrist_pitch_extend_rad": 0.42,
-    "wrist_yaw_cocked_rad": -1.199577,
-    "wrist_yaw_extend_rad": -0.25,
-    "glide_load_ankle_pitch_rad": -0.5,
-    "glide_load_knee_rad": 0.88,
-    "glide_load_hip_pitch_rad": -0.38,
-    "glide_shift_ankle_pitch_rad": -0.43,
-    "glide_shift_knee_rad": 0.86,
-    "glide_shift_hip_pitch_rad": -0.43,
-    "glide_push_ankle_pitch_rad": -0.12,
-    "glide_push_knee_rad": 0.18,
-    "glide_push_hip_pitch_rad": -0.02,
-    "glide_stagger_rad": 0.0,
-    "glide_forward_lean_offset_m": 0.045,
-    "recovery_duration_s": 0.35
-  },
+  "description": "Shared defaults of the keyframe pose files in experiments/. A pose file states only what differs.",
   "controller": "controller/default.json",
-  "optimizer": "optimizer/glide_search.json",
   "start_pose": {
-    "planted_foot": "none",
+    "planted_foot": "right",
     "planted_foot_xy_m": [-0.28, -0.15],
     "planted_foot_heading_deg": -90.0,
     "other_foot": "free",
+    "other_foot_xy_m": null,
+    "other_foot_heading_deg": null,
     "raise_m": 0.0,
-    "holding_shot": true,
-    "pelvis_placement": {
-      "y_m": 0.0,
-      "heading_deg": 0.0,
-      "lower_onto": "auto"
-    }
-  },
-  "postures": {
-    "initial": {"right_wrist_roll_joint": 2.687094},
-    "power": {},
-    "release": {},
-    "recovery": {}
+    "holding_shot": true
   },
   "balance_solve": {
     "on": false,
     "left_foot_weight": 0.5,
     "foot_spacing_scale": 1.0,
     "shot_in_palm": true,
-    "leg_joint_margin_rad": 0.06
+    "leg_joint_margin_rad": 0.06,
+    "pelvis_heading_deg": null,
+    "max_trunk_tilt_deg": null
   },
   "waypoints": [],
   "run": {
-    "duration_s": 3.0,
-    "rollout_duration_s": 2.6,
-    "comparison_duration_s": 2.6,
+    "duration_s": 2.0,
     "speed": 1.0,
     "start_time_s": 0.0,
     "paused": false,
-    "hold_pose": false,
     "preview": false,
-    "release_shot": true,
-    "release_time_s": null,
-    "camera_azimuth_deg": -90.0
+    "camera_azimuth_deg": 45.0
   }
 }

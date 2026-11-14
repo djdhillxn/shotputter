@@ -1,11 +1,11 @@
 {
-  "extends": "../keyframe_base.json",
-  "description": "Turned and loaded (keyframe 2): torso turned toward the sector, weight shifted onto the left foot, which is planted flat at (0.60, -0.15) heading -20 deg. Right foot on its toe.",
+  "extends": "../base.json",
+  "description": "Turned and loaded (keyframe 2): torso turned toward the sector, weight shifted onto the left foot, which is planted flat at (0.876, -0.107), the pilot's left-foot spot, heading -20 deg. Right foot on its toe.",
   "start_pose": {
     "planted_foot": "left",
     "planted_foot_xy_m": [
-      0.73,
-      0.23
+      0.876,
+      -0.107
     ],
     "planted_foot_heading_deg": -20.0,
     "other_foot": "toe"

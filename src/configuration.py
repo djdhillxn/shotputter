@@ -3,9 +3,9 @@ configuration.py
 ----------------
 Every config file of the project.
 
-JSON experiment and pose files (configs/base.json, configs/experiments/): loading, inheritance,
-validation and reproducible snapshots. Paths in extends/controller/optimizer are relative to the
-file declaring them. Objects merge recursively; lists and individual values replace their parents.
+JSON keyframe pose files (configs/base.json, configs/experiments/): loading, inheritance,
+validation and reproducible snapshots. Paths in extends/controller are relative to the file
+declaring them. Objects merge recursively; lists and individual values replace their parents.
 
 YAML files of the trajectory optimization and its physics playback (configs/throw/): a file may
 begin with `extends: <file>` (a path relative to itself). It then states only what differs from
@@ -30,12 +30,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "configs"
 OPTIMIZATION_YAML = CONFIG_DIR / "throw" / "optimization.yaml"
 PLAYBACK_YAML = CONFIG_DIR / "throw" / "playback.yaml"
-MODES = ("balance", "pelvis_supported", "arm_only", "full_body", "glide", "optimized_glide")
-POSTURES = ("initial", "power", "release", "recovery")
 FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
+WAYPOINT_KEYS = ("name", "duration_s", "hold_duration_s", "transition_duration_s", "posture", "solved")
 
 
-# ------------------------------------------------------------------ JSON experiment and pose files
+# ------------------------------------------------------------------------ JSON keyframe pose files
 
 
 def merge_config(parent, changes):
@@ -73,13 +72,8 @@ def _read_json(path):
 
 
 def start_heading_rad(settings):
-    """World heading (rad) of the start pose: the planted foot's, or the pelvis's when
-    no foot is planted (old pelvis placement). Used to aim cameras and, for configs
-    without waypoints, the balance controller's forward direction."""
-    pose = settings["start_pose"]
-    if pose["planted_foot"] == "none":
-        return math.radians(pose["pelvis_placement"]["heading_deg"])
-    return math.radians(pose["planted_foot_heading_deg"])
+    """World heading (rad) of the start pose, the planted foot's (to aim cameras)."""
+    return math.radians(settings["start_pose"]["planted_foot_heading_deg"])
 
 
 def _read_inherited(path, stack=()):
@@ -90,26 +84,24 @@ def _read_inherited(path, stack=()):
     parent = data.pop("extends", None)
     if parent is not None and not isinstance(parent, str):
         raise ValueError(f"extends in {path} must be a relative or absolute file path")
-    # Resolve profiles here, before inheritance, so relative paths retain their
-    # original meaning even when a child lives in another directory.
-    for section in ("controller", "optimizer"):
-        if isinstance(data.get(section), str):
-            data[section] = _read_json(path.parent / data[section])
+    # Resolve the controller file here, before inheritance, so a relative path keeps its
+    # meaning even when a child lives in another directory.
+    if isinstance(data.get("controller"), str):
+        data["controller"] = _read_json(path.parent / data["controller"])
     if parent is not None:
         data = merge_config(_read_inherited(path.parent / parent, (*stack, path)), data)
     return data
 
 
 def config_path(name_or_path):
+    """A pose file's path, from a path or a bare name in configs/experiments (e.g. the_pilot)."""
     candidate = Path(name_or_path)
     if candidate.suffix or candidate.exists():
         return candidate.resolve()
     exp_file = CONFIG_DIR / "experiments" / f"{name_or_path}.json"
-    if exp_file.exists():
-        return exp_file.resolve()
-    if name_or_path not in MODES:
-        raise ValueError(f"Unknown experiment preset: {name_or_path}")
-    return exp_file
+    if not exp_file.exists():
+        raise ValueError(f"Unknown pose file: {name_or_path}")
+    return exp_file.resolve()
 
 
 def _number(value, label):
@@ -165,18 +157,6 @@ def validate_config(config):
     _known_keys(config, defaults, "config")
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
         raise ValueError("schema_version must be 1")
-    parameters = config["parameters"]
-    _known_keys(parameters, defaults["parameters"], "parameters")
-    if parameters["mode"] not in MODES:
-        raise ValueError(f"parameters.mode must be one of {', '.join(MODES)}")
-    for key, value in parameters.items():
-        if key != "mode":
-            _number(value, f"parameters.{key}")
-    for key in ("glide_duration_s", "push_duration_s", "recovery_duration_s"):
-        if parameters[key] <= 0:
-            raise ValueError(f"parameters.{key} must be positive")
-    if parameters["settle_duration_s"] < 0 or not 0 <= parameters["release_fraction"] <= 1:
-        raise ValueError("settle_duration_s must be nonnegative and release_fraction must be in [0, 1]")
     for section in ("controller", "run", "start_pose", "balance_solve"):
         _validate_tree(config[section], defaults[section], section)
     solve = config["balance_solve"]
@@ -185,8 +165,8 @@ def validate_config(config):
     if solve["foot_spacing_scale"] <= 0 or solve["leg_joint_margin_rad"] < 0:
         raise ValueError("balance_solve.foot_spacing_scale must be positive and leg_joint_margin_rad nonnegative")
     pose = config["start_pose"]
-    if pose["planted_foot"] not in ("right", "left", "none"):
-        raise ValueError("start_pose.planted_foot must be right, left, or none")
+    if pose["planted_foot"] not in ("right", "left"):
+        raise ValueError("start_pose.planted_foot must be right or left")
     if len(pose["planted_foot_xy_m"]) != 2:
         raise ValueError("start_pose.planted_foot_xy_m must be [x, y]")
     if pose["other_foot"] not in ("free", "toe"):
@@ -199,9 +179,9 @@ def validate_config(config):
             raise ValueError("start_pose.other_foot_xy_m must be [x, y] or null")
         for value in (*spot, facing):
             _number(value, "start_pose.other_foot_xy_m / other_foot_heading_deg")
-        if pose["planted_foot"] == "none" or not solve["on"]:
+        if not solve["on"]:
             raise ValueError("start_pose.other_foot_xy_m places the other foot through the balance solve: it needs "
-                             "a planted_foot and balance_solve.on true")
+                             "balance_solve.on true")
     if solve["pelvis_heading_deg"] is not None:
         _number(solve["pelvis_heading_deg"], "balance_solve.pelvis_heading_deg")
     tilt = solve["max_trunk_tilt_deg"]
@@ -209,104 +189,29 @@ def validate_config(config):
         _number(tilt, "balance_solve.max_trunk_tilt_deg")
         if not 0 < tilt < 90:
             raise ValueError("balance_solve.max_trunk_tilt_deg must be between 0 and 90 (degrees from upright) or null")
-    if pose["pelvis_placement"]["lower_onto"] not in ("auto", "left", "right", "lowest", "none"):
-        raise ValueError("start_pose.pelvis_placement.lower_onto must be auto, left, right, lowest, or none")
     run = config["run"]
-    if run.get("release_time_s") is not None:
-        _number(run["release_time_s"], "run.release_time_s")
-        if run["release_time_s"] < 0:
-            raise ValueError("run.release_time_s must be nonnegative or null")
-    for key in ("duration_s", "rollout_duration_s", "comparison_duration_s", "speed"):
+    for key in ("duration_s", "speed"):
         if run[key] <= 0:
             raise ValueError(f"run.{key} must be positive")
     if not 0 <= run["start_time_s"] <= run["duration_s"]:
         raise ValueError("run.start_time_s must be between zero and run.duration_s")
-    _known_keys(config["postures"], POSTURES, "postures")
-    for phase, pose in config["postures"].items():
-        if not isinstance(pose, dict):
-            raise ValueError(f"postures.{phase} must map joint names to angles in radians")
-        for joint, angle in pose.items():
-            _number(angle, f"postures.{phase}.{joint}")
     waypoints = config.get("waypoints", [])
     if not isinstance(waypoints, list):
         raise ValueError("waypoints must be a list")
     for i, wp in enumerate(waypoints):
         if not isinstance(wp, dict):
             raise ValueError(f"waypoint[{i}] must be an object")
-        _known_keys(wp, ("name", "time_s", "duration_s", "hold_duration_s", "transition_duration_s",
-                         "posture", "velocity", "acceleration", "support_ratio", "feet_planted", "feet",
-                         "solved"), f"waypoint[{i}]")
-        if "feet_planted" in wp and not isinstance(wp["feet_planted"], bool):
-            raise ValueError(f"waypoint[{i}].feet_planted must be true or false")
-        feet = wp.get("feet", {})
-        _known_keys(feet, ("left", "right"), f"waypoint[{i}].feet")
-        for side, change in feet.items():
-            _known_keys(change, ("turn_deg", "heel_deg", "toe_deg"), f"waypoint[{i}].feet.{side}")
-            for key, value in change.items():
-                _number(value, f"waypoint[{i}].feet.{side}.{key}")
-            for key in ("heel_deg", "toe_deg"):
-                if not 0 <= change.get(key, 0) <= 30:
-                    raise ValueError(f"waypoint[{i}].feet.{side}.{key} must be in [0, 30]")
-            if change.get("heel_deg", 0) and change.get("toe_deg", 0):
-                raise ValueError(f"waypoint[{i}].feet.{side}: lift the heel or the toe, not both")
-        if "support_ratio" in wp and wp["support_ratio"] is not None and wp["support_ratio"] != "auto":
-            _number(wp["support_ratio"], f"waypoint[{i}].support_ratio")
-        for section in ("posture", "velocity", "acceleration"):
-            if section in wp:
-                if not isinstance(wp[section], dict):
-                    raise ValueError(f"waypoint[{i}].{section} must map joint names to values")
-                for joint, val in wp[section].items():
-                    _number(val, f"waypoint[{i}].{section}.{joint}")
-    _validate_optimizer(config["optimizer"], defaults["optimizer"], parameters)
+        _known_keys(wp, WAYPOINT_KEYS, f"waypoint[{i}]")
+        posture = wp.get("posture", {})
+        if not isinstance(posture, dict):
+            raise ValueError(f"waypoint[{i}].posture must map joint names to angles in radians")
+        for joint, angle in posture.items():
+            _number(angle, f"waypoint[{i}].posture.{joint}")
     return config
 
 
-def _validate_optimizer(search, template, parameters):
-    _known_keys(search, template, "optimizer")
-    for key in ("cli_max_evals", "api_max_evals"):
-        if type(search[key]) is not int or search[key] < 1:
-            raise ValueError(f"optimizer.{key} must be a positive integer")
-    for key in ("evaluation_duration_s", "verification_duration_s"):
-        _number(search[key], f"optimizer.{key}")
-        if search[key] <= 0:
-            raise ValueError(f"optimizer.{key} must be positive")
-    specs = search["parameters"]
-    if not isinstance(specs, list) or not specs:
-        raise ValueError("optimizer.parameters must be a nonempty list")
-    names = []
-    for item in specs:
-        _known_keys(item, ("name", "bounds", "step"), "optimizer parameter")
-        if set(item) != {"name", "bounds", "step"}:
-            raise ValueError("Each optimizer parameter needs name, bounds, and step")
-        name = item["name"]
-        if not isinstance(name, str) or name not in parameters or name == "mode" or name in names:
-            raise ValueError(f"Unknown or repeated optimizer parameter: {name}")
-        names.append(name)
-        bounds = item["bounds"]
-        if not isinstance(bounds, list) or len(bounds) != 2:
-            raise ValueError(f"optimizer bounds for {name} need [lower, upper]")
-        for bound in bounds:
-            _number(bound, f"optimizer bounds for {name}")
-        _number(item["step"], f"optimizer step for {name}")
-        if bounds[0] >= bounds[1] or item["step"] <= 0:
-            raise ValueError(f"Invalid optimizer bounds or step for {name}")
-    if not isinstance(search["candidates"], list):
-        raise ValueError("optimizer.candidates must be a list")
-    for candidate in search["candidates"]:
-        _known_keys(candidate, names, "optimizer candidate")
-        if set(candidate) != set(names):
-            raise ValueError("Each optimizer candidate must give every searched parameter")
-        for name, value in candidate.items():
-            _number(value, f"optimizer candidate.{name}")
-    order = search["refinement_order"]
-    if (not isinstance(order, list) or any(not isinstance(name, str) or name not in names for name in order)
-            or len(set(order)) != len(order)):
-        raise ValueError("optimizer.refinement_order must list distinct searched parameter names")
-    _validate_tree(search["objective"], template["objective"], "optimizer.objective")
-
-
 def load_config(name_or_path):
-    """Load a built-in mode name or an arbitrary JSON experiment file."""
+    """Load a JSON pose file (a path, or a bare name in configs/experiments) with everything it inherits."""
     defaults = _read_inherited(CONFIG_DIR / "base.json")
     resolved = merge_config(defaults, _read_inherited(config_path(name_or_path)))
     return validate_config(resolved)
@@ -328,7 +233,7 @@ def save_resolved_config(params, output_dir, filename="resolved_config.json"):
 def get_config_dependencies(name_or_path):
     """
     Return a set of absolute Path objects for all configuration files involved
-    in loading this experiment (including base.json, extends chains, and profiles).
+    in loading this pose file (base.json, the extends chain and the controller file).
     """
     dependencies = set()
     base_file = (CONFIG_DIR / "base.json").resolve()
@@ -353,12 +258,11 @@ def get_config_dependencies(name_or_path):
         parent = data.get("extends")
         if parent and isinstance(parent, str):
             _collect(resolved.parent / parent, (*stack, resolved))
-        for section in ("controller", "optimizer"):
-            ref = data.get(section)
-            if isinstance(ref, str):
-                sub_path = (resolved.parent / ref).resolve()
-                if sub_path.exists():
-                    dependencies.add(sub_path)
+        ref = data.get("controller")
+        if isinstance(ref, str):
+            sub_path = (resolved.parent / ref).resolve()
+            if sub_path.exists():
+                dependencies.add(sub_path)
 
     _collect(name_or_path)
     if base_file.exists():
@@ -367,34 +271,18 @@ def get_config_dependencies(name_or_path):
 
 
 def apply_cli_overrides(params, overrides):
-    """Apply command-line overrides to a ThrowTrajectoryParams instance."""
+    """Apply run_shotput's command-line settings (duration, speed, start time, paused, preview)
+    to a loaded pose file's run section. A preview opens paused at t = 0."""
     if not overrides:
         return params
-    for item in overrides.get("set", []):
-        if isinstance(item, (tuple, list)):
-            key, val = item
-        else:
-            key, val = item.split("=", 1)
-        if key in ("mode", "settings") or key not in vars(params):
-            raise ValueError(f"Unknown numeric parameter: {key}")
-        setattr(params, key, float(val))
     run = params.settings["run"]
-    if overrides.get("duration_s") is not None:
-        run["duration_s"] = overrides["duration_s"]
-    if overrides.get("speed") is not None:
-        run["speed"] = overrides["speed"]
-    if overrides.get("start_time_s") is not None:
-        run["start_time_s"] = overrides["start_time_s"]
-    if overrides.get("paused") is not None:
-        run["paused"] = overrides["paused"]
-    if overrides.get("hold"):
-        run["hold_pose"] = True
+    for key in ("duration_s", "speed", "start_time_s", "paused"):
+        if overrides.get(key) is not None:
+            run[key] = overrides[key]
     if overrides.get("preview"):
         run["preview"] = True
     if run.get("preview"):
-        run.update(hold_pose=True, paused=True, start_time_s=0.0)
-    if overrides.get("max_evals") is not None:
-        params.settings["optimizer"]["cli_max_evals"] = overrides["max_evals"]
+        run.update(paused=True, start_time_s=0.0)
     return params
 
 

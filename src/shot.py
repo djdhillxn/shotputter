@@ -25,7 +25,7 @@ import math
 import mujoco
 import numpy as np
 
-from .utils import azimuth_deg, descends
+from .utils import descends
 
 # World Athletics rules for the men's shot put
 SHOT_MASS_KG = 7.26                  # the shot's mass
@@ -228,29 +228,10 @@ class ShotContact:
 class ReleaseState:
     """State of the 7.26 kg shot at the first measured separation from the hand."""
 
-    def __init__(self, time_s, pos_m, vel_m_s, hand_jac_vel_m_s, spurious_impulse_m_s,):
+    def __init__(self, time_s, pos_m, vel_m_s):
         self.time_s = time_s
         self.pos_m = pos_m  # [x0, y0, z0] in world frame (m)
         self.vel_m_s = vel_m_s  # [vx, vy, vz] in world frame (m/s)
-        self.hand_jac_vel_m_s = hand_jac_vel_m_s  # J_site(q) * qdot before detachment (m/s)
-        self.spurious_impulse_m_s = spurious_impulse_m_s  # ||v_post - v_pre|| assigned at release (always zero; no velocity assignment)
-
-    @property
-    def speed_m_s(self):
-        return float(np.linalg.norm(self.vel_m_s))
-
-    @property
-    def horizontal_speed_m_s(self):
-        return float(math.hypot(self.vel_m_s[0], self.vel_m_s[1]))
-
-    @property
-    def release_angle_deg(self):
-        vh = self.horizontal_speed_m_s
-        return float(math.degrees(math.atan2(self.vel_m_s[2], vh)))
-
-    @property
-    def azimuth_deg(self):
-        return float(azimuth_deg(self.vel_m_s))
 
 
 class LandingPrediction:
@@ -340,13 +321,3 @@ class BallisticPlanner:
         theta_opt_rad = math.asin(min(1.0, sin_theta_opt))
         max_range = (v0 * v0 / self.g) * math.sqrt(1.0 + (2.0 * self.g * h) / (v0 * v0))
         return math.degrees(theta_opt_rad), max_range
-
-    def is_in_legal_sector(self, landing_xy_m):
-        """
-        Check if landing point (x, y) is inside the official 34.92-degree sector
-        centered along the +x throwing axis.
-        """
-        x, y = float(landing_xy_m[0]), float(landing_xy_m[1])
-        if x <= 0.0:
-            return False
-        return abs(azimuth_deg((x, y))) <= 0.5 * SECTOR_ANGLE_DEG

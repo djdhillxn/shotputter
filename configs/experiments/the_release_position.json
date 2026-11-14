@@ -1,11 +1,11 @@
 {
-  "extends": "../keyframe_base.json",
-  "description": "Release (keyframe 3): the instant before the shot leaves the hand. Left foot planted flat at (0.69, 0.15) heading -15 deg, throwing arm extended. Footwork and upper body are close; the hand orientation is a rough estimate. The right foot hangs about 3 cm above the floor in this pose.",
+  "extends": "../base.json",
+  "description": "Release (keyframe 3): the instant before the shot leaves the hand. Left foot planted flat at (0.876, -0.107), the pilot's left-foot spot, heading -15 deg, throwing arm extended. Footwork and upper body are close; the hand orientation is a rough estimate. The right foot hangs about 3 cm above the floor in this pose.",
   "start_pose": {
     "planted_foot": "left",
     "planted_foot_xy_m": [
-      0.73,
-      0.23
+      0.876,
+      -0.107
     ],
     "planted_foot_heading_deg": -15.0,
     "other_foot": "free"

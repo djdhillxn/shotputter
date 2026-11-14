@@ -1,4 +1,5 @@
-"""Pause, step, inspect phases, and render actual simulated poses with live hot-reloading."""
+"""Watch a keyframe pose file in MuJoCo's viewer (pause, step, hold, reload on save) and save
+pictures of actual simulated states."""
 
 from copy import deepcopy
 import json
@@ -12,74 +13,19 @@ import numpy as np
 from .shot import ContactPhysicsError
 from .configuration import apply_cli_overrides, get_config_dependencies, start_heading_rad
 
-
-# ------------------------------------------------------------------ phases and inspection
-def phase_checkpoints(params, timestep=0.0005):
-    """Named inspection times in seconds; these describe the current timed controller."""
-    if params.holds_initial_pose:
-        return [("Initial hold", 0.0), ("Settled hold", params.settle_duration_s)]
-    raw_waypoints = params.settings.get("waypoints")
-    if raw_waypoints:
-        checkpoints = [("Initial hold", 0.0)]
-        t = 0.0
-        for i, wp in enumerate(raw_waypoints):
-            dur = wp.get("duration_s", wp.get("hold_duration_s", wp.get("transition_duration_s", 1.0)))
-            t += float(dur)
-            name = wp.get("name", f"Waypoint {i+1}")
-            checkpoints.append((name, t))
-        return checkpoints
-    settle = params.settle_duration_s
-    has_power = params.mode in ("glide", "optimized_glide") or bool(params.settings["postures"].get("power"))
-    glide = params.glide_duration_s if has_power else 0.0
-    push = settle + glide
-    release = push + params.release_fraction * params.push_duration_s
-    checkpoints = [("Initial hold", 0.0), ("Settling ends", settle)]
-    if glide:
-        mid_label = "Weight shift midpoint" if params.mode in ("glide", "optimized_glide") else "Transition midpoint"
-        power_label = "Push starts" if params.mode in ("glide", "optimized_glide") else "Power position"
-        checkpoints.extend([(mid_label, settle + 0.5 * glide), (power_label, push)])
-    checkpoints.extend([
-        ("Push midpoint", push + 0.5 * params.release_fraction * params.push_duration_s),
-        # The release test runs BEFORE mj_step. One extra step makes finger opening
-        # observable even when the scheduled time lies exactly on a step boundary.
-        ("Just after hand-opening command" if params.settings["run"]["release_shot"]
-         else "Delivery checkpoint (release disabled)", release + timestep),
-        ("Recovery", push + params.push_duration_s + params.recovery_duration_s),
-    ])
-    return checkpoints
+# Named inspection times of a hold (s): the pose as posed, and after it settles under physics.
+HOLD_CHECKPOINTS = (("Initial hold", 0.0), ("Settled hold", 0.6))
+NO_HOLD = "this pose has balance_solve.on false: it can be previewed, not held under physics"
 
 
-def phase_name(params, time_s):
-    if params.holds_initial_pose:
-        return "Hold"
-    raw_waypoints = params.settings.get("waypoints")
-    if raw_waypoints:
-        t = 0.0
-        for i, wp in enumerate(raw_waypoints):
-            dur = wp.get("duration_s", wp.get("hold_duration_s", wp.get("transition_duration_s", 1.0)))
-            t += float(dur)
-            if time_s <= t:
-                return wp.get("name", f"Waypoint {i+1}")
-        return raw_waypoints[-1].get("name", "Final hold")
-    settle = params.settle_duration_s
-    has_power = params.mode in ("glide", "optimized_glide") or bool(params.settings["postures"].get("power"))
-    push = settle + (params.glide_duration_s if has_power else 0.0)
-    if time_s < settle:
-        return "Settle / hold"
-    if time_s < push:
-        return "Weight shift" if params.mode in ("glide", "optimized_glide") else "Turn to power position"
-    if time_s <= push + params.push_duration_s:
-        return "Push"
-    return "Recovery"
-
-
+# ------------------------------------------------------------------ inspection
 def advance_to_time(ctrl, params, target_s):
     """Reach a time by running the controller and physics, never by posing joints."""
     while ctrl.data.time + 1e-10 < target_s:
         ctrl.step(params)
 
 
-def inspect_state(ctrl, params):
+def inspect_state(ctrl):
     """Describe a physics state without changing the running simulation's solver state."""
     # mj_step integrates qpos after evaluating transforms. Forward a COPY to
     # obtain transforms and contact forces at the displayed, integrated pose.
@@ -95,7 +41,7 @@ def inspect_state(ctrl, params):
     shot_pos, shot_vel = kin.get_shot_state()
     return data, {
         "time_s": float(data.time),
-        "phase": phase_name(params, data.time),
+        "phase": "Hold",
         "shot_status": ctrl.shot_status,
         "shot_contact": ctrl.shot_contact.summary(),
         "release_requested": ctrl.release_requested,
@@ -118,15 +64,12 @@ def inspect_state(ctrl, params):
 
 # ------------------------------------------------------------------ live viewer
 class FileWatcher:
-    """Watches experiment configurations, profiles, and python source files for changes on disk."""
+    """Watches a pose file and the config files it inherits for changes on disk."""
 
-    def __init__(self, config_source=None, watch_code=True, check_interval_s=0.1):
+    def __init__(self, config_source=None, check_interval_s=0.1):
         self.config_source = config_source
-        self.watch_code = watch_code
         self.check_interval_s = check_interval_s
-        self.project_root = Path(__file__).resolve().parents[1]
         self._config_paths = set()
-        self._code_paths = set()
         self._mtimes = {}
         self._last_check_monotonic = 0.0
         self.refresh_tracked_files()
@@ -144,18 +87,8 @@ class FileWatcher:
                         self._config_paths = {p}
                 except Exception:
                     pass
-
-        self._code_paths = set()
-        if self.watch_code:
-            src_dir = self.project_root / "src"
-            if src_dir.is_dir():
-                self._code_paths.update(p.resolve() for p in src_dir.glob("*.py"))
-            run_script = (self.project_root / "run_shotput.py").resolve()
-            if run_script.exists():
-                self._code_paths.add(run_script)
-
         # Record initial modification timestamps without triggering false reload
-        for path in self._config_paths | self._code_paths:
+        for path in self._config_paths:
             if path not in self._mtimes and path.exists():
                 try:
                     self._mtimes[path] = path.stat().st_mtime
@@ -163,16 +96,11 @@ class FileWatcher:
                     pass
 
     def check(self):
-        """
-        Check if any watched file has been modified on disk.
-        Returns: (changed: bool, path: Path | None, change_type: str | None)
-        """
+        """Whether a watched file changed on disk since the last check: (changed, path)."""
         now = time.monotonic()
         if now - self._last_check_monotonic < self.check_interval_s:
-            return False, None, None
+            return False, None
         self._last_check_monotonic = now
-
-        # 1. Check experiment / profile JSON configurations first
         for path in list(self._config_paths):
             try:
                 if not path.exists():
@@ -181,30 +109,15 @@ class FileWatcher:
                 prev = self._mtimes.get(path)
                 if prev is not None and mtime > prev:
                     self._mtimes[path] = mtime
-                    return True, path, "config"
+                    return True, path
                 self._mtimes[path] = mtime
             except OSError:
                 pass
-
-        # 2. Check Python source files
-        for path in list(self._code_paths):
-            try:
-                if not path.exists():
-                    continue
-                mtime = path.stat().st_mtime
-                prev = self._mtimes.get(path)
-                if prev is not None and mtime > prev:
-                    self._mtimes[path] = mtime
-                    return True, path, "code"
-                self._mtimes[path] = mtime
-            except OSError:
-                pass
-
-        return False, None, None
+        return False, None
 
 
 class Playback:
-    """Playback commands and live hot-reloading controller loop."""
+    """Viewer commands and the simulation loop, reloading the pose file when it is saved."""
 
     def __init__(
         self,
@@ -234,10 +147,21 @@ class Playback:
 
         self.last_reload_time = None
         self.last_error = None
-        self.watcher = FileWatcher(self.config_source, watch_code=True) if watch else None
+        self.watcher = FileWatcher(self.config_source) if watch else None
 
         ctrl.reset(params)
-        advance_to_time(ctrl, params, self.start_time)
+        if not self.can_hold:
+            self.paused = True
+        else:
+            advance_to_time(ctrl, params, self.start_time)
+
+    @property
+    def can_hold(self):
+        return self.ctrl.stance_solution is not None
+
+    @property
+    def name(self):
+        return Path(str(self.config_source)).name if self.config_source else "pose"
 
     def key_callback(self, keycode):
         # The viewer invokes this on its UI thread. Queue commands so only the
@@ -246,7 +170,7 @@ class Playback:
             self.commands.put(chr(keycode).upper())
 
     def reload_config(self, changed_path=None, force=False):
-        """Reload configuration from disk, apply CLI overrides, and reset simulation."""
+        """Reload the pose file from disk, apply the CLI settings, and reset the simulation."""
         if not self.config_source:
             self.ctrl.reset(self.params)
             return False
@@ -290,11 +214,13 @@ class Playback:
             start_t = 0.0 if run["preview"] else run["start_time_s"]
             if self.cli_overrides.get("start_time_s") is not None:
                 start_t = self.cli_overrides["start_time_s"]
-            if start_t > 0:
+            if not self.can_hold:
+                self.paused = True
+            elif start_t > 0:
                 advance_to_time(self.ctrl, self.params, start_t)
 
             from .stance import store_solved_for_run
-            store_solved_for_run(self.ctrl, new_params, self.config_source, self.cli_overrides)
+            store_solved_for_run(self.ctrl, self.config_source)
 
             if self.watcher:
                 self.watcher.refresh_tracked_files()
@@ -302,58 +228,15 @@ class Playback:
             self.last_error = None
             self.last_reload_time = time.time()
 
-            num_waypoints = len(new_params.settings.get("waypoints", []))
             ts = time.strftime("%H:%M:%S")
             print("=" * 80)
             print(f"[Hot-Reload] ⚡ {file_name} modified at {ts}")
-            print(f"[Hot-Reload] ✨ Reloaded successfully ({num_waypoints} waypoints, duration {self.duration_s:.2f}s) | Reset to t={start_t:.3f}s")
+            print(f"[Hot-Reload] ✨ Reloaded successfully | Reset to t={start_t:.3f}s")
             print("=" * 80)
             return True
         except Exception as err:
             self.last_error = f"Reset failed: {err}"
             print(f"\n[Hot-Reload] ⚠️  Controller reset failed with new config: {err}")
-            return False
-
-    def reload_code(self, changed_path=None):
-        """Reload Python source modules in-place and recreate controller."""
-        file_name = changed_path.name if changed_path else "code"
-        ts = time.strftime("%H:%M:%S")
-        print("=" * 80)
-        print(f"[Hot-Reload] 🐍 Python code modified: {file_name} at {ts}")
-        import importlib
-        try:
-            import src.configuration
-            import src.utils
-            import src.shot
-            import src.kinematics
-            import src.dynamics
-            import src.controller
-            import src.visualization
-
-            for mod in (
-                src.configuration,
-                src.utils,
-                src.shot,
-                src.kinematics,
-                src.dynamics,
-                src.controller,
-                src.visualization,
-            ):
-                importlib.reload(mod)
-
-            # Keep the local exception class synchronized with reloaded modules.
-            global ContactPhysicsError
-            ContactPhysicsError = src.shot.ContactPhysicsError
-            new_ctrl = src.controller.WholeBodyShotPutController(self.ctrl.model, self.ctrl.data)
-            self.ctrl = new_ctrl
-            self.reload_config(force=True)
-            print(f"[Hot-Reload] ✨ Python modules and controller reloaded successfully!")
-            print("=" * 80)
-            return True
-        except Exception as err:
-            self.last_error = f"Code reload: {err}"
-            print(f"[Hot-Reload] ⚠️  Code reload failed: {err}")
-            print("=" * 80)
             return False
 
     def get_overlay_text(self):
@@ -367,26 +250,28 @@ class Playback:
             reload_tag = f" | ⚡ RELOADED ({ts})"
 
         lines = [
-            f"{self.params.mode} | {'PAUSED' if self.paused else 'PLAYING'}{reload_tag}",
-            f"t={self.ctrl.data.time:.3f} s | {phase_name(self.params, self.ctrl.data.time)}",
+            f"{self.name} | {'PAUSED' if self.paused else 'PLAYING'}{reload_tag}",
+            f"t={self.ctrl.data.time:.3f} s | {'Hold' if self.can_hold else 'Preview only (no balance solve)'}",
             f"shot={self.ctrl.shot_status} | speed={self.speed:g}x",
             "P play/pause | N step | F +0.05 s | G next phase | R reload & reset",
         ]
         if self.watch:
-            lines.append("⚡ Hot-Reload: ACTIVE (watching config & src/)")
+            lines.append("⚡ Hot-Reload: ACTIVE (watching the pose file)")
         return "\n".join(lines)
 
     def handle_commands(self):
         while not self.commands.empty():
             command = self.commands.get()
             self.time_credit_s = 0.0
-            if command == "P":
-                self.paused = not self.paused
-            elif command == "R":
+            if command == "R":
                 reloaded = self.reload_config(force=True)
                 if not reloaded:
                     self.ctrl.reset(self.params)
                 self.paused = True
+            elif command in ("P", "N", "F", "G") and not self.can_hold:
+                print(f"[{self.name}] {NO_HOLD}")
+            elif command == "P":
+                self.paused = not self.paused
             elif command in ("N", "F", "G"):
                 self.paused = True
                 now = float(self.ctrl.data.time)
@@ -396,7 +281,7 @@ class Playback:
                 elif command == "F":
                     target = now + 0.05
                 else:
-                    times = [t for _, t in phase_checkpoints(self.params, dt) if t > now + 0.5 * dt]
+                    times = [t for _, t in HOLD_CHECKPOINTS if t > now + 0.5 * dt]
                     target = times[0] if times else now + 0.25
                 advance_to_time(self.ctrl, self.params, target)
 
@@ -411,12 +296,9 @@ class Playback:
     def _advance_frame(self):
         self.handle_commands()
         if self.watcher:
-            changed, path, change_type = self.watcher.check()
+            changed, path = self.watcher.check()
             if changed:
-                if change_type == "config":
-                    self.reload_config(changed_path=path)
-                elif change_type == "code":
-                    self.reload_code(changed_path=path)
+                self.reload_config(changed_path=path)
         if self.paused:
             return
         if self.ctrl.data.time >= self.duration_s:
@@ -443,7 +325,7 @@ def run_viewer(
     cli_overrides=None,
     watch=True,
 ):
-    """Run with mjpython on macOS. P pauses; N/F/G advance; R resets and pauses; hot-reload auto-refreshes."""
+    """Run with mjpython on macOS. P pauses; N/F/G advance; R reloads and pauses; saving the pose file reloads it."""
     import mujoco.viewer
 
     playback = Playback(
@@ -463,17 +345,17 @@ def run_viewer(
     print("  Controls   : P play/pause | N one physics step | F +0.05 s | G next phase | R reload & reset")
     print("  Camera     : Left-click rotate | Right-click pan | Scroll zoom")
     if watch:
-        src_label = str(config_source) if config_source else params.mode
-        print(f"  Hot-Reload : ACTIVE ⚡ (Auto-reloads on disk save for config & code)")
-        print(f"  Watching   : {src_label}")
+        print("  Hot-Reload : ACTIVE ⚡ (reloads when the pose file or a file it inherits is saved)")
+        print(f"  Watching   : {playback.name}")
     else:
         print("  Hot-Reload : DISABLED")
+    if not playback.can_hold:
+        print(f"  Note       : {NO_HOLD}")
     print("=" * 80)
-    print("Phase checkpoints:", phase_checkpoints(params, model.opt.timestep))
 
     # Display a copy so geometry refreshes cannot change controller inputs or
     # solver warm starts relative to the equivalent headless rollout.
-    display_data, _ = inspect_state(playback.ctrl, playback.params)
+    display_data, _ = inspect_state(playback.ctrl)
     with mujoco.viewer.launch_passive(model, display_data, key_callback=playback.key_callback) as viewer:
         with viewer.lock():
             viewer.cam.lookat[:] = [data.qpos[0], data.qpos[1], 1.0]
@@ -502,7 +384,7 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    checkpoints = phase_checkpoints(params, ctrl.model.opt.timestep)
+    checkpoints = list(HOLD_CHECKPOINTS)
     if snapshot_times is not None:
         checkpoints = [(f"Snapshot {i + 1}", t) for i, t in enumerate(sorted(set(snapshot_times)))]
     ctrl.reset(params)
@@ -519,7 +401,7 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
         with mujoco.Renderer(ctrl.model, height=480, width=480) as renderer:
             for i, (label, target) in enumerate(checkpoints):
                 advance_to_time(ctrl, params, target)
-                display_data, record = inspect_state(ctrl, params)
+                display_data, record = inspect_state(ctrl)
                 record["checkpoint"] = label
                 records.append(record)
                 pelvis = np.array(record["pelvis_pos_m"])
@@ -542,7 +424,8 @@ def render_inspection_sequence(ctrl, params, output_dir, snapshot_times=None):
                     f"GRF L/R: {record['left_foot_grf_n']:.0f}/{record['right_foot_grf_n']:.0f} N", fontsize=9)
         for ax in axes.flat:
             ax.axis("off")
-        fig.suptitle(f"{params.mode}: simulation states\nBody (top) / right hand (bottom)", fontsize=12)
+        name = Path(str(getattr(params, "_config_source", None) or "pose")).stem
+        fig.suptitle(f"{name}: simulation states\nBody (top) / right hand (bottom)", fontsize=12)
         fig.tight_layout(rect=(0, 0, 1, 0.94))
         fig.savefig(output_dir / "phase_sequence.png")
     finally:

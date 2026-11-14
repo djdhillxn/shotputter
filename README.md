@@ -46,7 +46,7 @@ in the follwoing table.
 
 | Config file | Pose description |
 |---|---|
-| `the_pilot.json` | the balanced start, copied from waypoint 1 of `the_standing_technique.json` after the balance solve |
+| `the_pilot.json` | the balanced start, both feet where they stay through the throw (no step), after its own balance solve |
 | `the_one_after_the_initial_stance.json` | turned toward the sector, weight on the left foot, right foot on its toe |
 | `the_release_position.json` | the instant before the shot leaves the hand |
 | `the_final_resting_one.json` | the one where we chill after throwing | 
@@ -70,7 +70,7 @@ the +x throwing sector), right upper arm roughly level with the shot beside
 the neck, and the left arm extended roughly horizontally toward the sector. -->
 
 ```bash
-mjpython run_shotput.py --config configs/experiments/the_standing_technique.json --preview
+mjpython run_shotput.py --config configs/experiments/the_pilot.json --preview
 ```
 <!-- or use --paused as the parameter instead of preview to start the robot demonstration at your own pace -->
 
@@ -105,7 +105,7 @@ and several intermediate positions.
 
 <!-- : [//]: # build a pose, inspect it, then run its motion -->
 
-We can change starting position, joint targets, phase timings, control gains, optimizer settings,
+We can change starting position, joint targets, the balance solve, control gains,
 and more, through our own JSON config.
 For the Unitree H1-2 robot, we have the following figure describing the major joint
 positions.
@@ -170,7 +170,7 @@ After having seen a demonstration of the standing technique, we want to first pr
 then describe the latter techniques that we have try that require knowledge of the joints and more of the robot.
 
 ```bash
-python inspect_h1.py 
+python -m src.inspect_h1
 ```
 This summary overview markdown file [h1_2_summary.md](docs/h1_2_summary.md) is created using above script having details we obtain from MuJoCo H1-2 model for body mass, inertia, the 51 joints and their corresponding actuator limits, velocity bounds, and some commnets.
 This script also creates the file [h1_2_model_audit.json](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot.
@@ -309,19 +309,17 @@ model are not evidence of contact-valid throws.
 - `src/shot.py` fits the initial sphere near `right_hand_site`, checking
   all robot surfaces and the floor. It rejects poses with no feasible placement
   within 60 mm. Reset is the only code path that assigns the shot pose.
-- The default wrist roll/yaw now turns the palm upward. The standing-technique's
-  first shoulder-roll target changes from -0.158 to -0.65 rad to clear the torso;
-  other authored waypoints retain their targets. Arbitrary edited poses can
-  still be infeasible and will report an error.
+- With `balance_solve.shot_in_palm` the balance solve turns the palm upward so the
+  free shot rests in it, clear of the torso. Arbitrary edited poses can still be
+  infeasible and will report an error.
 - Subsequent motion is driven by joint torques, gravity and MuJoCo contacts.
   Hardware force limits remain unchanged. An unsupported ball is allowed to
-  slip or fall, including in `--hold` and with `run.release_shot: false`.
-- The scheduled release commands 80 ms of smooth finger opening. No shot
-  position, velocity, applied force or collision mask changes at release.
-  Actual separation is recorded when the shot is more than 1 mm from all
-  right-hand collision surfaces. Separation before opening is `grip_loss`.
-- The optional `pelvis_supported` fixture still exists, addressed by name.
-  It supports the pelvis, not the shot.
+  slip or fall, including in a hold.
+- At the planned release the physics playback (`--play`) opens the right fingers
+  over 80 ms (`release.finger_open_s`). No shot position, velocity, applied force
+  or collision mask changes at release. Actual separation is recorded when the
+  shot is more than 1 mm from all right-hand collision surfaces. Separation
+  before opening is `grip_loss`.
 
 
 ### Numerical tolerance and failure handling
@@ -343,16 +341,12 @@ states, MuJoCo warnings or unresolved contact violations reject the entire step.
 
 An interactive run then pauses on its last accepted state with an error. A
 headless run saves `contact_valid: false` and the reason, and exits unsuccessfully.
-The optimizer gives invalid contact, missing landings, early drops and robot
-recontact after separation the incomplete-result score. These evaluations still
-count toward the search budget. `no verified throw` means exactly that, even if
-a numerical best parameter set was saved. A contact-valid run is not necessarily
-a legal or successful athletic throw.
+A contact-valid run is not necessarily a legal or successful athletic throw.
 
 See [MuJoCo contact modeling](https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters)
 and [collision detection](https://mujoco.readthedocs.io/en/stable/computation/index.html#collision-detection).
-The checks apply to the supplied runner/controller, including GUI, snapshots,
-hold, waypoints, comparisons and optimization. Loading the XML in a separate
+The checks apply to the supplied runner/controller, including the viewer,
+snapshots, holds and the physics playback of a planned throw. Loading the XML in a separate
 program retains collisions but does not run the Python placement/validity checks.
 Finite timesteps, convex collision approximations and uncalibrated materials do
 not establish perfect real-world contact fidelity for arbitrary motions.
@@ -361,20 +355,20 @@ not establish perfect real-world contact fidelity for arbitrary motions.
 
 ```bash
 # A contact-supported palm-up hold; inspect hand forces and separation status.
-python run_shotput.py --headless --mode balance --duration 1 \
+python run_shotput.py --config configs/experiments/the_pilot.json --headless --duration 1 \
   --render --snapshot-times 0 0.5 1 --output-dir /tmp/shot-contact-hold
 
 # Interactive inspection on macOS; P to run, N for one nominal physics step.
-mjpython run_shotput.py --mode balance --paused
+mjpython run_shotput.py --config configs/experiments/the_pilot.json --paused
 ```
 
 `metrics.json` reports the shot dimensions, maximum total/robot penetration,
-validity/error, maximum substeps, opening-command time, actual separation time,
-release reason and subsequent robot contact. `telemetry.npz` adds per-step
-penetration maxima, hand contact counts and normal forces. Snapshots and viewer
-overlays report measured contact status. Old throw trajectories may lose the
-shot during their push and need subsequent motion/grasp tuning; the physics
-must expose that failure rather than keeping the ball attached artificially.
+validity/error, maximum substeps, the release reason and separation time, the
+peak foot force, and the standing and front-foot checks. `telemetry.npz` adds
+per-step penetration maxima, hand contact counts and normal forces. Snapshots
+and viewer overlays report measured contact status. A pose that loses the shot
+shows it: the physics must expose that failure rather than keeping the ball
+attached artificially.
 
 
 <!-- we now have finished talking about the shot/hand contact model and everything related to it 
@@ -390,11 +384,11 @@ easy peasy... 9th grade physics. nothing fancy. let's move on.
 
 ### kinematics.py
 
-here we talk about the kinematics that include jacobians, forward kinematics, joint indexing, CoM, and inverse kinematics (solve_planar_leg_ik).
+here we talk about the kinematics that include joint indexing, the shot's position and velocity, CoM, and grounding a pose on its planted foot (with the other foot's toe touch).
 
 ### dynamics.py
 
-here is the dynamics part: generalized mass matrix M(q), Coriolis/centrifugal/gravity bias forces C(q, qdot), joint gravity compensation, and contact forces/GRF/CoP.
+here is the dynamics part: the feet's contact forces/GRF/CoP, each keyframe file's pose and the URDF joint speed limits for the trajectory optimization, and the path timing (TOPP-RA) through the keyframes.
 
 
 ### controller.py
@@ -405,55 +399,53 @@ it makes use of the shot.py file we just talked about.
 
 | File / function | Read it to understand | Edit it when you want to… |
 | --- | --- | --- |
-| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, run selection, outputs, saved diagnostics | Add experiment options, comparisons, measurements or plots |
-| [configs/README.md](configs/README.md), experiment JSON | Angle, timing, starting-position, named-pose knobs | Change experiment values without editing Python |
-| [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots | Extend the configuration format |
+| [run_shotput.py](run_shotput.py), `main()` | CLI, model loading, preview or hold of a pose file, outputs, saved diagnostics | Add options, measurements or plots |
+| [configs/README.md](configs/README.md), keyframe JSON | Start pose, balance solve, joint-angle knobs | Change a pose without editing Python |
+| [configuration.py](src/configuration.py) | Inheritance, validation, resolved snapshots; the YAML configs of the optimization | Extend the configuration format |
 | [controller.py](src/controller.py), `ThrowTrajectoryParams` | Plain access to the loaded values | Extend parameter handling |
-| `reset()` | Initial pose, floor alignment, collision-free ball placement, optional pelvis support | Change initial stance or eventually rear-facing base orientation |
-| `build_keyframe_postures()` | Initial, weight-shift, extended joint targets | Add asymmetric power stance or more posture references |
-| `step()` | Phases, interpolation, PD/bias/balance torques, release, `mj_step` | Add foot paths, state transitions, separate joint-group timing |
+| `reset()` | Initial pose, floor alignment, balance solve, collision-free ball placement | Change how a pose is put on the floor |
+| `step()` | The hold: PD, static torques, CoM balance, `mj_step` | Change the hold controller |
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
-| [kinematics.py](src/kinematics.py) | Joint addresses, Jacobians, CoM, velocity contributions, leg IK | Implement IK or inspect hand/shot velocity |
-| [dynamics.py](src/dynamics.py) | Mass matrix M(q), bias forces C(q, qdot), gravity torques, contacts/GRF/CoP | Inspect ground reaction forces or full equations of motion |
+| [stance.py](src/stance.py) | Balance solve of a pose, the shot's cradle, closed-form static torques, the "solved" records | Change how a pose is made to stand |
+| [kinematics.py](src/kinematics.py) | Joint addresses, CoM, shot state, grounding on the planted foot | Inspect the shot or the stance foot |
+| [dynamics.py](src/dynamics.py) | Contacts/GRF/CoP, keyframe poses, URDF speed limits, path timing (TOPP-RA) | Inspect ground reaction forces or time the keyframe path |
 | [shot.py](src/shot.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
-| [visualization.py](src/visualization.py) | Playback, body/hand snapshots, inspection times | Add cameras, overlays, checkpoints |
-| [trajectory_optimizer.py](src/trajectory_optimizer.py) | Parameter mapping, reward, candidate/coordinate search | Tune an already-working motion |
+| [traj_opt.py](src/traj_opt.py) | The whole-body trajectory optimization and its CLI | Change the optimization problem |
+| [playback.py](src/playback.py) | Physics playback of a solved throw, its knots, the pose-file export | Change how a plan is followed in physics |
+| [visualization.py](src/visualization.py) | Viewer, body/hand snapshots, inspection times | Add cameras, overlays, checkpoints |
+| [inspect_h1.py](src/inspect_h1.py) | Model audit, URDF limits | Investigate limits, masses, axes, indexing |
 
 
 The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
 
-The controller uses `tau = kp * angle_error + kd * speed_error + feedforward`, followed by a CoM-based ankle/hip correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization. The `solve_planar_leg_ik()` helper exists but is **not called** by the current controller. It models a simplified two-link leg, clips unreachable targets, and does not solve lateral motion, foot yaw, or whole-body balance.
+The controller holds a pose with `tau = kp * angle_error + kd * speed_error + feedforward` (the balance solve's static torques), followed by a CoM-based ankle correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization; the tsid tracker and the finish of the physics playback do (src/playback.py).
 
 
 
 ## Config files and your own pose experiments
 
-Experiment presets now live in [configs/](configs/README.md). Start with the
-[editable pose example](configs/experiments/pose_lab.json). The
-[config guide](configs/README.md) covers inheritance, tuning, saved runs, and
-moving through several poses with the shot still attached.
+Keyframe pose files live in [configs/experiments/](configs/README.md). Start from one of
+them, or make a new one with the Waypoint Explorer's New File button. The
+[config guide](configs/README.md) covers the file format, inheritance, the balance solve,
+and saved runs.
 
 ```bash
-# From 580/shotputter: copy, edit, and preview your own initial pose.
-cp -n configs/experiments/pose_lab.json configs/experiments/my_pose.json
+# From 580/shotputter: copy, edit, and preview your own pose.
+cp -n configs/experiments/the_pilot.json configs/experiments/my_pose.json
 mjpython run_shotput.py --config configs/experiments/my_pose.json --preview
 
 # Save t=0 body and hand pictures.
 python run_shotput.py --config configs/experiments/my_pose.json \
   --preview --headless --output-dir docs/runs/my_pose_picture_001
-
-# Watch a slow four-pose motion while the shot stays attached.
-mjpython run_shotput.py --config configs/experiments/slow_transition.json
 ```
 
-`--preview` opens at t=0; P then runs a physical hold. Use
-`--hold --headless --duration 5` to test the pose under physics.
-The six original presets and their numerical results have been preserved.
+`--preview` opens at t=0; P then runs a physical hold (a pose needs the balance solve on to be
+held). Use `--headless --duration 5` to test the pose under physics.
 
-## 1. Open the simulator and inspect the initial hold
+## Open the simulator and inspect the initial hold
 
 ```bash
-mjpython run_shotput.py --mode balance --paused
+mjpython run_shotput.py --config configs/experiments/the_pilot.json --paused
 ```
 
 On macOS use **`mjpython` for the interactive viewer**, and ordinary **`python` for headless physics, plots, and offscreen images**. See [MuJoCo's viewer documentation](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer).
@@ -470,219 +462,6 @@ The viewer opens frozen at **t = 0**, with the ball held. Pausing freezes time; 
 | **Esc** / close window | Exit |
 
 Use the mouse to orbit, pan, and zoom. The overlay shows time, controller interval, and measured shot/contact status. Use **P** for our playback control. The viewer displays a copy of the simulation state; mouse perturbations and state sliders on that copy do not drive the controller's physics state.
-
-Then inspect the current glide baseline:
-
-```bash
-mjpython run_shotput.py --mode glide --paused --speed 0.25
-```
-
-Press **G** repeatedly. Default checkpoints are 0.000, 0.350, 0.490, 0.630, 0.774, 0.920, and 1.340 seconds. These are clock-based inspection points, not detected foot contacts. The opening command is scheduled near 0.918 s; actual separation is determined by contact and may occur earlier as grip loss. Slow motion changes playback pacing, **not** the physics timestep. Rendering performance can make playback slower than requested.
-
-To begin at push start, after actually simulating the preceding motion:
-
-```bash
-mjpython run_shotput.py --mode glide --start-time 0.63 --paused
-```
-
-## 2. Save pictures and measurements before changing anything
-
-A verified example is already in [docs/glide_walkthrough](docs/glide_walkthrough). Start with the [initial-hold image](docs/glide_walkthrough/phases/frame_00_body.png) and [hand close-up](docs/glide_walkthrough/phases/frame_00_hand.png).
-
-![Actual baseline states, with right-hand close-ups below](docs/glide_walkthrough/phases/phase_sequence.png)
-
-![Joint motion, foot forces, forward travel, and ball speed](docs/glide_walkthrough/motion_diagnostics.png)
-
-Generate your own experiment:
-
-```bash
-python run_shotput.py --headless --mode glide --render \
-  --output-dir docs/runs/glide_001
-```
-
-Or choose inspection times, including the initial hold:
-
-```bash
-python run_shotput.py --headless --mode glide \
-  --snapshot-times 0 0.35 0.49 0.63 0.90 0.92 1.34 \
-  --output-dir docs/runs/glide_custom
-```
-
-Snapshots show **states reached by physics**, not joints teleported into target poses. Times round up to a physics timestep. Snapshot times may extend beyond `--duration`; rendering runs a separate forward simulation.
-
-| Output | What it tells you |
-| --- | --- |
-| `metrics.json` | Exact parameters, actuator names, release/landing measurements, rough standing/foul checks |
-| `resolved_config.json` | Complete inherited settings and CLI overrides; reload with `--config` |
-| `pose_targets.json` | Generated initial/power/release/recovery targets by joint name |
-| `telemetry.npz` | Arrays at every physics step: joint angles/speeds, torques, pelvis/CoM, shot position/velocity, foot forces |
-| `motion_diagnostics.png` | Whether legs move, when each foot is loaded, pelvis travel, and shot speed |
-| `phases/phase_sequence.png` | Body and hand views at each checkpoint |
-| `phases/frame_00_body.png`, `frame_00_hand.png`, etc. | Individual images for full-size inspection |
-| `phases/snapshots.json` | Time, phase, foot-body positions, forces, CoM, ball state, and measured shot/contact status for each image |
-
-Foot positions in JSON are **ankle-body origins**, not sole clearance; their z coordinate is positive even with soles on the floor. At t=0 a foot may just touch the floor while its contact force is zero. Examine the settled state before judging support. The CoM trace includes the shot before release and excludes it afterward: its jump at release reflects a change in the mass being measured.
-
-Ball speed after release includes gravitational acceleration and impact. The maximum of the entire trace is **not** release speed. Use `release_speed_m_s` in the saved metrics.
-We can inspect arrays ourselves as follows.
-```bash
-python - <<'PY'
-import numpy as np
-data = np.load('docs/runs/glide_001/telemetry.npz')
-print(data.files)
-print('Joint-array shape:', data['joint_pos_rad'].shape)
-print('Left/right knee angles:', data['joint_pos_rad'][:, [3, 9]])
-PY
-```
-
-Headless physics and plots need no viewer. Offscreen 3D rendering still needs graphics access. On macOS, a `CoreGraphics connection` error means the process cannot reach the graphics session; run the render command from a normal logged-in desktop terminal. Omit `--render` to get measurements and diagnostic plots without 3D rendering.
-
-## 3. Run one experiment at a time
-
-`--headless --mode balance` now runs **only balance**, without silently running all six modes and an optimizer.
-
-```bash
-# Hold the shot under physics, without releasing it.
-python run_shotput.py --headless --mode balance --duration 5 \
-  --output-dir docs/runs/hold_001
-
-# Establish the stationary arm baseline, then add leg and torso motion.
-python run_shotput.py --headless --mode arm_only \
-  --output-dir docs/runs/arm_001
-python run_shotput.py --headless --mode full_body \
-  --output-dir docs/runs/standing_001
-
-# Watch the saved optimized preset; this does not run a new search.
-mjpython run_shotput.py --mode optimized_glide --paused
-
-# Explicitly run a fresh parameter search, then measure its result.
-python run_shotput.py --headless --mode glide --optimize \
-  --max-evals 35 --output-dir docs/runs/search_001
-
-# Full six-mode comparison, search, diagnostic figures, and phase images.
-python run_shotput.py --headless --mode compare \
-  --max-evals 35 --render --output-dir docs/runs/comparison_001
-```
-
-`compare` always runs the suite and a fresh search. Each preset’s `run.comparison_duration_s` retains its original 2.0/2.6 s duration; `--duration` controls individual experiments and the viewer loop. `--render` adds phase images. Single runs default to the configured 3 s, long enough for current throws to land; extend this for longer throws. A null landing can mean the experiment ended before impact.
-
-Change a numeric parameter without editing code:
-
-```bash
-mjpython run_shotput.py --mode glide --paused --speed 0.25 \
-  --set glide_stagger_rad=0.10
-
-python run_shotput.py --headless --mode full_body \
-  --set push_duration_s=0.40 --set release_fraction=0.75 \
-  --output-dir docs/runs/standing_timing_001
-```
-
-These are experiments, not recommended winning values. `glide_stagger_rad` offsets leg angles; it does not create a step. For persistent changes, create a child config as described in [configs/README.md](configs/README.md). Default output folders are timestamped under `docs/runs/`. Explicit folders containing results require a new name or `--overwrite`. `docs/runs/` is ignored by Git; move selected final results somewhere tracked to preserve them.
-
-## 6. What the measurements establish
-
-Reproduced on October 31, 2026, using the default presets and 2.6 s rollouts:
-
-| Mode | Release speed (m/s) | Flight distance from release (m) | Distance from circle center (m) |
-| --- | ---: | ---: | ---: |
-| `balance` | No release | — | — |
-| `pelvis_supported` | 2.457 | 1.389 | 1.763 |
-| `arm_only` | 2.042 | 1.115 | 1.452 |
-| `full_body` | 2.529 | 1.520 | 1.900 |
-| `glide` | 2.770 | 1.752 | 2.953 |
-| `optimized_glide` saved preset | 3.013 | 1.887 | 3.354 |
-
-All pass the current pelvis-height and approximate front-foot checks. That does **not** certify a legal throw. `pelvis_supported` also has artificial external support.
-
-During `glide`'s nominal shift interval, **0.35–0.63 s**, both feet remain loaded above 300 N. Left/right knee-angle excursions are only about **0.034 rad (1.9°)**. The pelvis starts near x=0.720 m and reaches only x=0.726 m at push start. Its forward velocity contribution to the hand at release is approximately **−0.20 m/s**. The legs extend later, during the push; the approach is not a traveling glide. The optimized preset also retains two-foot support through its shift interval.
-
-The baseline starts at x=+0.72 m and optimized preset at +0.84 m, already in the **front** half of the circle. `reset()` leaves the robot facing generally toward +x. There is no rear-facing start at the back. Improved center distance partly reflects initial placement and release reach, as well as speed. Use matched initial positions to isolate technique.
-
-Distance definitions:
-
-- `simulated_flight_distance_m`: horizontal displacement from release to first detected impact.
-- `simulated_origin_distance_m`: radial distance of impact from circle center.
-- `approx_circle_edge_distance_m`: center distance minus radius, 1.0675 m. Thus 3.354 m from center is about **2.287 m from the rim** in this approximation.
-
-Competition measurement runs from the nearest first-impact mark to the inner circle edge, along a line through the center. Our simulation uses a height-threshold impact sample and does not model an indentation. Treat rim distance as approximate. See [World Athletics Technical Rules, TR32.20](https://worldathletics.org/download/download?filename=0ed43077-8e08-492b-a4b3-267f27c18d0b.pdf&urlslug=C1.1+%26+C2.1+-+Competition+Rules+%26+Technical+Rules).
-
-The checks only require pelvis height >0.72 m and estimate foremost foot as ankle-x +0.174 m. They ignore foot rotation, the rest of the circular rim, body contacts, exit timing, and the shot's neck/shoulder path. The sector contributes a soft optimizer penalty; there is no comprehensive legality validator.
-
-## 7. Turn the corrected glide transcript into a controller
-
-Your transcript's central instruction is to **arrive in a good standing power position with momentum**, then finish. My recommendation is to build the standing delivery first and add the approach afterward.
-
-The phase interpretation below comes from that transcript. Robot targets and transition tests are proposed engineering choices. World Athletics' [2017 shot-put biomechanics report](https://worldathletics.org/download/download?filename=7faf6abe-888c-4296-ad4e-4243435d27b4.pdf&urlslug=Women%27s+shot+put+-+2017+IAAF+World+Championships+Biomechanical+report) also distinguishes right-foot push-off, right-foot touchdown, brace-leg touchdown, and release. It supports measuring these separately; its human athlete values are not robot targets.
-
-| Transcript phase | What to build / observe | Current implementation |
-| --- | --- | --- |
-| Hold below right ear | Reachable neck-side shot pose, balance, tolerable arm loading | Palm-up contact hold; inspect placement and load |
-| Establish standing power position | Left foot inside front board, right near middle; asymmetric stance | Generic squat, no explicit foot placements |
-| Load / unseat from rear | Rear-facing setup, right support, controlled pelvis shift, optional drop | Forward-facing two-foot crouch near front |
-| Drive | Right knee extends; left leg travels low and linearly; planned ankle orientation | Small symmetric reference shift |
-| Right-foot re-ground | Right lands near middle with controlled forefoot-oriented contact | No right-foot landing event or target |
-| Left-foot plant | Left lands shortly after right, preserving useful momentum | No swing-foot path or ordered plant detection |
-| Turn and put | Left-arm opening, right knee/hip/shoulder rotation, then arm extension | One shared interpolation clock |
-| Release and recover | Detach without velocity kick; remain within bounds afterward | Timed finger opening, measured separation, recovery posture; rough checks |
-
-### Phase A — Understand and improve the standing delivery
-
-Read `reset()`, `build_keyframe_postures()`, and the `full_body` branch of `step()`. Run paused `balance` and `full_body` viewers. Confirm shot placement, shoulder/elbow configuration, and joint signs with small changes before explosive motion.
-
-Build a **separate asymmetric power stance**, left foot forward and right behind, rather than hoping a pitch offset creates it. Start at modest speed. Seek a repeatable standing put within the circle. Record actual and commanded motion when adding new targets.
-
-**Proceed when:** you can hold the stance under physics, put from it, and explain release position/velocity, limiting torques, and recovery. Keep original modes as comparisons.
-
-### Phase B — Build foot placement and support control without releasing
-
-Use foot sites and Jacobians from `kinematics.py`. Add target foot position **and orientation** trajectories; use IK to obtain joint references. The existing planar IK helps intuition, but the glide needs lateral balance, yaw, and stance-foot constraints. Reject unreachable targets instead of silently clipping IK.
-
-Practice right-support balance, then a slow left-leg reach and plant, shot supported by contact. Move the CoM toward the support foot before unloading the other leg. The current lateral regulator targets the foot midpoint and needs phase-specific support targets. Preserve the planted foot's pose rather than commanding both legs independently against the floor.
-
-**Proceed when:** the intended support foot carries the load, the other visibly clears the floor, touchdown matches its target, and stance-foot slip stays small. A proposed contact detector is vertical foot force >20 N sustained for several steps, with a separate unload threshold to avoid chatter. Tune thresholds from data; they are not current defaults.
-
-### Phase C — Add a static rear start and glide into the power position
-
-Your transcript permits a static start. Use it first. Begin at the rear facing away from the sector, holding the shot, then plan low travel toward world +x: backward relative to the initial body orientation. Check full foot outlines against the circle before choosing a pelvis position.
-
-Add explicit states, for example:
-
-```text
-HOLD → LOAD_RIGHT → DRIVE_AND_REACH → RIGHT_TOUCHDOWN
-     → LEFT_PLANT → DELIVERY → RELEASE → RECOVERY
-```
-
-Each state needs support contacts, pelvis/CoM targets, swing-foot targets, arm targets, minimum duration, observed transition conditions, and a timeout that ends an unsuccessful trial. Require right touchdown before left plant; a clock alone cannot confirm landing.
-
-Retain the transcript's **right ankle dorsiflexion/toe-up during drive and plantar-flexed/forefoot-oriented right re-grounding** as foot-orientation targets to investigate. Check joint-axis signs visually instead of assuming a positive angle means toes up. H1-2 has a rigid foot and ankle joints, not independent human toes. Achieve the required whole-foot orientation and contact behavior within those limits.
-
-Begin slowly, with the shot attached through approach. Arrive in the **verified Phase A power stance** with controlled forward momentum. Log foot x/y/z/yaw, contact events, stance-foot slip, pelvis velocity, and shoulder-vs-pelvis yaw.
-
-**Proceed when:** the right lands near the middle, the left plants forward shortly afterward, and useful forward momentum survives. Torso movement or a plausible animation alone is insufficient.
-
-### Phase D — Sequence the delivery and add release
-
-Give leg drive, pelvis/torso turn, left arm, throwing shoulder, elbow, and wrist their own progress variables. Coordinate from measured left-foot plant, allowing overlap, instead of sharing one `poly`. Preserve the power-position relationship while accelerating the shot; do not impose a long stop between approach and put.
-
-Use `decompose_right_hand_velocity()` to see whether base, torso, and arm contributions help the intended direction. Compare vectors or projections; summing their **magnitudes** does not reconstruct hand speed. The torso joint only yaws; human trunk bending must be represented through feasible hip/base motion.
-
-Start with a bounded release-time sweep. Measure speed, elevation, azimuth, height, and landing together. Keep the no-velocity-assignment release behavior. Finger opening begins at the scheduled command; compare that time with measured separation and reject early grip loss. Contact forces, not finger animation or an attachment, accelerate the ball.
-
-**Proceed when:** approach improves release performance over a same-start standing baseline without relying on a different initial location or failed recovery.
-
-### Phase E — Optimize, validate, then consider a dynamic start
-
-Extend the optimizer only after the motion works. Tune a few variables at a time: stride, glide duration, touchdown gap, hip/shoulder timing, push duration, release time. The default search changes 12 named parameters from `configs/optimizer/glide_search.json`; it cannot discover unrepresented phases or foot paths. Despite older descriptions, it uses candidates and coordinate perturbations, not Powell refinement or direct collocation.
-
-Upgrade evaluation to detect first shot-floor contact, in-sector landing, transformed foot outlines within the circle, non-foot ground contact, and recovery. Make invalid trials fail feasibility checks: soft penalties do not guarantee legality. Check saturation duration per joint, not only the maximum clipped ratio. Add URDF velocity limits as feasibility diagnostics.
-
-Vary friction, initial posture, shot mass, and timing errors to measure robustness. Compare at least **standing vs. full glide** and **shared vs. sequenced delivery timing**, using matched conditions and a defined score. Record success rate alongside distance; repeating identical deterministic trials does not establish robustness.
-
-Finally consider the transcript's dynamic drop. Motors and rigid-body joints do not automatically reproduce a human muscle stretch reflex. Treat the drop as controlled loading and measure whether its resulting motion improves the put. Add compliance or actuator dynamics if those effects become part of the question.
-
-For intuition, shot velocity depends on **net impulse accumulated over time**, and net work changes kinetic energy. A high force spike alone is not the objective. A 45° launch is not universal either: height and achievable speed change with posture. `BallisticPlanner` in `shot.py` gives a fixed-speed, fixed-height ideal-flight angle; the robot must choose a jointly feasible release state.
-
-## 8. Verification and your first session
 
 <!-- The cleanup removed postponed-annotation imports, `typing` imports, and function/variable/class-field annotations throughout the Python source. Records have ordinary constructors with the same fields/defaults; optimizer JSON uses plain attributes. Control equations and presets were preserved.
 
@@ -701,5 +480,3 @@ Run the checks:
 ```bash
 python -m unittest discover -s tests -v
 ``` -->
-
-For your first session: open the initial hold, watch the baseline at quarter speed, inspect joint/foot-force plots, and read `build_keyframe_postures()` beside the corrected transcript. Your first substantial controller change should be a **verified asymmetric power stance and its standing put**. That gives the future glide a concrete destination.

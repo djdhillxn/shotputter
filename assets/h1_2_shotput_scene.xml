@@ -459,11 +459,6 @@
     </body>
   </worldbody>
 
-  <!-- Optional pelvis support for the upper-body experiment; never attach the shot. -->
-  <equality>
-    <weld name="pelvis_support_weld" body1="world" body2="pelvis" relpose="0 0 1.0282 1 0 0 0" active="false" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
-  </equality>
-
   <!-- 51 Actuators (27 body joints + 12 left hand finger joints + 12 right hand finger joints) -->
   <actuator>
     <motor name="left_hip_yaw_joint" joint="left_hip_yaw_joint" ctrlrange="-200 200"/>

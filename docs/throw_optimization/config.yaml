@@ -1,0 +1,68 @@
+robot: {scene: assets/h1_2_shotput_scene.xml}
+keyframes:
+- {file: configs/experiments/the_pilot.json, knot: start, weight: 5.0}
+- {file: configs/experiments/the_one_after_the_initial_stance.json, knot: end_of_turn, weight: 1.0}
+- file: configs/experiments/the_release_position.json
+  knot: release
+  weight: 1.0
+  joint_scale: {right_wrist_roll_joint: 0.1, right_wrist_pitch_joint: 0.1, right_wrist_yaw_joint: 0.1}
+time:
+  knots: {turn: 24, strike: 20, follow: 12}
+  step_bounds_ms:
+    turn: [10.0, 35.0]
+    strike: [6.0, 18.0]
+    follow: [20.0, 40.0]
+limits:
+  joint_margin_rad: 0.02
+  joint_speed_fraction: 1.0
+  torque_fraction: 0.85
+  torque_fraction_by_joint:
+  - [ankle, 0.6]
+  - [shoulder_pitch, 0.8]
+  - [shoulder_roll, 0.8]
+  - [shoulder_yaw, 0.7]
+  - [elbow, 0.7]
+  - [wrist, 0.7]
+  pelvis_height_m: [0.5, 1.3]
+  pelvis_tilt_rad: 0.9
+feet:
+  points: [toe+y, toe-y, heel+y, heel-y, ball]
+  friction: 0.8
+  still_friction: 0.3
+  support_band: [0.8, 1.3]
+  cop_margin_m: {still: 0.015, moving: 0.01}
+  max_point_force: {horizontal: 2.0, vertical: 3.0}
+hand: {settle_s: 0.6, finger_strength_fraction: 0.5, min_palm_force_n: 15.0, max_wall_force_shot_weights: 20.0}
+rules: {circle_margin_m: 0.02, sector_half_angle_deg: 15.0, neck_drop_tolerance_m: 0.03, behind_shoulders_tolerance_m: 0.02}
+clearance: {robot_m: 0.005, shot_m: 0.005, horizon_m: 0.05}
+release: {separation_knots: 4}
+finish: {max_com_speed_m_s: 0.3}
+objective:
+  kind: max_distance
+  keyframe_pull: {pelvis_position: 4.0, pelvis_orientation: 1.0, joints: 1.0}
+  torque: 0.001
+  torque_rate: 0.01
+  force_rate: 0.2
+  final_joint_speed: 0.01
+rounds:
+- {keyframe_scale: 10.0, complementarity: 0.003, slip: 1.0e-06, max_iter: 250, tol: 0.0001}
+- {keyframe_scale: 1.0, complementarity: 0.0003, slip: 1.0e-07, max_iter: 300, tol: 0.0001}
+- {keyframe_scale: 0.1, complementarity: 3.0e-05, slip: 1.0e-08, max_iter: 400, tol: 0.0001}
+solver:
+  ipopt: {hessian_approximation: limited-memory, limited_memory_max_history: 12, acceptable_tol: 0.001,
+    acceptable_iter: 10, constr_viol_tol: 0.0001, mu_strategy: adaptive, nlp_scaling_method: gradient-based,
+    print_level: 0, sb: 'yes', linear_solver: mumps}
+  warm_start: {warm_start_init_point: 'yes', warm_start_bound_push: 1.0e-06, warm_start_mult_bound_push: 1.0e-06,
+    mu_init: 0.0001}
+  log_print_level: 5
+numerics: {time_unit_s: 0.01, finite_difference_step: 1.0e-06}
+initial_guess:
+  starts:
+  - {turn: 0.6, strike: 0.3, follow: 0.4}
+  - {turn: 0.45, strike: 0.24, follow: 0.36}
+  - {turn: 0.75, strike: 0.34, follow: 0.44}
+  - {turn: 0.55, strike: 0.2, follow: 0.4}
+  follow_decay_s: 0.08
+  touch_height_m: 0.02
+selection: {max_violation: 0.01}
+output: {dir: docs/runs/throw_optimization}
