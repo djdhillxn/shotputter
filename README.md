@@ -248,10 +248,10 @@ python -m src.traj_opt --export docs/throw_optimization --knot 10 --out configs/
 
 Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, the keyframe
 files) is in [configs/throw/optimization.yaml](configs/throw/optimization.yaml), and every setting
-of the physics playback (timing, gains, tracker, what counts as landed or fallen) in
-[configs/throw/playback.yaml](configs/throw/playback.yaml). A variant file starts with
+of the physics playback (timing, gains, tracker, what counts as landed or fallen) in its
+`playback:` section. A variant file starts with
 `extends: optimization.yaml` and states only what differs; pass it with `--config FILE`
-(`--playback-config FILE` for `--play`/`--view`). Each start of a run saves the config it used as
+(also for `--play`/`--view`, which otherwise use the run's own `config.yaml`). Each start of a run saves the config it used as
 `config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it. `--export` writes one
 knot of a plan as a pose file (feet where the plan has them, balance solve on), e.g. to start the
 next solve from where the optimizer put the feet.

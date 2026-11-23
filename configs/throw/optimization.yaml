@@ -9,7 +9,7 @@
 #
 #  Solve:     python -m src.traj_opt                                    # this file
 #             python -m src.traj_opt --config configs/throw/MY_VARIANT.yaml
-#  Play:      python -m src.traj_opt --play RUN_DIR/start_00             # physics, see playback.yaml
+#  Play:      python -m src.traj_opt --play RUN_DIR/start_00             # physics, see playback: below
 #
 #  A variant is a file that begins with "extends: optimization.yaml" and states only what differs:
 #
@@ -266,3 +266,101 @@ selection:
 
 output:
   dir: docs/runs/traj_opt   # where runs go (--out overrides); one start_XX/ per start
+
+# ==================================================================================================
+#  Physics playback of a solved throw                                         (src/playback.py)
+# ==================================================================================================
+#
+#  python -m src.traj_opt --play RUN_DIR      # -> metrics.json, filmstrip.png, throw.gif,
+#                                             #    plan_filmstrip.png, rollout.npz
+#  mjpython -m src.traj_opt --view RUN_DIR    # watch the rollout (macOS needs mjpython)
+#
+#  A run plays with the playback section of its own config.yaml, the one it was solved with;
+#  --config FILE plays it with FILE's playback section instead (a variant changes these settings
+#  like any other, e.g. "playback: {after_s: 3.0}"). Each play writes the section it used back into
+#  RUN_DIR/config.yaml, so that file always matches the run's metrics.json and pictures.
+#
+#  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
+#  then follows the plan in full MuJoCo physics (contacts, friction; nothing holds the shot): the
+#  planned torques plus feedback. The right fingers push the shot as planned and open at the
+#  planned release; the simulator decides when the shot leaves the hand. When the plan ends the
+#  robot balances into its end stance (finish).
+playback:
+  hold_s: 0.4                        # stand still in the start stance this long before the plan starts
+  after_s: 0.6                       # keep simulating this long after the plan ends (and until the
+                                     # shot has landed and stopped)
+  max_s: 6.0                         # the simulation stops at this time whatever happens
+
+  release:
+    finger_open_s: 0.08              # the right fingers open over this long (quintic blend)
+    open_lead_s: 0.0                 # start opening this much before the planned release time
+
+  tracker: pd                        # pd:   planned torques + joint PD + CoM feedback at the ankles
+                                     #       (transfers the plans best so far)
+                                     # tsid: whole-body inverse dynamics around the plan (holds a
+                                     #       stance perfectly, still loses dynamic motions)
+
+  finish:
+    # How the robot comes to rest once the plan ends: whole-body balance (the tsid settings below)
+    # moves the robot into the end stance solved again for where its feet actually are (StanceSolver:
+    # both feet flat on their spots, the plan's last upper body, the CoM over left_share), easing in
+    # over ease_s, and holds it. Joint angles alone cannot stand: on feet a few cm off the plan's,
+    # the plan's last angles put the robot on the edges of its feet.
+    before_end_s: 0.0                # take over this long before the plan ends (in its at-rest knots)
+    ease_s: 1.0                      # move into the re-solved stance over this long
+    left_share: 0.5                  # share of the weight on the left foot in that stance
+    max_trunk_tilt_deg: 15.0         # pelvis and torso within this of upright in it
+
+  pd:
+    # The joint PD gains are the controller's (joint_gains in configs/controller/default.json),
+    # times gain_scale.
+    gain_scale: 2.0                  # (earlier plays used 1.0; the body turned 20 deg less than planned)
+    com_feedback: true               # push the CoM back toward the plan's through the ankles of the
+                                     # loaded feet, with the controller's balance gains
+                                     # (standing_sagittal, ankle_roll), while the plan runs
+    heading_feedback: 1.0            # turn the pelvis back toward the plan's heading through the hip
+                                     # yaw of each loaded foot, with this times that joint's own gains
+                                     # (0: off; joint feedback alone cannot see the body turn too little)
+    loaded_point_n: 20.0             # a sole point the plan loads above this counts as loaded
+    min_loaded_points: 3             # a foot with fewer loaded points is on an edge: no CoM feedback
+
+  tsid:
+    # Each control step: a bounded least-squares problem in the whole-body acceleration and the
+    # touching sole points' forces (friction pyramid edges), see WholeBodyTracker.
+    control_every_steps: 2           # physics steps per solve (1 kHz at the 0.5 ms physics step)
+    kp_pelvis: 100.0                 # 1/s^2, pelvis position and orientation
+    kp_joints: 400.0                 # 1/s^2
+    damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp)
+    friction: 0.7                    # friction pyramid of each touching sole point
+    touch_height_m: 0.003            # a sole point lower than this touches the floor
+    weights:
+      base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
+      contact: 1.0e2                 # touching points do not accelerate
+      force: 3.0e-3                  # share the load like the plan (per N)
+      track_pelvis: 10.0             # the pelvis task outranks the posture
+      track_joints: 1.0
+      limit: 1.0e3                   # a saturated motor is pinned at its limit
+      feedforward: 3.0               # pull toward the planned torques (per tau_max)
+
+  judging:
+    landing_height_m: 0.002          # the shot has landed when its centre is this close to one radius
+                                     # above the floor; there is its mark, the throw is measured from it
+    shot_rest_speed_m_s: 0.02        # the landed shot has stopped when it moves slower than this
+    fallen_pelvis_height_m: 0.55     # the robot has fallen if its pelvis drops below this
+    foot_floor_height_m: 0.01        # foot vertices lower than this count for the inside-circle check
+
+  recording:
+    every_steps: 4                   # physics steps per recorded frame (2 ms)
+
+  pictures:
+    camera: {lookat: [0.5, 0.0, 0.9], distance: 3.4, azimuth: 90.0, elevation: -10.0}
+    landing_camera: {lookat: [2.4, -0.5, 0.2], distance: 7.0, azimuth: 90.0, elevation: -30.0}
+                                     # the last filmstrip frame: wide, to take in the landing mark
+    still_size: [480, 400]           # filmstrip.png and plan_filmstrip.png frames, pixels
+    gif_size: [400, 330]             # throw.gif, pixels
+    gif_frame_s: 0.02                # simulated time between gif frames
+    gif_frame_ms: 40                 # display time of each gif frame
+
+  viewer:
+    speed: 0.25                      # slow motion factor of --view
+    camera: {lookat: [0.5, 0.0, 0.9], distance: 3.6, azimuth: 90.0, elevation: -10.0}

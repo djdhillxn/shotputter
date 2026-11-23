@@ -53,12 +53,12 @@ differences of the poses, and every time step stays short so that nothing can ha
 between knots. The cradle walls and their strength are measured from the physical hold of the
 start keyframe (measure_cradle).
 
-A solved run (RUN_DIR) holds plan.npz, summary.json, config.yaml (the config it was solved with;
---config it to repeat the run) and cradle.json (the measured cradle). The physics playback and
-the pose-file export of a run are in src/playback.py.
+A solved run (RUN_DIR) holds plan.npz, summary.json, config.yaml (the config it was solved with,
+its playback section that of its latest play; --config it to repeat the run) and cradle.json (the
+measured cradle). The physics playback and the pose-file export of a run are in src/playback.py.
 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
-    python -m src.traj_opt --play RUN_DIR                 # MuJoCo physics rollout of a plan, pictures
+    python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
     python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
@@ -77,8 +77,7 @@ import numpy as np
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, HalfspaceIntersection
 
-from .configuration import (OPTIMIZATION_YAML, PLAYBACK_YAML, dump_yaml, load_optimization, load_playback,
-                            load_yaml, repo_path)
+from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .stance import StanceSolver
@@ -2016,9 +2015,9 @@ def optimize(out_dir, starts=None, config=None, workers=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Whole-body trajectory optimization of the standing put.")
+    parser.add_argument("--config", help="config, YAML (default: configs/throw/optimization.yaml); with --play / "
+                                         "--view, its playback section replaces the run's own")
     solving = parser.add_argument_group("solve")
-    solving.add_argument("--config", default=str(OPTIMIZATION_YAML),
-                         help="optimization config, YAML (default: configs/throw/optimization.yaml)")
     solving.add_argument("--out", help="output folder (default: the config's output.dir); "
                                        "with --export, the pose file to write")
     solving.add_argument("--starts", type=int, help="use the first N start timings of the config (default: all)")
@@ -2028,8 +2027,6 @@ def main():
     solved = parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
-    solved.add_argument("--playback-config", default=str(PLAYBACK_YAML),
-                        help="playback config for --play / --view (default: configs/throw/playback.yaml)")
     solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
     solved.add_argument("--export", metavar="RUN_DIR", help="write one knot (--knot) as a keyframe pose file (--out)")
     solved.add_argument("--knot", type=int, help="the knot --export writes")
@@ -2046,10 +2043,12 @@ def main():
             if args.knot is None or args.out is None:
                 parser.error("--export needs --knot K and --out FILE")
             playback.export_pose(args.export, args.knot, args.out, args.plant, not args.no_balance, args.overwrite)
-        if args.play:
-            playback.play(args.play, load_playback(args.playback_config))
-        elif args.view:
-            playback.view(args.view, load_playback(args.playback_config))
+        if args.play or args.view:
+            settings = playback.playback_settings(load_optimization(args.config), args.config) if args.config else None
+            if args.play:
+                playback.play(args.play, settings)
+            else:
+                playback.view(args.view, settings)
         return
     config = check_config(load_optimization(args.config))
     timings = config["initial_guess"]["starts"]

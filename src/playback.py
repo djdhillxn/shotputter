@@ -11,15 +11,20 @@ pelvis heading (through the hips). The right fingers and thumb push the shot as 
 push it (its cradle forces, through their motors) and open at the planned release; the shot leaves
 the hand by itself. Nothing holds or launches the shot; the simulator decides. At the end of the
 plan whole-body balance takes over: the end stance is solved again for where the feet actually are
-and the robot eases into it and stands. Once the shot lands, its mark is recorded and it is left at
-rest there, so the robot's finish keeps running (after_s after the plan ends) without a bouncing
-shot tripping the contact check. Every number (timing, gains, the tracker, the finish, what counts
-as landed or fallen, pictures) is in configs/throw/playback.yaml; the plan's own model (scene, start keyframe,
-sole points, the hand's cradle) comes from the run's config.yaml and cradle.json.
+and the robot eases into it and stands. Where the shot first lands is its mark: the throw is
+measured from it, and the pictures and the viewer show it (a red disk and post) from then on, while
+the shot hops and rolls on over the landing ground (the scene's shot-floor contact) until it stops.
+The run goes on until after_s after the plan ends and the shot has stopped.
+
+Every number (timing, gains, the tracker, the finish, what counts as landed or fallen, pictures) is
+in the playback section of the run's config.yaml (from configs/throw/optimization.yaml or the
+variant it was solved with), and each play writes the settings it used back there; the plan's own
+model (scene, start keyframe, sole points, the hand's cradle) comes from the rest of that file and
+cradle.json.
 
     python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, filmstrip.png, throw.gif
     mjpython -m src.traj_opt --view RUN_DIR     # watch the rollout (loops)
-    ... --playback-config FILE                  # another playback config
+    ... --config FILE                           # with FILE's playback section instead
 
 A knot of the plan becomes a keyframe pose file in the pose-file schema (configs/README.md): the
 planted foot's ankle point and heading as the plan has them, all 51 joint angles of that knot,
@@ -40,7 +45,7 @@ import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
-from .configuration import CONFIG_DIR, dump_yaml, load_playback
+from .configuration import CONFIG_DIR, dump_yaml
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import BallisticPlanner
@@ -49,6 +54,29 @@ from .utils import (azimuth_deg, elevation_deg, euler_to_quat, heading, min_jerk
                     world_vertices)
 
 BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
+
+
+def playback_settings(config, where):
+    """The playback section of a full config: a configs/throw YAML, or a run's config.yaml."""
+    if "playback" not in config:
+        raise ValueError(f"{where} has no playback section; play the run once with --config "
+                         "configs/throw/optimization.yaml, which also writes those settings into its config.yaml")
+    return config["playback"]
+
+
+def show_landing_mark(model, xy):
+    """Put the scene's landing mark (a red disk and post) at xy on the floor; xy None hides it."""
+    for name in ("landing_mark", "landing_post"):
+        site = model.site(name).id
+        model.site_rgba[site, 3] = 0.0 if xy is None else 1.0
+        if xy is not None:
+            model.site_pos[site, :2] = xy
+
+
+def _marking(model, landing, times):
+    """render_frames' before(i): the landing mark shows on the frames from the landing on.
+    landing: (xy, time) or None; times: each frame's simulation time."""
+    return lambda i: show_landing_mark(model, landing[0] if landing is not None and times[i] >= landing[1] else None)
 
 
 class WholeBodyTracker:
@@ -250,14 +278,14 @@ class PlanFollower:
     (mode "tsid": holds a stance perfectly, still loses dynamic motions). While the plan carries
     the shot, the right fingers push it with the plan's own wall forces. At the end whole-body
     balance takes over (finish), toward the end stance solved again for where the feet actually
-    are. config: the playback config (default configs/throw/playback.yaml);
+    are. config: the playback settings (default: the playback section of the run's config.yaml);
     the scene, start keyframe and sole points are the plan's own."""
 
     def __init__(self, run_dir, config=None):
-        self.config = config = config or load_playback()
         run_dir = Path(run_dir)
-        plan = np.load(run_dir / "plan.npz")
         self.plan_config, cradle = load_run(run_dir)
+        self.config = config = config or playback_settings(self.plan_config, run_dir / "config.yaml")
+        plan = np.load(run_dir / "plan.npz")
         self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
         self.model = mujoco.MjModel.from_xml_path(scene_path(self.plan_config))
         self.data = mujoco.MjData(self.model)
@@ -541,6 +569,7 @@ class PlanFollower:
         max_s = cfg["max_s"] if max_s is None else max_s
         frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
         landing, error = None, None
+        self.landing = self.landing_time = None
         stop = self.hold_s + self.t_end + after_s
         step = 0
         while d.time < max_s:
@@ -562,10 +591,11 @@ class PlanFollower:
                     q, _ = kin.get_actuated_q_dq()
                     tracking.append(np.abs(q[:BODY] - self.ref(t)))
             if self.ctrl.released and landing is None and self._landing(shot):
-                landing = shot[:2].copy()
-                self._rest_shot(landing)
-            if d.time >= stop and (landing is not None or not until_landing or not self.ctrl.released):
+                landing, self.landing_time = shot[:2].copy(), float(d.time)
+            if d.time >= stop and (not until_landing or not self.ctrl.released or (
+                    landing is not None and np.linalg.norm(kin.get_shot_state()[1]) < judging["shot_rest_speed_m_s"])):
                 break
+        self.landing = landing
         rel = self.ctrl.release_state
         out = {"error": error, "release_reason": self.ctrl.release_reason}
         if rel is not None:
@@ -582,6 +612,11 @@ class PlanFollower:
             out["landing"] = {"measured": landing is not None, "xy_m": np.round(land, 3).tolist(),
                               "sector_angle_deg": round(azimuth_deg(land), 2),
                               "distance_past_rim_m": round(float(np.linalg.norm(land) - self.circle_r), 3)}
+            if landing is not None:                   # where the shot rolled on to by the end of the run
+                end = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 2]
+                out["landing"].update(time_after_start_s=round(self.landing_time - self.hold_s, 4),
+                                      rolled_to_xy_m=np.round(end, 3).tolist(),
+                                      rolled_m=round(float(np.linalg.norm(end - landing)), 3))
         if tracking:
             err = np.array(tracking)
             names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
@@ -597,21 +632,9 @@ class PlanFollower:
         return out
 
     def _landing(self, shot):
-        """Whether the released shot lands now: its centre is within judging.landing_height_m of
-        resting on the floor, or the next step would sink it into the floor deeper than the
-        contact check allows (a fast landing, which that check would reject)."""
-        contact = self.ctrl.shot_contact
-        if shot[2] <= contact.radius_m + self.config["judging"]["landing_height_m"]:
-            return True
-        _, vel = self.kin.get_shot_state()
-        return shot[2] + vel[2] * self.model.opt.timestep < contact.radius_m - contact.settings["max_penetration_m"]
-
-    def _rest_shot(self, xy):
-        """Leave the landed shot at rest at its mark: the throw is measured, and a bouncing or
-        rolling shot would only trip the contact check, so the robot's finish can run on."""
-        a = self.kin.shot_dof_adr
-        self.data.qvel[a:a + 6] = 0.0
-        self.ctrl.shot_contact.park(xy)
+        """Whether the released shot has landed: its centre is within judging.landing_height_m of
+        resting on the floor."""
+        return shot[2] <= self.ctrl.shot_contact.radius_m + self.config["judging"]["landing_height_m"]
 
     def _foot_reach(self, geom):
         world = world_vertices(self.model, self.data, geom)
@@ -621,7 +644,8 @@ class PlanFollower:
 
 # ------------------------------------------------------------------------------ pictures
 def save_pictures(follower, out_dir, label="MuJoCo physics"):
-    """filmstrip.png (still frames with times) and throw.gif (the whole rollout)."""
+    """filmstrip.png (still frames with times; the last one from pictures.landing_camera, which
+    takes in the landing mark) and throw.gif (the whole rollout)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -630,13 +654,18 @@ def save_pictures(follower, out_dir, label="MuJoCo physics"):
     pics = follower.config["pictures"]
     times, frames = follower.times - follower.hold_s, follower.frames
     t_rel = follower.t_release
+    landing = None if follower.landing is None else (follower.landing, follower.landing_time)
+    mark = lambda sel: _marking(follower.model, landing, follower.times[sel])
     picks = [0.0, 0.33 * t_rel, 0.66 * t_rel, 0.85 * t_rel, t_rel, t_rel + 0.08, follower.t_end, times[-1]]
     idx = [int(np.argmin(np.abs(times - p))) for p in picks]
-    images = render_frames(follower.model, frames[idx], tuple(pics["still_size"]), **pics["camera"])
+    size = tuple(pics["still_size"])
+    images = (render_frames(follower.model, frames[idx[:-1]], size, **pics["camera"], before=mark(idx[:-1]))
+              + render_frames(follower.model, frames[idx[-1:]], size, **pics["landing_camera"], before=mark(idx[-1:])))
     fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
-    for ax, i, img in zip(axes.flat, idx, images):
+    for k, (ax, i, img) in enumerate(zip(axes.flat, idx, images)):
         ax.imshow(img)
-        ax.set_title(f"t = {times[i]:+.3f} s" + ("  (release)" if abs(times[i] - t_rel) < 0.003 else ""), fontsize=10)
+        ax.set_title(f"t = {times[i]:+.3f} s" + ("  (release)" if abs(times[i] - t_rel) < 0.003 else "")
+                     + ("  (wide: the landing mark)" if k == len(idx) - 1 else ""), fontsize=10)
         ax.axis("off")
     fig.suptitle(f"{label}: start (t=0) to after release; the sector is to the right (+x)", fontsize=12)
     fig.tight_layout()
@@ -644,7 +673,7 @@ def save_pictures(follower, out_dir, label="MuJoCo physics"):
     plt.close(fig)
     step = max(1, int(round(pics["gif_frame_s"] / (times[1] - times[0])))) if len(times) > 1 else 1
     sel = list(range(0, len(frames), step))
-    gif = render_frames(follower.model, frames[sel], tuple(pics["gif_size"]), **pics["camera"])
+    gif = render_frames(follower.model, frames[sel], tuple(pics["gif_size"]), **pics["camera"], before=mark(sel))
     Image.fromarray(gif[0]).save(out_dir / "throw.gif", save_all=True,
                                  append_images=[Image.fromarray(g) for g in gif[1:]],
                                  duration=pics["gif_frame_ms"], loop=0)
@@ -655,10 +684,10 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    pics = (config or load_playback())["pictures"]
     run_dir = Path(run_dir)
     plan = np.load(run_dir / "plan.npz")
     plan_config, cradle = load_run(run_dir)
+    pics = (config or playback_settings(plan_config, run_dir / "config.yaml"))["pictures"]
     model = mujoco.MjModel.from_xml_path(scene_path(plan_config))
     data = mujoco.MjData(model)
     kin_shot = model.jnt_qposadr[model.joint("shot_free_joint").id]
@@ -693,18 +722,21 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
 # ------------------------------------------------------------------------------ entry points
 def play(run_dir, config=None, pictures=True):
     """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, the pictures, and the
-    playback config used (playback.yaml)."""
-    config = config or load_playback()
+    playback settings used written into the run's config.yaml (config: those settings; default:
+    the ones already there)."""
     follower = PlanFollower(run_dir, config)
+    config = follower.config
     metrics = follower.run()
     summary_path = Path(run_dir) / "summary.json"
     if summary_path.exists():
         planned = json.loads(summary_path.read_text())
         metrics["planned"] = {"release": planned.get("release"), "landing": planned.get("landing")}
     (Path(run_dir) / "metrics.json").write_text(json.dumps(metrics, indent=2))
+    landed = follower.landing is not None
     np.savez(Path(run_dir) / "rollout.npz", times=follower.times, qpos=follower.frames, shot=follower.shot_path,
-             hold_s=follower.hold_s)
-    dump_yaml(config, Path(run_dir) / "playback.yaml")
+             hold_s=follower.hold_s, landing_xy=follower.landing if landed else np.full(2, np.nan),
+             landing_time=follower.landing_time if landed else np.nan)
+    dump_yaml(dict(follower.plan_config, playback=config), Path(run_dir) / "config.yaml")
     if pictures:
         save_pictures(follower, run_dir)
         render_plan(run_dir, config=config)
@@ -716,15 +748,19 @@ def view(run_dir, config=None):
     """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping."""
     import time
     import mujoco.viewer
-    config = config or load_playback()
-    speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
     run_dir = Path(run_dir)
+    config = config or playback_settings(load_run(run_dir)[0], run_dir / "config.yaml")
+    speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
     if not (run_dir / "rollout.npz").exists():
         play(run_dir, config, pictures=False)
     roll = np.load(run_dir / "rollout.npz")
     model = mujoco.MjModel.from_xml_path(scene_path(load_run(run_dir)[0]))
     data = mujoco.MjData(model)
     frames, times = roll["qpos"], roll["times"]
+    landing = None                                # a rollout made before the landing mark has none
+    if "landing_time" in roll.files and np.isfinite(roll["landing_time"]):
+        landing = (roll["landing_xy"], float(roll["landing_time"]))
+    mark = _marking(model, landing, times)
     with mujoco.viewer.launch_passive(model, data) as viewer:
         with viewer.lock():
             viewer.cam.lookat[:] = camera["lookat"]
@@ -736,6 +772,7 @@ def view(run_dir, config=None):
                 if not viewer.is_running():
                     break
                 data.qpos[:] = frames[i]
+                mark(i)
                 mujoco.mj_forward(model, data)
                 viewer.sync()
                 if i + 1 < len(frames):

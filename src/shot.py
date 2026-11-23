@@ -5,9 +5,11 @@ The shot: the competition rules it must meet, its contacts with the robot in the
 its flight after release.
 
 ShotContact places the free shot in the hand at reset, measures its contacts and rejects a
-physics step it cannot accept. Only initialization may set the shot's pose; during motion MuJoCo
-integrates its free joint, with no attachment, position projection or launch kick. Its tolerances
-are the controller config's "shot_contact" section (configs/controller/default.json).
+physics step it cannot accept: one that pushes the shot more than max_penetration_m into the robot,
+or more than max_floor_penetration_m into the ground (a landing shot sinks a few mm into it). Only
+initialization may set the shot's pose; during motion MuJoCo integrates its free joint, with no
+attachment, position projection or launch kick. Its tolerances are the controller config's
+"shot_contact" section (configs/controller/default.json).
 
 BallisticPlanner predicts the flight from the release state, with release height h0 > r_shot:
   x(t) = x0 + vx * t
@@ -171,9 +173,9 @@ class ShotContact:
     def summary(self):
         """Measure contacts at the current, already-forwarded physics state."""
         hand_contacts = robot_contacts = 0
-        hand_force = penetration = robot_penetration = 0.0
+        hand_force = penetration = robot_penetration = floor_penetration = 0.0
         floor_contact = False
-        worst_geom = None
+        worst_geom = worst_robot_geom = None
         for i in range(self.data.ncon):
             con = self.data.contact[i]
             g1, g2 = int(con.geom1), int(con.geom2)
@@ -184,7 +186,10 @@ class ShotContact:
             if depth > penetration:
                 penetration, worst_geom = depth, other
             if other in self.robot_geom_set:
-                robot_penetration = max(robot_penetration, depth)
+                if depth > robot_penetration:
+                    robot_penetration, worst_robot_geom = depth, other
+            elif other == self.kin.floor_geom_id:
+                floor_penetration = max(floor_penetration, depth)
             if con.efc_address < 0:
                 continue
             mujoco.mj_contactForce(self.model, self.data, i, self._force)
@@ -206,21 +211,28 @@ class ShotContact:
             "hand_distance_m": float(hand_distance),
             "max_penetration_m": penetration,
             "robot_penetration_m": robot_penetration,
+            "floor_penetration_m": floor_penetration,
             "floor_contact": floor_contact,
             "worst_geom": worst_geom,
+            "worst_robot_geom": worst_robot_geom,
         }
 
     def check(self, summary):
         if not (np.all(np.isfinite(self.data.qpos)) and np.all(np.isfinite(self.data.qvel))):
             raise ContactPhysicsError("Non-finite physics state")
         limit = self.settings["max_penetration_m"]
-        if summary["max_penetration_m"] > limit:
-            geom = summary["worst_geom"]
-            body = self.model.body(int(self.model.geom_bodyid[geom])).name
+        if summary["robot_penetration_m"] > limit:
+            body = self.model.body(int(self.model.geom_bodyid[summary["worst_robot_geom"]])).name
             raise ContactPhysicsError(
-                f"Shot penetration {summary['max_penetration_m'] * 1000:.3f} mm against "
-                f"{body or 'world'} at t={self.data.time:.6f} s exceeds the {1000 * limit:g} mm limit. "
+                f"Shot penetration {summary['robot_penetration_m'] * 1000:.3f} mm against "
+                f"{body} at t={self.data.time:.6f} s exceeds the {1000 * limit:g} mm limit. "
                 "Step rejected; reduce motion speed or revise the grasp/posture."
+            )
+        limit = self.settings["max_floor_penetration_m"]
+        if summary["floor_penetration_m"] > limit:
+            raise ContactPhysicsError(
+                f"Shot sank {summary['floor_penetration_m'] * 1000:.3f} mm into the floor at t={self.data.time:.6f} s, "
+                f"more than the {1000 * limit:g} mm limit. Step rejected."
             )
 
 

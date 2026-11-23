@@ -87,13 +87,16 @@ def camera(lookat, distance=3.2, azimuth=-90.0, elevation=-10.0):
 
 
 def render_frames(model, frames, size=(480, 400), lookat=(0.5, 0.0, 0.9), distance=3.4, azimuth=90.0,
-                  elevation=-10.0):
-    """Offscreen RGB images of the model at each qpos in frames."""
+                  elevation=-10.0, before=None):
+    """Offscreen RGB images of the model at each qpos in frames; before(i), if given, runs before
+    frame i is drawn (e.g. to show or move a marker in the model)."""
     data = mujoco.MjData(model)
     images = []
     with mujoco.Renderer(model, height=size[1], width=size[0]) as renderer:
         cam = camera(lookat, distance, azimuth, elevation)
-        for qpos in frames:
+        for i, qpos in enumerate(frames):
+            if before is not None:
+                before(i)
             data.qpos[:] = qpos
             mujoco.mj_forward(model, data)
             renderer.update_scene(data, camera=cam)

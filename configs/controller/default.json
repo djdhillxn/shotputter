@@ -107,6 +107,7 @@
   "shot_contact": {
     "max_physics_timestep_s": 0.0005,
     "max_penetration_m": 0.001,
+    "max_floor_penetration_m": 0.01,
     "initial_clearance_m": 0.0005,
     "release_separation_m": 0.001,
     "max_travel_per_substep_m": 0.002,

@@ -7,14 +7,14 @@ JSON keyframe pose files (configs/base.json, configs/experiments/): loading, inh
 validation and reproducible snapshots. Paths in extends/controller are relative to the file
 declaring them. Objects merge recursively; lists and individual values replace their parents.
 
-YAML files of the trajectory optimization and its physics playback (configs/throw/): a file may
-begin with `extends: <file>` (a path relative to itself). It then states only what differs from
-that file: every key it states must already exist there (a misspelt key is an error, not a
-silently ignored setting), a nested map is merged key by key, and a list (keyframes, starts,
-rounds, ...) replaces the whole list. The maps in OPEN_MAPS (IPOPT's own options) may also gain
-new keys. Numbers are read as YAML 1.2 numbers, so 1e-3 is a float (PyYAML alone would read it as
-text). Paths inside a YAML config (the scene, keyframe files, the output folder) are relative to
-the repository root.
+YAML files of the trajectory optimization and its physics playback (configs/throw/: the solve's
+settings and, in the section playback, the playback's): a file may begin with `extends: <file>`
+(a path relative to itself). It then states only what differs from that file: every key it
+states must already exist there (a misspelt key is an error, not a silently ignored setting), a
+nested map is merged key by key, and a list (keyframes, starts, rounds, ...) replaces the whole
+list. The maps in OPEN_MAPS (IPOPT's own options) may also gain new keys. Numbers are read as
+YAML 1.2 numbers, so 1e-3 is a float (PyYAML alone would read it as text). Paths inside a YAML
+config (the scene, keyframe files, the output folder) are relative to the repository root.
 """
 
 from copy import deepcopy
@@ -29,7 +29,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "configs"
 OPTIMIZATION_YAML = CONFIG_DIR / "throw" / "optimization.yaml"
-PLAYBACK_YAML = CONFIG_DIR / "throw" / "playback.yaml"
 FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
 WAYPOINT_KEYS = ("name", "duration_s", "hold_duration_s", "transition_duration_s", "posture", "solved")
 
@@ -343,7 +342,3 @@ def repo_path(relative):
 
 def load_optimization(path=None):
     return load_yaml(path or OPTIMIZATION_YAML)
-
-
-def load_playback(path=None):
-    return load_yaml(path or PLAYBACK_YAML)

@@ -264,9 +264,8 @@ configs/
 │   └── an_intermediate_position.json  an intermediate keyframe (two waypoints)
 ├── controller/default.json        named joint gains, finger grip, balance gains, diagnostics, shot contact
 └── throw/                         the trajectory optimization and its physics playback (YAML)
-    ├── optimization.yaml          every setting of the solve
-    ├── playback.yaml              every setting of the playback
-    └── *.yaml                     variants: extends one of those and states what differs
+    ├── optimization.yaml          every setting of the solve, and of the playback (its playback: section)
+    └── *.yaml                     variants: extends it and states what differs
 ```
 
 | Section in a pose file | What to change |
@@ -339,7 +338,7 @@ Preview snapshots retain their preview flag. To hold the pose under physics, use
 
 ## Optimization and remaining constants
 
-The trajectory optimization of the throw and its physics playback have their own YAML configs in `throw/` (`optimization.yaml`, `playback.yaml` and their variants); the main [README](../README.md) shows how to run them. They start from the keyframe pose files listed in `optimization.yaml`.
+The trajectory optimization of the throw and its physics playback have their own YAML configs in `throw/` (`optimization.yaml` and its variants); the main [README](../README.md) shows how to run them. They start from the keyframe pose files listed in `optimization.yaml`.
 
 Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The ballistics and dynamics code reads the shot's mass and radius and gravity from it. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
 

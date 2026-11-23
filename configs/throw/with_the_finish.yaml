@@ -16,3 +16,5 @@ initial_guess:
     - {turn: 0.6, strike: 0.3, follow: 0.8}
     - {turn: 0.45, strike: 0.24, follow: 0.7}
     - {turn: 0.75, strike: 0.34, follow: 0.9}
+playback:
+  after_s: 3.0                 # watch the finish: keep simulating 3 s after the plan ends

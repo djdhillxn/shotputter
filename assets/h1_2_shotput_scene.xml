@@ -97,18 +97,46 @@
     <light pos="0 2 4.0" dir="0 -0.3 -1" directional="true" diffuse="0.4 0.4 0.4" castshadow="false"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" contype="1" conaffinity="3" friction="1.0 0.005 0.0001"/>
 
-    <!-- Circle and board are visual markers only (collision masks are zero).
-         Python currently checks only an approximate front-foot x bound. -->
+    <!-- The arena as World Athletics lays it out, visual only (every collision mask is zero; fouls
+         are judged in Python). Angles in radians. R = 1.0675 m, the circle's inside radius (the
+         optimizer and the playback read it from throwing_circle).
+         Stop board: an arc outside the rim with its inner edge on the circle's, a chord of 1.21 m
+         on the inside (half-angle asin(0.605 / R) = 0.60255 rad, 34.5 deg), 0.112 m wide, 0.10 m
+         high, centred on the sector's centre line: 24 boxes, each turned 0.0502124 rad from the
+         last and (R + 0.112) tan(0.0502124 / 2) long to each side, so they meet at the outer edge.
+         Sector: 34.92 deg (half-angle 0.3047345 rad), 5 cm lines whose inner edges point at the
+         centre. Distance arcs every metre past the rim (radius R + D: the distance a throw is
+         measured as), the even ones in colour: 16 boxes each, 0.0380918 rad apart. -->
     <geom name="throwing_circle" type="cylinder" size="1.0675 0.002" pos="0 0 0.001" contype="0" conaffinity="0" material="circle_mat"/>
-    <geom name="toe_board_visual" type="box" size="0.05 0.61 0.05" pos="1.0675 0 0.025" contype="0" conaffinity="0" material="toeboard_mat"/>
-
-    <!-- Distance marker lines in landing sector (+x direction) at 2m, 4m, 6m, 8m, 10m -->
-    <geom name="marker_2m" type="box" size="0.015 0.6 0.002" pos="2.0 0 0.002" contype="0" conaffinity="0" rgba="0.2 0.8 0.3 0.7"/>
-    <geom name="marker_4m" type="box" size="0.015 1.2 0.002" pos="4.0 0 0.002" contype="0" conaffinity="0" rgba="0.2 0.8 0.3 0.7"/>
-    <geom name="marker_6m" type="box" size="0.015 1.8 0.002" pos="6.0 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.8 0.2 0.7"/>
-    <geom name="marker_8m" type="box" size="0.015 2.4 0.002" pos="8.0 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.4 0.2 0.7"/>
-    <geom name="marker_10m" type="box" size="0.015 3.0 0.002" pos="10.0 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.1 0.1 0.7"/>
-    <site name="target_landing_site" pos="5.0 0 0.005" size="0.08 0.08 0.005" type="cylinder" rgba="1 0.1 0.1 0.8"/>
+    <frame euler="0 0 -0.5774432">
+      <replicate count="24" euler="0 0 0.0502124" sep="_">
+        <geom name="stop_board" type="box" size="0.056 0.029619 0.05" pos="1.1235 0 0.05" contype="0" conaffinity="0" material="toeboard_mat"/>
+      </replicate>
+    </frame>
+    <frame euler="0 0 0.3047345">
+      <geom name="sector_line_left" type="box" size="5.25 0.025 0.002" pos="6.3175 0.025 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 1"/>
+    </frame>
+    <frame euler="0 0 -0.3047345">
+      <geom name="sector_line_right" type="box" size="5.25 0.025 0.002" pos="6.3175 -0.025 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 1"/>
+    </frame>
+    <frame euler="0 0 -0.2856886">
+      <replicate count="16" euler="0 0 0.0380918" sep="_">
+        <geom name="arc_1m" type="box" size="0.010 0.039573 0.002" pos="2.0675 0 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 0.7"/>
+        <geom name="arc_2m" type="box" size="0.020 0.058811 0.002" pos="3.0675 0 0.002" contype="0" conaffinity="0" rgba="0.2 0.8 0.3 0.7"/>
+        <geom name="arc_3m" type="box" size="0.010 0.077669 0.002" pos="4.0675 0 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 0.7"/>
+        <geom name="arc_4m" type="box" size="0.020 0.096908 0.002" pos="5.0675 0 0.002" contype="0" conaffinity="0" rgba="0.2 0.8 0.3 0.7"/>
+        <geom name="arc_5m" type="box" size="0.010 0.115765 0.002" pos="6.0675 0 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 0.7"/>
+        <geom name="arc_6m" type="box" size="0.020 0.135004 0.002" pos="7.0675 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.8 0.2 0.7"/>
+        <geom name="arc_7m" type="box" size="0.010 0.153862 0.002" pos="8.0675 0 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 0.7"/>
+        <geom name="arc_8m" type="box" size="0.020 0.173101 0.002" pos="9.0675 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.4 0.2 0.7"/>
+        <geom name="arc_9m" type="box" size="0.010 0.191958 0.002" pos="10.0675 0 0.002" contype="0" conaffinity="0" rgba="0.95 0.95 0.95 0.7"/>
+        <geom name="arc_10m" type="box" size="0.020 0.211197 0.002" pos="11.0675 0 0.002" contype="0" conaffinity="0" rgba="0.9 0.1 0.1 0.7"/>
+      </replicate>
+    </frame>
+    <!-- The mark the shot makes where it first lands (the throw is measured from it): a red disk
+         and post, invisible (alpha 0) until src/playback.py moves them there. -->
+    <site name="landing_mark" type="cylinder" size="0.08 0.002" pos="0 0 0.002" rgba="0.9 0.05 0.05 0"/>
+    <site name="landing_post" type="capsule" size="0.012 0.2" pos="0 0 0.212" rgba="0.9 0.05 0.05 0"/>
 
     <!-- Unitree H1-2 Humanoid with Full Dexterous Hands (51 Actuated DOFs) -->
     <body name="pelvis" pos="0 0 1.0282">
@@ -458,6 +486,16 @@
       <site name="shot_site" pos="0 0 0" size="0.01" rgba="1 1 0 1"/>
     </body>
   </worldbody>
+
+  <!-- The landing ground: the shot against the floor (this pair replaces the shot's own contact
+       settings for the floor alone). A rolling resistance of 3 cm and a softer, overdamped contact
+       (the shot's own is 0.1 mm and solref 0.001 1, on which it would roll on for metres): on three
+       recorded throws the landing shot sinks under 4 mm, hops 1-2.5 cm, rolls 0.2-0.4 m and stops.
+       The feet keep the floor's own settings. -->
+  <contact>
+    <pair geom1="shot_geom" geom2="floor" condim="6" friction="0.9 0.9 0.005 0.03 0.03" margin="0.0005"
+          solref="0.002 4" solimp="0.99 0.9999 0.001 0.5 2"/>
+  </contact>
 
   <!-- 51 Actuators (27 body joints + 12 left hand finger joints + 12 right hand finger joints) -->
   <actuator>
