@@ -16,7 +16,7 @@
 % own rule (see "Some Common Mistakes" further down): capitalize "Using" when "that uses" could replace it,
 % which it can here. A more descriptive option, tested to stay two lines with no change to the page:
 %   Draft: Humanoid Shot-Putting Using Whole-Body Trajectory Optimization on the Unitree H1-2
-\title{Humanoid Shot-Putting% using Trajectory Optimization%\\
+\title{Shot-Putting Humanoid% using Trajectory Optimization%\\
 %{\Large CS 580 Project Proposal}
 %{\footnotesize \textsuperscript{*}Note: Sub-titles are not captured in Xplore and
 %should not be used}
@@ -186,7 +186,7 @@ We refer to World Athletics rules~\cite{worldathletics_shotput} for specificatio
 the throwing arena, and the measurement rules. We specify the dynamics of the shot and 
 the world in MuJoCo MJCF description in XML format. We build on top of Unitree's URDF for 
 the H1-2 humanoid, which has 27 actuated joints for the upper body and legs, 24 
-finger joints, and 1 unactuated joint for the pelvis.
+finger joints, and 1 unactuated floating joint for the pelvis.
 
 %We note initially that creating the shot put arena would require a one-time effort in writing 
 %the XML format for the MuJoCo's MJCF description of the world, including the dynamics of the shot.
@@ -230,14 +230,23 @@ finger joints, and 1 unactuated joint for the pelvis.
 
 %The overarching concepts 
 The major concepts from class we plan to integrate into our project are forward kinematics, 
-differential kinematics, %, trajectory generation, 
+differential kinematics, trajectory generation, 
 and trajectory optimization. Forward kinematics will allow us to chain the joint transforms from the pelvis 
 pose and the joint angles to place the leg soles, the hand, and the shot at every instance. The Jacobian
 calculation from differential (or velocity) kinematics allows for mapping the floor and hand 
-forces into joint torques~\cite{lynch2017modern}. Trajectory optimization is the methodology we use 
-for motion planning, which allows for consideration of dynamics, 
-which is paramount in the task of shot-putting, along with enforcing more constraints to stay in the %, unlike trajectory generation, 
-allowed throwing sector, and ensuring the humanoid stays inside circle until the shot lands.
+forces into joint torques. %~\cite{lynch2017modern}.
+Trajectory generation will allow us to perform path planning for the shot put motion with
+predefined angle inputs. %that we intend to provide. 
+We will use quintic polynomials for the time spacing of the linear motion.
+To identify the minimum time for our trajectory, we plan to leverage the joints torque producing limits. %, 
+%go beyond velocity and acceleration limits
+
+
+We are also motivated to use trajectory optimization for motion planning, as it accounts 
+for the dynamics, which are paramount in shot-putting, and lets us explicitly impose the task constraints.% of the task.
+%for motion planning, which allows for consideration of dynamics, 
+%which is paramount in the task of shot-putting, along with enforcing more constraints to stay in the %, unlike trajectory generation, 
+%allowed throwing sector, and ensuring the humanoid stays inside circle until the shot lands.
 %Forward Kinematics will be needed throughout the project, in order to define 
 %the starting and positions needed throughout the movement in order to inform to the robot how it should move.
 %Also for calculating the jacobians that are used.
@@ -278,11 +287,18 @@ allowed throwing sector, and ensuring the humanoid stays inside circle until the
 %   
 %   IF SPACE (+2.5 lines with its reference): IPOPT~\cite{wachter2006ipopt} solves this nonlinear program
 %   from a guess interpolated through the keyframes.
-We plan to solve the optimization problem using direct transcription, a collocation method. 
-In a time-discretized formulation that we follow, collocation defects allow us to describe the equations of motion 
-constraints at every time step. We discuss in detail the two objectives that we set for two nonlinear programs 
-that we pose in our evaluation plan. What we plan to have in common in both objectives are very small coefficient 
-regularizing terms for torque smoothing. %magnitudes. 
+% We plan to solve the optimization problem using direct transcription, a collocation method. 
+% In a time-discretized formulation that we follow, collocation defects allow us to describe the equations of motion 
+% constraints at every time step. We discuss in detail the two objectives that we set for two nonlinear programs 
+% that we pose in our evaluation plan. What we plan to have in common in both objectives are very small coefficient 
+% regularizing terms for torque smoothing. %magnitudes. 
+We aim to solve the optimization by direct transcription, a collocation method. 
+The nonlinear program (NLP) we plan to formulate will have at every time step 
+unknowns as the pose, joint torques, floor
+and hand forces, and the equations of motion as equality constraints. 
+Further constraints we shall have are the H1-2 humanoid's joint, speed and torque limits, contact,
+and the official shot put rules such as shot lands inside the sector, and that the humanoid 
+stays inside the circle until the shot lands.
 
 % Though in both objectives
 % for describing our trajectory optimization problem as it 
@@ -380,27 +396,36 @@ regularizing terms for torque smoothing. %magnitudes.
 %   IF SPACE (+2 lines), right after "humans use": but non-trivial for a robot whose 27 joints have torque
 %   limits from 18~N\,m (elbow) to 300~N\,m (knee),
 
-To provide a starting point for this task, 
-we aim to describe 4 keyframes (waypoints) for it by referencing expert video demonstrations 
-that we intend to use as regularizing terms in our objective.
+To provide a starting point for both trajectory generation and trajectory optimization, 
+we aim to describe around 4 keyframes (waypoints) for it by referencing expert video demonstrations.
+These will serve as the initial guess of the trajectory optimization in form of a spline. 
+For trajectory generation, they will serve
+as the precise joint angles for the humanoid motion's start and end pose and 
+optional intermediate via-points. 
+%that we intend to use as regularizing terms in our objective.
 %quartic splines we shall construct for use.
-We aim to use a URDF viewer \cite{urdf_viewer} 
-to describe several keyframes with joint angles that are
-in the yaw-pitch-roll description as defined by Unitree. 
+We pose them using a URDF viewer \cite{urdf_viewer} by setting each joint's angle where each joint turns
+about one axis, and Unitree names most joints after it as yaw, pitch, or roll.
+%to describe several keyframes with joint angles that are
+%in the yaw-pitch-roll description as defined by Unitree. 
 The standing technique followed by human 
 athletes is the one we aim to follow to define the prior keyframe joint angles.
 %be our main corresponding to the standing technique of the shotput. 
 %Of the several, 
-This is one of the simplest techniques human athletes use for shot-putting, 
-but it is non-trivial for robots to follow as it requires intricate motion planning.
+Although this is one of the simplest techniques humans follow, it is non-trivial 
+for robots as it requires intricate motion planning.
+%This is one of the simplest techniques human athletes use for shot-putting, 
+%but it is non-trivial for robots to follow as it requires intricate motion planning.
 % This is one of the simplest technique human athletes follow for shot-putting, 
 % but it is non-trivial 
 % for robots to follow, as it requires intricate motion planning.
 % following dynamics rules of more than a
 %couple dozen joints that have varying limits on torques, and obtaining synergy with the torques 
 %produced by the joints is our aim to maximize the throw distance.
-The keyframes include a stable standing stance, an intermediate power position, a frame immediately before
-hand and shot break off contact, and a final resting position.
+
+%The keyframes 
+%including a stable standing stance, an intermediate power position, a frame immediately before
+%hand and shot break off contact, and a final resting position.
 
 
 
@@ -766,9 +791,7 @@ and plan to derive insights from the results through a discussion.
 \emph{Mech. Mach. Theory}, %vol.~46, no.~4, pp. 438--453, 
 Apr. 2011, doi: 10.1016/j.mechmachtheory.2010.11.019.
 
-
-
-\bibitem{lynch2017modern} K.~M. Lynch and F.~C. Park, \emph{Modern Robotics: Mechanics, Planning, and Control}. Cambridge, U.K.: Cambridge Univ. Press, 2017.
+%\bibitem{lynch2017modern} K.~M. Lynch and F.~C. Park, \emph{Modern Robotics: Mechanics, Planning, and Control}. Cambridge, U.K.: Cambridge Univ. Press, 2017.
 
 % \bibitem{munn2025wholebodydynamicthrowinglegged} H.~Munn, B.~Tidd, P.~B\"{o}hm, M.~Gallagher, and D.~Howard, ``Whole-body dynamic throwing with legged manipulators,'' 2025, arXiv:2410.05681.
 
