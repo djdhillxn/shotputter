@@ -185,10 +185,10 @@ class YamlConfigTests(unittest.TestCase):
         self.assertEqual(configuration.load_yaml(variant)["solver"]["ipopt"]["print_frequency_iter"], 5)
 
     def test_a_dumped_config_reads_back_the_same(self):
-        for config in (configuration.load_optimization(), configuration.load_playback()):
-            path = self.dir / "dumped.yaml"
-            configuration.dump_yaml(config, path)
-            self.assertEqual(configuration.load_yaml(path), config)
+        config = configuration.load_optimization()
+        path = self.dir / "dumped.yaml"
+        configuration.dump_yaml(config, path)
+        self.assertEqual(configuration.load_yaml(path), config)
 
 
 if __name__ == "__main__":

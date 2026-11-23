@@ -420,9 +420,9 @@ class ThrowOptimizationTests(unittest.TestCase):
         each loaded foot that turns it back (the pelvis feels minus the hip yaw torque), sized by
         that joint's own PD gain; the other joints, and a run with it at 0, get none."""
         import tempfile
-        from src.configuration import load_playback
+        from src.configuration import load_optimization
         from src.playback import PlanFollower
-        on, off = load_playback(), load_playback()
+        on, off = load_optimization()["playback"], load_optimization()["playback"]
         off["pd"]["heading_feedback"] = 0.0
         with tempfile.TemporaryDirectory() as run_dir:
             T.save_solution(self.problem, self.z, run_dir)
@@ -535,26 +535,43 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertEqual([s[:2] for s in steps], [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)])
         self.assertAlmostEqual(steps[-1][2], history[-1]["distance_m"], places=4)
 
-    def test_playback_leaves_the_landed_shot_at_its_mark(self):
-        """A shot about to land fast (the next step would sink it past the contact check) counts as
-        landed; a landed shot is left at rest on the floor at its mark."""
+    def test_playback_marks_the_landing_and_the_shot_rolls_to_a_stop(self):
+        """The released shot has landed once its centre is within judging.landing_height_m of resting
+        on the floor; the landing mark goes there, and the shot rolls on over the scene's landing
+        ground and stops. The contact check holds the floor to its own limit (a landing shot sinks a
+        few mm) and the robot still to 1 mm."""
         import tempfile
-        from src.playback import PlanFollower
+        from src.playback import PlanFollower, show_landing_mark
+        from src.shot import ContactPhysicsError
         with tempfile.TemporaryDirectory() as run_dir:
             T.save_solution(self.problem, self.z, run_dir)
             follower = PlanFollower(run_dir)
-        d, kin, contact = follower.data, follower.kin, follower.ctrl.shot_contact
-        a, v = kin.shot_qpos_adr, kin.shot_dof_adr
+        m, kin, contact = follower.model, follower.kin, follower.ctrl.shot_contact
         floor = contact.radius_m                               # the centre's height when resting
-        self.assertEqual(follower.model.opt.timestep, 0.0005)
-        d.qvel[v + 2] = -10.0                                  # falling at 10 m/s: 5 mm per step
-        self.assertFalse(follower._landing(np.array([4.0, 0.0, floor + 0.0055])))   # next step: 0.5 mm deep
-        self.assertTrue(follower._landing(np.array([4.0, 0.0, floor + 0.003])))     # next step: 2 mm deep
-        self.assertTrue(follower._landing(np.array([4.0, 0.0, floor + 0.0015])))    # within landing_height_m
-        d.qvel[v:v + 6] = [3.0, 1.0, -6.0, 2.0, 0.0, 1.0]
-        follower._rest_shot(np.array([4.2, -1.1]))
-        np.testing.assert_allclose(d.qpos[a:a + 3], [4.2, -1.1, floor])
-        np.testing.assert_array_equal(d.qvel[v:v + 6], 0.0)
+        self.assertFalse(follower._landing(np.array([4.0, 0.0, floor + 0.003])))
+        self.assertTrue(follower._landing(np.array([4.0, 0.0, floor + 0.0015])))
+        self.assertTrue(follower._landing(np.array([4.0, 0.0, floor - 0.002])))    # sunk into the ground
+        sites = [m.site(name).id for name in ("landing_mark", "landing_post")]
+        self.assertTrue((m.site_rgba[sites, 3] == 0.0).all())                       # hidden until a landing
+        show_landing_mark(m, np.array([4.2, -1.1]))
+        np.testing.assert_allclose(m.site_pos[sites, :2], [[4.2, -1.1], [4.2, -1.1]])
+        self.assertTrue((m.site_rgba[sites, 3] == 1.0).all())
+        show_landing_mark(m, None)
+        self.assertTrue((m.site_rgba[sites, 3] == 0.0).all())
+        sink = {"robot_penetration_m": 0.0, "floor_penetration_m": 0.004, "worst_robot_geom": None}
+        contact.check(sink)
+        with self.assertRaises(ContactPhysicsError):
+            contact.check(dict(sink, floor_penetration_m=0.02))
+        with self.assertRaises(ContactPhysicsError):
+            contact.check(dict(sink, robot_penetration_m=0.0015, worst_robot_geom=contact.hand_geoms[0]))
+        d = mujoco.MjData(m)                                   # a shot landing 4 m out, as the throws do
+        a, v = kin.shot_qpos_adr, kin.shot_dof_adr
+        d.qpos[a:a + 3] = [4.0, 0.0, floor + 0.005]
+        d.qvel[v:v + 3] = [4.0, -1.0, -6.0]
+        for _ in range(2000):                                  # 1 s
+            mujoco.mj_step(m, d)
+        self.assertLess(np.linalg.norm(d.qpos[a:a + 2] - [4.0, 0.0]), 1.0)          # it rolled a short way
+        self.assertLess(np.linalg.norm(d.qvel[v:v + 3]), 0.05)                       # and stopped
 
 
 if __name__ == "__main__":
