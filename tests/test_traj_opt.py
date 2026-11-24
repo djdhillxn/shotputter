@@ -16,7 +16,7 @@ class ThrowOptimizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.cradle = T.measure_cradle()
-        config = T.default_config()
+        config = cls.bare(T.default_config())
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
         cls.model = T.ThrowModel(cls.cradle, config)
         cls.problem = T.ThrowProblem(cls.model, config)
@@ -27,6 +27,15 @@ class ThrowOptimizationTests(unittest.TestCase):
         F[:, :, :2] += 0.01 * rng.standard_normal(F[:, :, :2].shape)
         L += 0.05
         cls.z = z
+
+    @staticmethod
+    def bare(config):
+        """The throw without the standing finish: no end keyframe, the finish options off. The
+        tests switch each option on from here."""
+        config["keyframes"] = [kf for kf in config["keyframes"] if kf["knot"] != "end"]
+        config["finish"].update(max_speed={key: None for key in T.FINISH_SPEEDS}, max_sole_height_m=None,
+                                cop_margin_m=None, rest_knots=1, capture_knots=0, capture_margin_m=None)
+        return config
 
     def test_cradle_holds_the_shot_at_rest(self):
         walls = self.cradle["walls"]
@@ -113,16 +122,16 @@ class ThrowOptimizationTests(unittest.TestCase):
     def test_the_optimizer_rejects_what_it_cannot_solve(self):
         config = T.default_config()
         T.check_config(config)
-        T.check_config(self.with_end_keyframe(T.default_config()))
+        T.check_config(self.bare(T.default_config()))
         swapped = T.default_config()
         swapped["keyframes"] = swapped["keyframes"][::-1]
         twice = T.default_config()
         twice["keyframes"][2]["knot"] = "end_of_turn"
-        only_start_and_end = self.with_end_keyframe(T.default_config())
+        only_start_and_end = T.default_config()
         del only_start_and_end["keyframes"][1:3]
-        misspelt = self.with_end_keyframe(T.default_config())
+        misspelt = T.default_config()
         misspelt["keyframes"][-1]["placment"] = misspelt["keyframes"][-1].pop("placement")
-        unknown_placement = self.with_end_keyframe(T.default_config())
+        unknown_placement = T.default_config()
         unknown_placement["keyframes"][-1]["placement"] = "anywhere"
         no_heel = T.default_config()
         no_heel["feet"]["points"] = ["tip+y", "tip-y", "tip"]
@@ -140,14 +149,15 @@ class ThrowOptimizationTests(unittest.TestCase):
         negative_margin["finish"]["cop_margin_m"] = -0.01
         flat_by_word = self.at_rest(T.default_config())
         flat_by_word["finish"]["max_sole_height_m"] = True
-        T.check_config(self.stoppable(T.default_config()))
-        no_rest = self.stoppable(T.default_config())
+        no_rest = T.default_config()
         no_rest["finish"]["rest_knots"] = 0
-        rest_too_long = self.stoppable(T.default_config())
+        rest_too_long = T.default_config()
         rest_too_long["finish"]["rest_knots"] = rest_too_long["time"]["knots"]["follow"] + 1
-        capture_without_margin = self.stoppable(T.default_config())
+        capture_too_long = T.default_config()
+        capture_too_long["finish"]["capture_knots"] = capture_too_long["time"]["knots"]["follow"] + 1
+        capture_without_margin = T.default_config()
         capture_without_margin["finish"]["capture_margin_m"] = None
-        capture_by_word = self.stoppable(T.default_config())
+        capture_by_word = T.default_config()
         capture_by_word["finish"]["capture_knots"] = True
         lift_half_said = T.default_config()
         del lift_half_said["feet"]["lift_to_move"]["per_height"]
@@ -155,10 +165,11 @@ class ThrowOptimizationTests(unittest.TestCase):
         nothing_exempt["feet"]["lift_to_move"]["exempt_share"] = 0.0
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_placement, no_heel, behind_the_toe,
                     no_target, behind_the_rim, unknown_kind, unknown_speed, negative_margin, flat_by_word,
-                    no_rest, rest_too_long, capture_without_margin, capture_by_word, lift_half_said, nothing_exempt):
+                    no_rest, rest_too_long, capture_too_long, capture_without_margin, capture_by_word,
+                    lift_half_said, nothing_exempt):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
-        too_wide = self.stoppable(T.default_config())         # nothing of an 81 mm sole is 45 mm inside it
+        too_wide = self.stoppable(self.bare(T.default_config()))   # nothing of an 81 mm sole is 45 mm inside it
         too_wide["finish"]["capture_margin_m"] = 0.045
         with self.assertRaises(ValueError):
             T.ThrowProblem(self.model, too_wide)
@@ -172,7 +183,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
         bounded by the target; the effort over time joins the objective. Both derivatives match
         finite differences."""
-        config = self.with_target(T.default_config(), 2.0)
+        config = self.with_target(self.bare(T.default_config()), 2.0)
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
         p = T.ThrowProblem(self.model, config)
         z = self.z
@@ -185,8 +196,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertEqual(p.constraints(z)[row], p.release(X, dt)["distance"])
         terms = p.objective_terms(z)
         self.assertAlmostEqual(terms["torque_integral"], float(np.sum(dt[p.seg] * np.sum(Tq ** 2, axis=1))), places=12)
-        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "effort", "rate", "final",
-                                                                     "torque_integral")), places=12)
+        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral")), places=12)
         rows, cols = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows, cols), p.jacobian(z))
@@ -210,14 +220,14 @@ class ThrowOptimizationTests(unittest.TestCase):
     @staticmethod
     def with_end_keyframe(config):
         config["keyframes"].append({"file": "configs/experiments/the_final_resting_one.json", "knot": "end",
-                                    "weight": 2.0, "placement": "free"})
+                                    "weight": 1.0, "placement": "free"})
         return config
 
     def test_an_end_keyframe(self):
         """A keyframe at the last knot: with placement free its pull ignores where the robot stands
         and faces; the initial guess keeps the throw of the three-keyframe guess and then arrives
         at the end keyframe's pose."""
-        config = self.with_end_keyframe(T.default_config())
+        config = self.with_end_keyframe(self.bare(T.default_config()))
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
         p = T.ThrowProblem(T.ThrowModel(self.cradle, config), config)
         self.assertEqual(p.keyframe_knots, (0, p.na, p.r, p.N))
@@ -244,12 +254,12 @@ class ThrowOptimizationTests(unittest.TestCase):
         return config
 
     def test_an_end_at_rest(self):
-        """finish.max_speed, max_sole_height_m and cop_margin_m. Null (the default) adds nothing;
-        on, the last step bounds every coordinate's speed, every sole point at x_N stays on the
+        """finish.max_speed, max_sole_height_m and cop_margin_m. Null adds nothing; on (the
+        default), the last step bounds every coordinate's speed, every sole point at x_N stays on the
         floor and each loaded foot's centre of pressure stays inside all four edges of its sole
         (the toe too), and the derivatives of those rows match finite differences."""
         p0, z = self.problem, self.z
-        config = self.at_rest(T.default_config())
+        config = self.at_rest(self.bare(T.default_config()))
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
         p = T.ThrowProblem(self.model, config)
         N = p.N
@@ -292,7 +302,7 @@ class ThrowOptimizationTests(unittest.TestCase):
     @staticmethod
     def stoppable(config):
         """An end at rest that holds over the last 3 knots, and the capture point inside the feet over
-        the last 4 (configs/throw/stand_after_the_throw.yaml, on few knots)."""
+        the last 4 (the default finish, on few knots)."""
         config = ThrowOptimizationTests.at_rest(ThrowOptimizationTests.with_end_keyframe(config))
         config["finish"].update(rest_knots=3, capture_knots=4, capture_margin_m=0.025)
         return config
@@ -302,7 +312,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         finish.capture_knots: there the capture point p_cap = c + cdot sqrt(z_c / g) is a weighted mean of
         support vertices on the floor, each sole's outline shrunk by capture_margin_m. The rows'
         derivatives match finite differences. A config without the keys has neither."""
-        config = self.stoppable(T.default_config())
+        config = self.stoppable(self.bare(T.default_config()))
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 6}
         tm = T.ThrowModel(self.cradle, config)
         p = T.ThrowProblem(tm, config)
@@ -382,7 +392,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertLess(value(0.02, 0.060, 0.0), 0.0)         # 2 cm up, 6 cm: yes
         self.assertGreater(value(0.02, 0.070, 0.0), 0.0)      # 2 cm up, 7 cm: no
         self.assertLess(value(0.0, 0.100, 0.05), 0.0)         # a foot with 5 % of the weight pivots
-        config = T.default_config()
+        config = self.bare(T.default_config())
         config["feet"]["lift_to_move"] = None
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
         off = T.ThrowProblem(self.model, config)
@@ -417,8 +427,9 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     def test_playback_turns_the_pelvis_back_to_its_planned_heading(self):
         """pd.heading_feedback: a pelvis turned away from the plan's heading gets a hip yaw torque on
-        each loaded foot that turns it back (the pelvis feels minus the hip yaw torque), sized by
-        that joint's own PD gain; the other joints, and a run with it at 0, get none."""
+        each foot the plan stands on an area of its sole that turns it back (the pelvis feels minus
+        the hip yaw torque), sized by that joint's own PD gain; the other joints, and a run with it
+        at 0, get none."""
         import tempfile
         from src.configuration import load_optimization
         from src.playback import PlanFollower
@@ -429,9 +440,9 @@ class ThrowOptimizationTests(unittest.TestCase):
             followers = [PlanFollower(run_dir, c) for c in (on, off)]
         f = followers[0]
         t = 0.5 * f.t_end
-        k = int(np.clip(np.searchsorted(f.load_t, t) - 1, 0, len(f.load_t) - 1))
-        loaded = [j for corners, j in ((f.left_corners[k], 0), (f.right_corners[k], 6))
-                  if corners >= f.config["pd"]["min_loaded_points"]]
+        k = int(np.clip(np.searchsorted(f.support_t, t) - 1, 0, len(f.support) - 1))
+        support = f._plan_support(t)
+        loaded = [j for side, j in (("left", f.hip_yaw[0]), ("right", f.hip_yaw[1])) if all(support[side][1])]
         self.assertTrue(loaded)
 
         def pose(g, turn):
@@ -440,12 +451,12 @@ class ThrowOptimizationTests(unittest.TestCase):
             g.data.qpos[3:7] = euler_to_quat(yaw + turn, pitch, roll)
             g.data.qvel[:] = 0.0
             mujoco.mj_forward(g.model, g.data)
-            g.data.time, g._prev_com = g.hold_s + t, None
+            g.data.time = g.hold_s + t
 
         pose(f, 0.0)
-        straight = f._heading_torques(t)
+        straight = f._heading_torques(t, support)
         pose(f, 0.1)                                     # the pelvis turned 0.1 rad further than planned
-        turned = f._heading_torques(t)
+        turned = f._heading_torques(t, support)
         expected = np.zeros_like(turned)
         expected[loaded] = 0.1 * f.kp[loaded]            # a positive hip yaw torque turns the pelvis back
         np.testing.assert_allclose(turned - straight, expected, rtol=1e-9, atol=1e-9)
@@ -456,6 +467,37 @@ class ThrowOptimizationTests(unittest.TestCase):
         gap = taus[0] - taus[1]                          # all actuators, the fingers too
         np.testing.assert_allclose(gap[:T.BODY], turned, rtol=1e-12, atol=1e-9)   # only the heading term
         np.testing.assert_array_equal(gap[T.BODY:], 0.0)
+
+    def test_playback_keeps_one_com_and_pushes_only_where_a_foot_can(self):
+        """The CoM feedback measures and tracks the robot's own CoM throughout: the shot leaving the
+        hand changes neither (the earlier switch to and from robot + shot read as a jump of about
+        150 m/s). An ankle pushes only along the directions the sole points its foot's plan loads span:
+        a flat foot both ways, a foot on the front edge of its sole sideways only, a foot on its tip
+        not at all, and only a foot on an area of its sole gets heading feedback."""
+        import tempfile
+        from src.playback import PlanFollower
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            f = PlanFollower(run_dir)
+        m, d, kin, t, r = f.model, f.data, f.kin, f.plan["t"], self.problem.r
+        for k in (r - 1, r):                             # the reference is the robot's CoM on both sides of the release
+            d.qpos[:] = f.plan["qpos"][k]
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            np.testing.assert_allclose(f.com_ref(t[k]), d.subtree_com[kin.pelvis_id][:2], atol=1e-12)
+        mujoco.mj_forward(m, d)
+        support = f._plan_support(t[r])
+        f.ctrl.released = False
+        carried = f._balance_torques(t[r], support)
+        f.ctrl.released = True                           # the shot leaves the hand: nothing jumps
+        np.testing.assert_array_equal(f._balance_torques(t[r], support), carried)
+        points, k = list(self.model.points), 1
+        per = len(points)
+        for loaded, expected in ((points, (True, True)), (["tip+y", "tip-y", "tip"], (False, True)), (["tip"], (False, False))):
+            f.plan["forces"][k, per:, 2] = [100.0 if name in loaded else 0.0 for name in points]   # the right foot
+            f._plan_references(t)
+            self.assertEqual(f.support[k]["right"][1], expected, loaded)
+        np.testing.assert_array_equal(f._heading_torques(t[k], f.support[k])[f.hip_yaw[1]], 0.0)
 
     def test_playback_fingers_push_with_the_plans_forces(self):
         """While the plan carries the shot each finger and the thumb get the motor torques J^T f of
