@@ -1,12 +1,13 @@
 extends: optimization.yaml
-keyframes:
-  - {file: configs/experiments/the_pilot.json, knot: start, weight: 5.0}
-  - {file: configs/experiments/the_one_after_the_initial_stance.json, knot: end_of_turn, weight: 1.0}
+keyframes:                     # all weigh the same and are placement free (see optimization.yaml)
+  - {file: configs/experiments/the_pilot.json, knot: start, weight: 1.0, placement: free}
+  - {file: configs/experiments/the_one_after_the_initial_stance.json, knot: end_of_turn, weight: 1.0, placement: free}
   - file: configs/experiments/the_release_position.json
     knot: release
     weight: 1.0
+    placement: free
     joint_scale: {right_wrist_roll_joint: 0.1, right_wrist_pitch_joint: 0.1, right_wrist_yaw_joint: 0.1}
-  - {file: configs/experiments/the_final_resting_one.json, knot: end, weight: 2.0, placement: free}
+  - {file: configs/experiments/the_final_resting_one.json, knot: end, weight: 1.0, placement: free}
 time:
   knots: {follow: 24}
 finish:

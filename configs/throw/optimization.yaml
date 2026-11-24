@@ -50,15 +50,22 @@ keyframes:
   #   placement: free    pull only on the pose itself (pelvis height, pitch and roll, the joints),
   #                      not on where in the circle the robot stands or which way it faces (pelvis
   #                      x, y and yaw): the solver chooses those. The default is pulled.
+  # Every keyframe weighs the same: the start and the end are held by constraints (x_0 and x_N are
+  # static stances, and finish: below), not by a stronger pull. All are placement free, so the rules
+  # (circle, sector) decide where the robot stands and faces; the files' foot spots only seed the
+  # initial guess.
   - file: configs/experiments/the_pilot.json
     knot: start
-    weight: 5.0
+    weight: 1.0
+    placement: free
   - file: configs/experiments/the_one_after_the_initial_stance.json
     knot: end_of_turn
     weight: 1.0
+    placement: free
   - file: configs/experiments/the_release_position.json
     knot: release
     weight: 1.0
+    placement: free
     joint_scale:                   # [kappa_w] the release keyframe's hand orientation is only a rough guess
       right_wrist_roll_joint: 0.1
       right_wrist_pitch_joint: 0.1
