@@ -21,9 +21,8 @@ always, the others as the config lists them.
                        static end stance (tau, f) at x_N
               b_kv   = weight of support vertex v in the capture point (finish.capture_knots)
 
-  minimize    -D + s sum_j |x_kj - xhat_j|^2_Wj + w_tau mean_k |tau_k/tau_max|^2
-              + w_E sum_k dt_k |tau_k/tau_max|^2
-              + w_dtau sum_k |d(tau/tau_max)|^2 + w_df sum_k |d(f/mg)|^2 + w_v |qdot_N/qdot_max|^2
+  minimize    -D + s sum_j |x_kj - xhat_j|^2_Wj + w_E sum_k dt_k |tau_k/tau_max|^2
+              + w_dtau sum_k |d(tau/tau_max)|^2 + w_df sum_k |d(f/mg)|^2
               D = |p_land| - R (distance past the rim); the release state is the shot at knot r,
               moving with a backward difference over the last three carried knots. That is
               objective.kind max_distance; target_distance drops -D and adds |D - D*| <= delta to
@@ -40,9 +39,9 @@ always, the others as the config lists them.
               sole points inside the circle; landing inside the sector
               put from the shoulder: until release the shot stays at or above its start height
               relative to the neck and never goes behind the line of the shoulders
-              after release the hand moves away from the shot; the follow-through ends nearly at rest
-              (optionally every coordinate, on two flat feet, with a wider centre-of-pressure margin,
-              over its last few knots), and optionally, over its last knots, the capture point
+              after release the hand moves away from the shot; the follow-through ends at rest (every
+              coordinate, on two flat feet, with a wider centre-of-pressure margin, over its last few
+              knots), and over its last knots (by default all of them) the capture point
               p_cap = c + cdot sqrt(z_c / g) stays inside the feet on the floor: it can always stop
               x_0 and x_N are static stances, x_0 holding the shot
 
@@ -135,23 +134,23 @@ def check_config(config):
             raise ValueError("objective: target_distance needs target_distance_m > 0 (m past the rim) and "
                              f"target_tolerance_m >= 0, not {target!r} and {tolerance!r}")
     number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
-    finish = config["finish"]                    # its optional keys are absent (off) in configs that predate them
-    options = {f"max_speed.{key}": value for key, value in (finish.get("max_speed") or {}).items()}
-    options.update({key: finish.get(key) for key in ("max_sole_height_m", "cop_margin_m", "capture_margin_m")})
+    finish = config["finish"]
+    options = {f"max_speed.{key}": value for key, value in finish["max_speed"].items()}
+    options.update({key: finish[key] for key in ("max_sole_height_m", "cop_margin_m", "capture_margin_m")})
     wrong = [key for key, value in options.items()
              if key.split(".")[-1] not in FINISH_SPEEDS + ("max_sole_height_m", "cop_margin_m", "capture_margin_m")
              or not (value is None or (number(value) and value >= 0))]
     if wrong:
         raise ValueError(f"finish: {', '.join(wrong)}: null (off) or a number >= 0; max_speed has {list(FINISH_SPEEDS)}")
     follow = config["time"]["knots"]["follow"]
-    rest, capture = finish.get("rest_knots", 1), finish.get("capture_knots", 0)
+    rest, capture = finish["rest_knots"], finish["capture_knots"]
     if not (isinstance(rest, int) and not isinstance(rest, bool) and 1 <= rest <= follow):
         raise ValueError(f"finish.rest_knots: a whole number from 1 to the follow knots ({follow}), not {rest!r}")
     if not (isinstance(capture, int) and not isinstance(capture, bool) and 0 <= capture <= follow):
         raise ValueError(f"finish.capture_knots: a whole number from 0 (off) to the follow knots ({follow}), not {capture!r}")
-    if capture and finish.get("capture_margin_m") is None:
+    if capture and finish["capture_margin_m"] is None:
         raise ValueError("finish.capture_knots needs finish.capture_margin_m")
-    lift = config["feet"].get("lift_to_move")
+    lift = config["feet"]["lift_to_move"]
     if lift is not None and (set(lift) != {"slide_m", "per_height", "exempt_share"}
                              or not all(number(v) and v >= 0 for v in lift.values()) or not 0 < lift["exempt_share"] <= 1):
         raise ValueError("feet.lift_to_move: null (off) or {slide_m, per_height} >= 0 and 0 < exempt_share <= 1")
@@ -507,13 +506,13 @@ class ThrowProblem:
         self.dt_unit = config["numerics"]["time_unit_s"]        # the dt variables are in this unit
         self.fd = config["numerics"]["finite_difference_step"]
         N = self.N
-        finish = config["finish"]                # its later options are off when absent (older configs) or null
-        self.rest_knots = finish.get("rest_knots", 1)          # the at-rest rows hold over the last this many knots
-        self.capture_knots = list(range(N - finish.get("capture_knots", 0) + 1, N + 1))
+        finish = config["finish"]
+        self.rest_knots = finish["rest_knots"]           # the at-rest rows hold over the last this many knots
+        self.capture_knots = list(range(N - finish["capture_knots"] + 1, N + 1))
         if self.capture_knots:
             self._capture_support(finish["capture_margin_m"])
         self.ns = len(self.sup_body) if self.capture_knots else 0
-        lift = config["feet"].get("lift_to_move")
+        lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"],
                                                (2.0 * model.circle_r) ** 2 / lift["exempt_share"])
         self.off, o = {}, 0
@@ -527,13 +526,13 @@ class ThrowProblem:
         self.limit_r2 = (model.circle_r - config["rules"]["circle_margin_m"]) ** 2
         self.tan_sector = math.tan(math.radians(config["rules"]["sector_half_angle_deg"]))
         self.kind = config["objective"]["kind"]
-        self.w_integral = config["objective"].get("torque_integral", 0.0)    # 0 in configs that predate it
-        speed = finish.get("max_speed") or {}
-        self.end_joint_speed = speed.get("joints_rad_s")
+        self.w_integral = config["objective"]["torque_integral"]
+        speed = finish["max_speed"]
+        self.end_joint_speed = speed["joints_rad_s"]
         self.end_pelvis = np.array([i for key, first in (("pelvis_m_s", 0), ("pelvis_rad_s", 3))
-                                    if speed.get(key) is not None for i in range(first, first + 3)], dtype=int)
+                                    if speed[key] is not None for i in range(first, first + 3)], dtype=int)
         self.end_pelvis_bound = np.array([speed["pelvis_m_s" if i < 3 else "pelvis_rad_s"] for i in self.end_pelvis])
-        self.end_sole_height = finish.get("max_sole_height_m")
+        self.end_sole_height = finish["max_sole_height_m"]
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
         at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
         self.keyframe_knots = tuple(at[kf["knot"]] for kf in config["keyframes"])
@@ -626,7 +625,7 @@ class ThrowProblem:
         margin = self.cfg["feet"]["cop_margin_m"]
         self.margin_coef = self._margin_coef(margin["still"])
         self.motion_margin_coef = self._margin_coef(margin["moving"])
-        end = self.cfg["finish"].get("cop_margin_m")      # null or absent: the end stance is held like the start
+        end = self.cfg["finish"]["cop_margin_m"]          # null: the end stance is held like the start
         self.end_margin_coef = self.margin_coef if end is None else self._margin_coef(end, toe=True)
 
     def _margin_coef(self, delta, toe=False):
@@ -1506,16 +1505,13 @@ class ThrowProblem:
         w = self.cfg["objective"]
         prior = sum(self.prior_scale * float(wv @ (X[k] - xh) ** 2)
                     for k, xh, wv in zip(self.keyframe_knots, self.keyframe_x, self.prior_w))
-        effort = w["torque"] * float(np.mean(np.sum(T ** 2, axis=1)))
         rate = (w["torque_rate"] * float(np.sum((T[1:] - T[:-1]) ** 2))
                 + w["force_rate"] * float(np.sum((F[1:] - F[:-1]) ** 2)))
-        vN = (X[self.N, 6:] - X[self.N - 1, 6:]) / dt[2] / self.tm.v_max
-        final = w["final_joint_speed"] * float(vN @ vN)
         integral = self.w_integral * self.torque_integral(T, dt)
         dist = self.release(X, dt)["distance"]
         reach = -dist if self.kind == "max_distance" else 0.0    # a target is a constraint instead
-        return {"distance": dist, "prior": prior, "effort": effort, "rate": rate, "final": final,
-                "torque_integral": integral, "total": reach + prior + effort + rate + final + integral}
+        return {"distance": dist, "prior": prior, "rate": rate, "torque_integral": integral,
+                "total": reach + prior + rate + integral}
 
     def torque_integral(self, T, dt):
         """sum over knots of dt_k sum_j (tau_kj / tau_max_j)^2, in s: the effort over time."""
@@ -1531,7 +1527,7 @@ class ThrowProblem:
         for k, xh, wv in zip(self.keyframe_knots, self.keyframe_x, self.prior_w):
             grad[self.ix(k)] += 2 * self.prior_scale * wv * (X[k] - xh)
         it0 = self.off["tau"]
-        gT = 2 * w["torque"] * T / self.N
+        gT = np.zeros_like(T)
         dT = T[1:] - T[:-1]
         gT[1:] += 2 * w["torque_rate"] * dT
         gT[:-1] -= 2 * w["torque_rate"] * dT
@@ -1546,11 +1542,6 @@ class ThrowProblem:
         gF[1:] += 2 * w["force_rate"] * dF
         gF[:-1] -= 2 * w["force_rate"] * dF
         grad[self.off["f"]:self.off["f"] + F.size] += gF.ravel()
-        vN = (X[self.N, 6:] - X[self.N - 1, 6:]) / dt[2] / self.tm.v_max
-        coef = 2 * w["final_joint_speed"] * vN / dt[2] / self.tm.v_max
-        grad[self.ix(self.N)[6:]] += coef
-        grad[self.ix(self.N - 1)[6:]] -= coef
-        grad[self.idt(2)] += -2 * w["final_joint_speed"] * float(vN @ vN) / dt[2] * self.dt_unit
         if self.kind == "max_distance":
             base = self.release(X, dt)["distance"]
             for i in self._release_columns()[:3 * NX + 2]:

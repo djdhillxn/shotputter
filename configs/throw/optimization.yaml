@@ -15,7 +15,7 @@
 #
 #      extends: optimization.yaml
 #      time:
-#        knots: {turn: 30, strike: 20, follow: 16}
+#        knots: {turn: 30}
 #
 #  Every key a variant states must exist here (a misspelt key is an error), maps are merged key by
 #  key, and a list (keyframes, starts, rounds, torque_fraction_by_joint) replaces the whole list.
@@ -53,7 +53,7 @@ keyframes:
   # Every keyframe weighs the same: the start and the end are held by constraints (x_0 and x_N are
   # static stances, and finish: below), not by a stronger pull. All are placement free, so the rules
   # (circle, sector) decide where the robot stands and faces; the files' foot spots only seed the
-  # initial guess.
+  # initial guess. The end keyframe is a plain upright stance on two feet.
   - file: configs/experiments/the_pilot.json
     knot: start
     weight: 1.0
@@ -70,6 +70,10 @@ keyframes:
       right_wrist_roll_joint: 0.1
       right_wrist_pitch_joint: 0.1
       right_wrist_yaw_joint: 0.1
+  - file: configs/experiments/the_final_resting_one.json
+    knot: end
+    weight: 1.0
+    placement: free
 
 time:
   # Three segments with a fixed number of knot intervals each and one free time step per segment
@@ -77,7 +81,8 @@ time:
   knots:
     turn: 24                       # [N_1] start stance -> turned keyframe
     strike: 20                     # [N_2] turned keyframe -> release
-    follow: 12                     # [N_3] release -> end stance
+    follow: 40                     # [N_3] release -> end stance: up to 1.6 s (40 steps of 20-40 ms)
+                                   # to stop and stand still
   # Bounds on the time steps [dt_turn, dt_strike, dt_follow], in ms. The equations of motion
   # hold only at the knots, so the steps stay short enough that nothing can happen unseen between
   # them (the strike is the fastest part).
@@ -170,29 +175,30 @@ release:
                                    # shot at this many knots
 
 finish:
-  max_com_speed_m_s: 0.3           # [v_end] horizontal centre-of-mass speed over the last step: the
-                                   # follow-through ends nearly at rest, in a static stance
-  # The end stance [x_N] can be held still (with its own torques and floor forces), but the motion
-  # may still arrive in it moving, or on one foot's toe. These make it arrive at rest on two flat
-  # feet; null is off.
-  max_speed:                       # [qdot_end] each coordinate's speed over the last step
-    pelvis_m_s: null               #   pelvis x, y, z
-    pelvis_rad_s: null             #   pelvis yaw, pitch, roll
-    joints_rad_s: null             #   every body joint (never above its URDF speed)
-  max_sole_height_m: null          # [z_end] every sole point at most this high at x_N: both feet flat
-  cop_margin_m: null               # [delta_end] each loaded foot's centre of pressure this far inside
-                                   # its sole at x_N, from every edge; null: delta_s, from every edge
-                                   # but the front one, as at the start
-  rest_knots: 1                    # [N_rest] max_com_speed_m_s, max_speed and max_sole_height_m hold
+  # The plan ends standing still: the end stance [x_N] is a static stance (with its own torques and
+  # floor forces), and the motion arrives in it at rest on two flat feet. null turns an option off.
+  max_com_speed_m_s: 0.1           # [v_end] horizontal centre-of-mass speed over the last steps
+  max_speed:                       # [qdot_end] each coordinate's speed over the last steps
+    pelvis_m_s: 0.05               #   pelvis x, y, z
+    pelvis_rad_s: 0.1              #   pelvis yaw, pitch, roll
+    joints_rad_s: 0.1              #   every body joint (never above its URDF speed)
+  max_sole_height_m: 0.002         # [z_end] every sole point at most this high at x_N: both feet flat
+  cop_margin_m: 0.025              # [delta_end] each loaded foot's centre of pressure this far inside
+                                   # its sole at x_N, from every edge (the sole is 81 mm wide: the
+                                   # middle 31 mm); null: delta_s, from every edge but the front one
+  rest_knots: 6                    # [N_rest] max_com_speed_m_s, max_speed and max_sole_height_m hold
                                    # over the last this many knots: the plan stands still that long
-                                   # before it ends (1: the last step only)
-  # Being at rest at the end is not enough: a follow-through that rushes into the end stance and
-  # brakes at the last moment cannot be followed. Over its last capture_knots knots the robot can
-  # always stop where it stands: its capture point [p_cap = c + cdot sqrt(z_c / g)] (the CoM c
-  # plus its velocity times sqrt(CoM height / g): where the CoM would come to rest) stays on the
-  # floor contact of its feet, each sole's outline shrunk by capture_margin_m.
-  capture_knots: 0                 # [N_cap] 0: off
-  capture_margin_m: null           # [delta_cap] less than 0.04 (the sole is 81 mm wide)
+                                   # (0.24 s at 40 ms) before it ends
+  # Being at rest at the end is not enough: the robot must be able to stop at any moment after the
+  # release. Over the last capture_knots knots its capture point [p_cap = c + cdot sqrt(z_c / g)]
+  # (the CoM c plus its velocity times sqrt(CoM height / g): where the CoM would come to rest) stays
+  # on the floor contact of its feet, each sole's outline shrunk by capture_margin_m. With the
+  # whole follow-through covered, the plan cannot throw the robot forward and catch it with a step:
+  # earlier plans covered only the last 24 knots, had the capture point 3-8 cm outside the planted
+  # foot just after the release, and stayed up only by landing the other foot on its toe in time;
+  # in physics that catch came 0.1 s late and the robot fell.
+  capture_knots: 40                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
+  capture_margin_m: 0.025          # [delta_cap] less than 0.04 (the sole is 81 mm wide)
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -210,13 +216,11 @@ objective:
     pelvis_position: 4.0
     pelvis_orientation: 1.0
     joints: 1.0
-  torque: 1.0e-3                   # [w_tau]  mean over knots of sum_j (tau_j / tau_max_j)^2
   torque_integral: 0.0             # [w_E]    sum over knots of dt_k sum_j (tau_j / tau_max_j)^2: the
                                    #          effort over time, in s (Kim's eq. 24 with each motor's
                                    #          torque as a share of its limit)
   torque_rate: 1.0e-2              # [w_dtau] sum over knots of |change of tau / tau_max|^2
   force_rate: 0.2                  # [w_df]   sum over knots of |change of f / total weight|^2
-  final_joint_speed: 1.0e-2        # [w_v]    |thetadot / thetadot_max|^2 over the last step
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
@@ -257,11 +261,10 @@ initial_guess:
   # its pose and arrive at rest (the left foot sliding to its spot if it must); floor and hand
   # forces are a least-squares fit to it, and the torques follow. --starts N uses the first N of
   # them, and --warm RUN_DIR adds a start from an earlier solution with the same knots.
-  starts:                          # the paper's throw: the first, {turn: 0.6, strike: 0.3, follow: 0.4}
-    - {turn: 0.6, strike: 0.3, follow: 0.4}
-    - {turn: 0.45, strike: 0.24, follow: 0.36}
-    - {turn: 0.75, strike: 0.34, follow: 0.44}
-    - {turn: 0.55, strike: 0.2, follow: 0.4}
+  starts:                          # the follow-through fits 40 steps of 20-40 ms
+    - {turn: 0.6, strike: 0.3, follow: 1.4}
+    - {turn: 0.45, strike: 0.24, follow: 1.2}
+    - {turn: 0.75, strike: 0.34, follow: 1.6}
   follow_decay_s: 0.08             # [T] time constant of the coasting after release
   touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
 
@@ -284,7 +287,7 @@ output:
 #
 #  A run plays with the playback section of its own config.yaml, the one it was solved with;
 #  --config FILE plays it with FILE's playback section instead (a variant changes these settings
-#  like any other, e.g. "playback: {after_s: 3.0}"). Each play writes the section it used back into
+#  like any other, e.g. "playback: {tracker: tsid}"). Each play writes the section it used back into
 #  RUN_DIR/config.yaml, so that file always matches the run's metrics.json and pictures.
 #
 #  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
@@ -294,9 +297,11 @@ output:
 #  robot balances into its end stance (finish).
 playback:
   hold_s: 0.4                        # stand still in the start stance this long before the plan starts
-  after_s: 0.6                       # keep simulating this long after the plan ends (and until the
-                                     # shot has landed and stopped)
-  max_s: 6.0                         # the simulation stops at this time whatever happens
+  after_s: 3.0                       # keep simulating this long after the plan ends (and until the
+                                     # shot has landed and stopped): long enough to see whether the
+                                     # robot stays standing (a 0.6 s window once ended a run before
+                                     # its fall showed)
+  max_s: 8.0                         # the simulation stops at this time whatever happens
 
   release:
     finger_open_s: 0.08              # the right fingers open over this long (quintic blend)
@@ -322,14 +327,19 @@ playback:
     # The joint PD gains are the controller's (joint_gains in configs/controller/default.json),
     # times gain_scale.
     gain_scale: 2.0                  # (earlier plays used 1.0; the body turned 20 deg less than planned)
-    com_feedback: true               # push the CoM back toward the plan's through the ankles of the
-                                     # loaded feet, with the controller's balance gains
-                                     # (standing_sagittal, ankle_roll), while the plan runs
+    com_feedback: true               # push the robot's CoM (the shot not counted) back toward the plan's
+                                     # through the ankles of the supporting feet, with the controller's
+                                     # balance gains (standing_sagittal, ankle_roll), while the plan runs
     heading_feedback: 1.0            # turn the pelvis back toward the plan's heading through the hip
-                                     # yaw of each loaded foot, with this times that joint's own gains
+                                     # yaw of each supporting foot, with this times that joint's own gains
                                      # (0: off; joint feedback alone cannot see the body turn too little)
-    loaded_point_n: 20.0             # a sole point the plan loads above this counts as loaded
-    min_loaded_points: 3             # a foot with fewer loaded points is on an edge: no CoM feedback
+    # Which foot supports what comes from the plan's floor forces (the simulation's own contacts were
+    # tried too: on the saved plans they did no better than no gating at all):
+    loaded_point_n: 20.0             # a sole point the plan loads more than this supports its foot
+    min_support_span_m: 0.03         # an ankle moves its foot's centre of pressure only along a direction
+                                     # its supporting points span by this much: fore-aft for ankle pitch,
+                                     # sideways for ankle roll, both for heading feedback (a foot on its
+                                     # front edge gets roll only, on its tip nothing: it would only tip)
 
   tsid:
     # Each control step: a bounded least-squares problem in the whole-body acceleration and the

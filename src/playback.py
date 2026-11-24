@@ -6,8 +6,10 @@ and look at it, list its knots, and write one knot as a keyframe pose file.
 
 The robot starts in the plan's start stance with the free shot settled in its hand, holds still
 for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
-the planned angles and speeds, the planned centre of mass (through the ankles) and the planned
-pelvis heading (through the hips). The right fingers and thumb push the shot as the plan has them
+the planned angles and speeds, the robot's planned centre of mass (through the ankles) and the
+planned pelvis heading (through the hips), each foot only along the directions its planned load
+lets it push (an ankle on the front edge of its sole cannot move the centre of pressure fore and
+aft, it would only tip the foot). The right fingers and thumb push the shot as the plan has them
 push it (its cradle forces, through their motors) and open at the planned release; the shot leaves
 the hand by itself. Nothing holds or launches the shot; the simulator decides. At the end of the
 plan whole-body balance takes over: the end stance is solved again for where the feet actually are
@@ -319,7 +321,7 @@ class PlanFollower:
         names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
         self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
         self.control_every = config["tsid"]["control_every_steps"]
-        self._plan_com(t)
+        self._plan_references(t)
         self.tracker = None
         if mode == "tsid":
             self.tracker = self._whole_body_tracker()
@@ -411,60 +413,65 @@ class PlanFollower:
         self._held = None
         self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved)}
 
-    def _plan_com(self, t):
-        """The planned centre of mass (robot + shot while carried) and each foot's planned load."""
-        m, kin = self.model, self.kin
+    def _plan_references(self, t):
+        """The plan's centre of mass of the robot (the shot never counted, before the release or after,
+        as _balance_torques measures it) and its pelvis heading, over the plan's time; and at each
+        knot what each foot stands on in the plan, {side: (load in N, (pitch, roll))}: its ankle can
+        move the foot's centre of pressure fore and aft (pitch) or sideways (roll) only if the sole
+        points the plan loads with more than pd.loaded_point_n span pd.min_support_span_m that way
+        (a foot on the front edge of its sole: roll only; on its tip: neither)."""
+        m, kin, pd = self.model, self.kin, self.config["pd"]
         d = mujoco.MjData(m)
-        r = int(self.plan["release_knot"])
-        robot = float(m.body_subtreemass[kin.pelvis_id])
-        shot = self.ctrl.shot_contact.mass_kg
-        w = kin.right_wrist_body_id
         com, yaw, yaw_rate = [], [], []
         for k, q in enumerate(self.plan["qpos"]):
             d.qpos[:] = q
             mujoco.mj_kinematics(m, d)
             mujoco.mj_comPos(m, d)
-            c = d.subtree_com[kin.pelvis_id].copy()
-            if k < r:
-                c = (robot * c + shot * (d.xpos[w] + d.xmat[w].reshape(3, 3) @ self.center)) / (robot + shot)
-            com.append(c[:2])
+            com.append(d.subtree_com[kin.pelvis_id][:2].copy())
             yaw.append(quat_to_euler(q[3:7])[0])
             yaw_rate.append(self._yaw_rate(q[3:7], self.plan["vel"][k, 3:6]))
         self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
         self.yaw_ref = CubicHermiteSpline(t, np.unwrap(yaw), np.array(yaw_rate))
+        _, local = sole_corners(m, d, kin, self.plan_config["feet"]["points"])
         loads = self.plan["forces"][:, :, 2]
-        half = loads.shape[1] // 2                      # sole points per foot
-        self.load_t = t[:-1]
-        self.left_load, self.right_load = loads[:, :half].sum(axis=1), loads[:, half:].sum(axis=1)
-        loaded = self.config["pd"]["loaded_point_n"]
-        self.left_corners = (loads[:, :half] > loaded).sum(axis=1)
-        self.right_corners = (loads[:, half:] > loaded).sum(axis=1)
-        self._prev_com = None
+        per = loads.shape[1] // 2                      # sole points per foot, the left foot's first
+        self.support_t, self.support = t[:len(loads)], []
+        for k in range(len(loads)):
+            feet = {}
+            for side, foot in (("left", slice(0, per)), ("right", slice(per, 2 * per))):
+                on = local[foot][loads[k, foot] > pd["loaded_point_n"], :2]
+                span = np.ptp(on, axis=0) if len(on) else np.zeros(2)
+                feet[side] = (float(loads[k, foot].sum()), (bool(span[0] >= pd["min_support_span_m"]),
+                                                            bool(span[1] >= pd["min_support_span_m"])))
+            self.support.append(feet)
 
-    def _balance_torques(self, t):
-        """CoM feedback through the ankles of the loaded feet (as the stance controller does):
-        an ankle moves its foot's centre of pressure, which pushes the CoM back toward the plan.
-        Each foot's share follows the plan's loads; a foot on an edge (fewer than
-        pd.min_loaded_points loaded points) cannot move its centre of pressure and gets none."""
-        kin, d, dt = self.kin, self.data, float(self.model.opt.timestep)
-        com = kin.get_whole_body_com(include_shot=not self.ctrl.released)[:2]
-        vel = np.zeros(2) if self._prev_com is None else (com - self._prev_com) / dt
-        self._prev_com = com
+    def _plan_support(self, t):
+        """What each foot stands on in the plan at time t (the knot before it, _plan_references)."""
+        return self.support[int(np.clip(np.searchsorted(self.support_t, t) - 1, 0, len(self.support) - 1))]
+
+    def _balance_torques(self, t, support):
+        """CoM feedback through the ankles (as the stance controller does): an ankle moves its foot's
+        centre of pressure, which pushes the robot's CoM back toward the plan's, each foot in
+        proportion to its planned load and only along the directions its loaded points span.
+        The CoM and its velocity are MuJoCo's, of the robot alone: the shot's pull on the hand is in
+        the planned torques, so the measurement and the reference keep one meaning throughout."""
+        kin, d, m = self.kin, self.data, self.model
+        mujoco.mj_subtreeVel(m, d)
+        com, vel = d.subtree_com[kin.pelvis_id][:2], d.subtree_linvel[kin.pelvis_id][:2]
         err, err_v = com - self.com_ref(t), vel - self.com_ref(t, 1)
         gains = self.ctrl.control_settings["balance"]
+        total = support["left"][0] + support["right"][0] + 1e-9
         out = np.zeros(BODY)
-        k = int(np.clip(np.searchsorted(self.load_t, t) - 1, 0, len(self.load_t) - 1))
-        total = self.left_load[k] + self.right_load[k] + 1e-9
-        for side, load, corners, (pitch, roll), body in (
-                ("left", self.left_load[k], self.left_corners[k], (4, 5), kin.left_foot_body_id),
-                ("right", self.right_load[k], self.right_corners[k], (10, 11), kin.right_foot_body_id)):
-            if corners < self.config["pd"]["min_loaded_points"]:
-                continue
+        for side, (pitch, roll), body in (("left", (4, 5), kin.left_foot_body_id),
+                                          ("right", (10, 11), kin.right_foot_body_id)):
+            load, (can_pitch, can_roll) = support[side]
             share = 2.0 * load / total
             rot = d.xmat[body].reshape(3, 3)[:2, :2]
             e, v = rot.T @ err, rot.T @ err_v
-            out[pitch] += share * (gains["standing_sagittal"]["kp"] * e[0] + gains["standing_sagittal"]["kd"] * v[0])
-            out[roll] -= share * (gains["ankle_roll"]["kp"] * e[1] + gains["ankle_roll"]["kd"] * v[1])
+            if can_pitch:
+                out[pitch] += share * (gains["standing_sagittal"]["kp"] * e[0] + gains["standing_sagittal"]["kd"] * v[0])
+            if can_roll:
+                out[roll] -= share * (gains["ankle_roll"]["kp"] * e[1] + gains["ankle_roll"]["kd"] * v[1])
         return out
 
     @staticmethod
@@ -475,20 +482,20 @@ class PlanFollower:
         mujoco.mju_quat2Mat(rot, np.asarray(quat, dtype=float))
         return float(rot.reshape(3, 3)[2] @ omega)
 
-    def _heading_torques(self, t):
+    def _heading_torques(self, t, support):
         """Heading feedback (pd.heading_feedback): the joints follow the plan, but the pelvis's
         heading comes from the floor, so joint feedback cannot see the body turn less than planned.
-        The hip yaw of each loaded foot, whose foot holds against the floor, turns the pelvis back
-        toward the planned heading, with heading_feedback times that joint's own PD gains."""
+        The hip yaw of each foot the plan stands on an area of its sole (support both ways),
+        which holds against the floor, turns the pelvis back toward the planned heading, with
+        heading_feedback times that joint's own PD gains."""
         d = self.data
         yaw = quat_to_euler(d.qpos[3:7])[0]
         rate = self._yaw_rate(d.qpos[3:7], d.qvel[3:6])
         err = (float(self.yaw_ref(t)) - yaw + math.pi) % (2 * math.pi) - math.pi
         err_v = float(self.yaw_ref(t, 1)) - rate
-        k = int(np.clip(np.searchsorted(self.load_t, t) - 1, 0, len(self.load_t) - 1))
         out = np.zeros(BODY)
-        for corners, j in ((self.left_corners[k], self.hip_yaw[0]), (self.right_corners[k], self.hip_yaw[1])):
-            if corners >= self.config["pd"]["min_loaded_points"]:
+        for side, j in (("left", self.hip_yaw[0]), ("right", self.hip_yaw[1])):
+            if all(support[side][1]):
                 out[j] -= self.heading * (self.kp[j] * err + self.kd[j] * err_v)
         return out
 
@@ -554,11 +561,12 @@ class PlanFollower:
             tau[:BODY] = self._held
             return tau
         tau[:BODY] += ff
-        if 0.0 <= t <= self.t_end:
+        if 0.0 <= t <= self.t_end and (self.balance or self.heading):
+            support = self._plan_support(t)
             if self.balance:
-                tau[:BODY] += self._balance_torques(t)
+                tau[:BODY] += self._balance_torques(t, support)
             if self.heading:
-                tau[:BODY] += self._heading_torques(t)
+                tau[:BODY] += self._heading_torques(t, support)
         return tau
 
     def run(self, after_s=None, until_landing=True, max_s=None):
