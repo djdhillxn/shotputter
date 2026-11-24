@@ -84,9 +84,9 @@ class ThrowOptimizationTests(unittest.TestCase):
         k = 2
         dtl, dtr, _, _ = p.knot_dt(k, dt)
         q, v, a = p._motion(X[k - 1], X[k], X[k + 1], dtl, dtr)
-        base = p._inverse(q, v, a)
+        base = tm.inverse(q, v, a)
         held = tm.d.qfrc_inverse.copy()         # the plan treats the fingers as rigid: hold them
-        term, parts = p._contact_terms(F[k], L[k])
+        term, parts = tm.contact_terms(F[k], L[k])
         drive = base + term                     # [base wrench still missing; joint torques]
         d = mujoco.MjData(tm.m)
         d.qpos[:] = q
@@ -427,20 +427,44 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertNotIn(("lift", c), off._feet_columns(k)[2])
         self.assertEqual(off.m_rows, p.m_rows - p.N * p.nc)
 
+    def test_the_start_stands_flat_with_the_shot_at_the_neck(self):
+        """start.feet_flat and rules.shot_at_neck_m: x_0 stands on two flat soles (three points of each
+        held on the floor), the shot starts within shot_at_neck_m of the neck, and at every later
+        carried knot its height above the neck is measured against x_0's. Both off (the runs before
+        2026-11-24), x_0's soles are only above the floor and the heights are measured against the
+        start keyframe's."""
+        p, tm = self.problem, self.model
+        X = p.unpack(self.z)[0]
+        KT, g = p._kinematic_terms(X, False), p.constraints(self.z)
+        feet = next(b for b in p.blocks if b["kind"] == "feet" and b["k"] == 0)      # its first rows: heights
+        pinned = [c for c in range(p.nc) if tm.points[c % p.per_foot] in ("heel+y", "heel-y", "tip+y")]
+        self.assertEqual(len(pinned), 6)
+        np.testing.assert_array_equal(p.cu[feet["start"] + np.array(pinned)], 0.0)
+        put = {b["k"]: b for b in p.blocks if b["kind"] == "put"}
+        self.assertEqual(p.cu[put[0]["start"] + 1], p.shot_at_neck)
+        self.assertAlmostEqual(g[put[0]["start"] + 1], KT[0]["put"][2], places=12)          # from the neck
+        self.assertAlmostEqual(g[put[2]["start"]], KT[2]["put"][0] - KT[0]["put"][0], places=12)
+        self.assertIn(p.ix(0)[tm.hand_x[0]], put[2]["cols"])                              # x_0 moves it
+        old = self.few_knots(self.bare(T.default_config()))
+        old["start"]["feet_flat"], old["rules"]["shot_at_neck_m"] = False, None
+        q = T.ThrowProblem(tm, old)
+        feet = next(b for b in q.blocks if b["kind"] == "feet" and b["k"] == 0)
+        self.assertTrue(np.isinf(q.cu[feet["start"]:feet["start"] + q.nc]).all())
+        put = next(b for b in q.blocks if b["kind"] == "put" and b["k"] == 2)
+        self.assertAlmostEqual(q.cl[put["start"]], tm.start_height_above_neck - old["rules"]["neck_drop_tolerance_m"])
+
     def test_the_sole_points_are_the_real_foot(self):
         """A foot with its heel up stands on the front edge of its sole, as the keyframes have it
-        (StanceSolver's toe edge): at any heel lift the foot mesh stays within a millimetre of the
+        (Soles' toe): at any heel lift the foot mesh stays within a millimetre of the
         plan's lowest sole point (the points of earlier runs, 38 mm further back, let it sink up to
         34 mm). The centre-of-pressure rows follow the tapered outline: a moving foot may load
         the middle of its front edge but not an end of it."""
-        from src.stance import StanceSolver
         from src.utils import mesh_vertices
         tm, p = self.model, self.problem
-        stance = StanceSolver(tm.m, tm.d, tm.kin)
         points = list(tm.points)
         for i, (side, geom) in enumerate((("left", tm.kin.left_foot_geom_id), ("right", tm.kin.right_foot_geom_id))):
             local = tm.corner_local[i * p.per_foot:(i + 1) * p.per_foot]
-            self.assertAlmostEqual(local[points.index("tip"), 0], stance.toe_edge_local[side][0], places=9)
+            self.assertAlmostEqual(local[points.index("tip"), 0], tm.soles.toe[side][0], places=9)
             rot = np.zeros(9)
             mujoco.mju_quat2Mat(rot, tm.m.geom_quat[geom])
             mesh = mesh_vertices(tm.m, geom) @ rot.reshape(3, 3).T + tm.m.geom_pos[geom]
@@ -548,13 +572,14 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     def test_playback_balances_into_a_stance_for_the_feet_where_they_are(self):
         """While the plan runs the pd tracker follows it; when it ends the end stance is solved
-        again for the feet where they are (both flat on their spots, the CoM over left_share), and
-        whole-body balance follows a path from the current state, its velocity included, into that
-        stance at rest after ease_s."""
+        again for the feet where they are (solve_stance: both flat on their spots, left_share of the
+        weight on the left foot, the plan's last upper body), and whole-body balance follows a path
+        from the current state, its velocity included, into that stance at rest after ease_s. (The
+        small test plan does not end standing, so its last upper body is the end keyframe's.)"""
         import tempfile
         from src.dynamics import keyframe_poses
         from src.playback import PlanFollower
-        from src.stance import StanceSolver
+        from src.stance import foot_targets
         with tempfile.TemporaryDirectory() as run_dir:
             T.save_solution(self.problem, self.z, run_dir)
             f = PlanFollower(run_dir)
@@ -563,6 +588,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         f.torques()
         self.assertIsNone(f.finish_report)
         stance = keyframe_poses(m, ["configs/experiments/the_final_resting_one.json"])[0]
+        f.plan["qpos"][-1][kin.act_qpos_adr[:T.BODY]] = stance[kin.act_qpos_adr[:T.BODY]]
         d.qpos[:] = stance                              # two flat feet, moved 4 cm and turned 0.2 rad
         d.qpos[0] += 0.04
         yaw, pitch, roll = quat_to_euler(d.qpos[3:7])
@@ -570,13 +596,13 @@ class ThrowOptimizationTests(unittest.TestCase):
         d.qvel[:] = 0.0
         d.qvel[0] = 0.1                                 # still moving
         mujoco.mj_forward(m, d)
-        feet = StanceSolver(m, d, kin).foot_targets()
+        feet = foot_targets(f.soles, d)
         q, tau, solved = f._stance_where_the_feet_are()
         self.assertTrue(solved)
         check = mujoco.MjData(m)
         check.qpos[:] = q
         mujoco.mj_forward(m, check)
-        solved_feet = StanceSolver(m, check, kin.__class__(m, check)).foot_targets()
+        solved_feet = foot_targets(f.soles, check)
         for side, body in (("left", kin.left_foot_body_id), ("right", kin.right_foot_body_id)):
             np.testing.assert_allclose(solved_feet[side]["anchor"], feet[side]["anchor"], atol=0.002)
             self.assertLess(abs(solved_feet[side]["yaw"] - feet[side]["yaw"]), np.radians(0.5))

@@ -29,7 +29,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "configs"
 OPTIMIZATION_YAML = CONFIG_DIR / "throw" / "optimization.yaml"
-FOOT_ORIGIN_HEIGHT_M = 0.045   # ankle-roll body origin above the flat sole (both feet, from the mesh)
 WAYPOINT_KEYS = ("name", "duration_s", "hold_duration_s", "transition_duration_s", "posture", "solved")
 
 
@@ -163,6 +162,8 @@ def validate_config(config):
         raise ValueError("balance_solve.left_foot_weight must be in [0, 1] (fraction of weight on the left foot)")
     if solve["foot_spacing_scale"] <= 0 or solve["leg_joint_margin_rad"] < 0:
         raise ValueError("balance_solve.foot_spacing_scale must be positive and leg_joint_margin_rad nonnegative")
+    if not 0 < solve["max_torque_fraction"] <= 1:
+        raise ValueError("balance_solve.max_torque_fraction must be in (0, 1] (of each motor's torque limit)")
     pose = config["start_pose"]
     if pose["planted_foot"] not in ("right", "left"):
         raise ValueError("start_pose.planted_foot must be right or left")

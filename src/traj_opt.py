@@ -37,13 +37,15 @@ always, the others as the config lists them.
               joint ranges; |qdot| <= URDF speed; |tau| <= kappa tau_max (per joint)
               body-part and carried-shot clearances >= margin
               sole points inside the circle; landing inside the sector
-              put from the shoulder: until release the shot stays at or above its start height
-              relative to the neck and never goes behind the line of the shoulders
+              put from the shoulder: the shot starts at the neck (within d_neck of it) and until release
+              stays at or above its start height relative to the neck and never goes behind the line
+              of the shoulders
               after release the hand moves away from the shot; the follow-through ends at rest (every
               coordinate, on two flat feet, with a wider centre-of-pressure margin, over its last few
               knots), and over its last knots (by default all of them) the capture point
               p_cap = c + cdot sqrt(z_c / g) stays inside the feet on the floor: it can always stop
-              x_0 and x_N are static stances, x_0 holding the shot
+              x_0 and x_N are static stances (src/stance.py: StanceModel.static_rows), x_0 on two flat
+              feet, holding the shot
 
 Every number (knots, bounds, margins, weights, rounds, solver options, keyframe files) is in
 configs/throw/optimization.yaml; the problem in equations is the section "Trajectory Optimization"
@@ -74,18 +76,14 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from scipy.optimize import lsq_linear
-from scipy.spatial import ConvexHull, HalfspaceIntersection
 
 from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
-from .stance import StanceSolver
-from .utils import azimuth_deg, descends, elevation_deg, euler_to_quat, heading, quat_to_euler, skew
+from .stance import BODY, FLAT_POINTS, NX, StanceModel, static_forces
+from .utils import azimuth_deg, descends, elevation_deg, heading, skew
 
 ROOT = Path(__file__).resolve().parents[1]
-BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
-NX = 6 + BODY             # pose coordinates per knot: pelvis x, y, z, yaw, pitch, roll and the 27 joints
-POINT_NAMES = ("tip+y", "tip-y", "toe+y", "toe-y", "heel+y", "heel-y", "tip", "ball")   # see sole_corners
 POINT_MARKS = {"tip+y": "F", "tip-y": "F", "toe+y": "T", "toe-y": "T", "heel+y": "H", "heel-y": "H",
                "tip": "P", "ball": "B"}                          # summary.json: F(ront) T(oe) H(eel) P(ivot) B(all)
 SOLVE_POINTS = (("tip+y", "tip-y", "heel+y", "heel-y"), ("toe+y", "toe-y", "tip"))   # required, optional
@@ -156,6 +154,11 @@ def check_config(config):
         raise ValueError(f"finish.capture_knots: a whole number from 0 (off) to the follow knots ({follow}), not {capture!r}")
     if capture and finish["capture_margin_m"] is None:
         raise ValueError("finish.capture_knots needs finish.capture_margin_m")
+    if not isinstance(config["start"]["feet_flat"], bool):
+        raise ValueError(f"start.feet_flat: true or false, not {config['start']['feet_flat']!r}")
+    neck = config["rules"]["shot_at_neck_m"]
+    if neck is not None and not (number(neck) and neck > 0):
+        raise ValueError(f"rules.shot_at_neck_m: null (no start rule) or a distance > 0, not {neck!r}")
     lift = config["feet"]["lift_to_move"]
     if lift is not None and (set(lift) != {"slide_m", "per_height", "exempt_share"}
                              or not all(number(v) and v >= 0 for v in lift.values()) or not 0 < lift["exempt_share"] <= 1):
@@ -245,77 +248,22 @@ def measure_cradle(config=None):
             "finger_qpos": fingers, "settle_s": settle_s, "strength_fraction": strength_fraction}
 
 
-def sole_corners(model, data, kin, points=POINT_NAMES):
-    """Contact points of each sole, in the foot body frame, by name (POINT_NAMES), on the outline
-    of the sole (StanceSolver.sole_polygon, the lowest mesh vertices). The sole is 81 mm wide and
-    tapers over its front 38 mm to a 44 mm straight front edge; H1-2 has no toe joint, so a foot
-    with its heel up stands on that edge.
-        tip+y, tip-y     the ends of the front edge
-        tip              its middle, where a foot pivots (StanceSolver's toe edge, as the keyframes)
-        toe+y, toe-y     the front ends of the full width, where the taper starts
-        heel+y, heel-y   the back ends of the full width
-        ball             the middle of toe+y and toe-y. Earlier runs (their config lists it) pivot on
-                         it and stand on toe+y/toe-y; on a raised heel that put the real foot up to
-                         34 mm into the floor. Kept only to read those runs (check_config refuses it).
-    Returns (bodies, local points) of the named points, left foot first."""
-    stance = StanceSolver(model, data, kin)
-    bodies, local = [], []
-    for side, body in (("left", kin.left_foot_body_id), ("right", kin.right_foot_body_id)):
-        poly, z = stance.sole_polygon[side], stance.sole_center_local[side][2]
-        lo, hi = poly[:, :2].min(axis=0), poly[:, :2].max(axis=0)
-        mid, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
-        named = {}
-        for sx, edge in ((1.0, "toe"), (-1.0, "heel")):
-            for sy, sign in ((1.0, "+y"), (-1.0, "-y")):
-                i = int(np.argmax(sx * (poly[:, 0] - mid[0]) / half[0] + sy * (poly[:, 1] - mid[1]) / half[1]))
-                named[edge + sign] = [poly[i, 0], poly[i, 1], z]
-        toe_l, toe_r = named["toe+y"], named["toe-y"]
-        named["ball"] = [0.5 * (toe_l[0] + toe_r[0]), 0.5 * (toe_l[1] + toe_r[1]), z]
-        front = poly[poly[:, 0] > hi[0] - 0.001]     # the straight front edge (its ends round off within 1 mm)
-        named["tip+y"], named["tip-y"] = [hi[0], front[:, 1].max(), z], [hi[0], front[:, 1].min(), z]
-        named["tip"] = [stance.toe_edge_local[side][0], stance.toe_edge_local[side][1], z]
-        for name in points:
-            bodies.append(body)
-            local.append(named[name])
-    return bodies, np.array(local)
-
-
 # ------------------------------------------------------------------------------ the model
-class ThrowModel:
-    """MuJoCo pieces the optimization needs: pose <-> qpos, inverse dynamics with floor and hand
-    forces as inputs, sole corners, the shot cradle and collision clearances."""
+class ThrowModel(StanceModel):
+    """The robot as the optimization models it (StanceModel: pose <-> qpos, kinematics, inverse
+    dynamics with the floor and hand forces as inputs, the sole points, collision clearances, the rows
+    of a still stance), with the throw's own pieces: the shot's cradle walls, the keyframes, the
+    joint speed limits and the put rule's measures."""
 
     def __init__(self, cradle, config, keyframe_qpos=None):
         self.config = config
         self.sim = mujoco.MjModel.from_xml_path(scene_path(config))   # full physics, for rollouts
-        m = mujoco.MjModel.from_xml_path(scene_path(config))          # equations of motion only
-        m.opt.disableflags |= (int(mujoco.mjtDisableBit.mjDSBL_CONTACT) | int(mujoco.mjtDisableBit.mjDSBL_LIMIT)
-                               | int(mujoco.mjtDisableBit.mjDSBL_EQUALITY))
-        self.m = m
-        self.d = mujoco.MjData(m)        # the knot being evaluated
-        self.aux = mujoco.MjData(m)      # neighbouring knots' kinematics
-        kin = H1Kinematics(m, self.d)
-        self.kin = kin
-        self.names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
-        self.qadr = kin.act_qpos_adr[:BODY].copy()
-        self.dofs = np.r_[np.arange(6), kin.act_dof_adr[:BODY]]
-        self.tau_max = m.actuator_ctrlrange[:BODY, 1].copy()
+        super().__init__(self.sim, config["feet"]["points"], center=cradle["center_in_wrist_m"],
+                         clearance=config["clearance"])
+        m, kin = self.m, self.kin
         self.v_max = urdf_velocity_limits(m, kin) * config["limits"]["joint_speed_fraction"]
-        ids = kin.act_joint_ids[:BODY]
-        self.q_lo, self.q_hi = m.jnt_range[ids, 0].copy(), m.jnt_range[ids, 1].copy()
-        self.gravity = m.opt.gravity.copy()
-        self.g = abs(float(self.gravity[2]))
-        self.wrist = kin.right_wrist_body_id
-        self.pelvis = kin.pelvis_id
-        self.shot_mass = float(m.body_mass[kin.shot_body_id])
-        self.shot_geom = m.geom("shot_geom").id
-        self.shot_radius = float(m.geom_size[self.shot_geom, 0])
-        self.robot_mass = float(m.body_subtreemass[kin.pelvis_id])
         self.circle_r = float(m.geom_size[m.geom("throwing_circle").id, 0])     # R, from the scene
-        self.weight = (self.robot_mass + self.shot_mass) * self.g
-        self.shot_weight = self.shot_mass * self.g
         self.cradle = cradle
-        self.center = np.array(cradle["center_in_wrist_m"], dtype=float)
         self.normals = np.array([w["normal"] for w in cradle["walls"]], dtype=float)
         self.caps = np.array([np.inf if w["cap_n"] is None else w["cap_n"] for w in cradle["walls"]])
         self.palm = 0                    # walls are sorted by load: the palm carries the most
@@ -325,165 +273,25 @@ class ThrowModel:
         self.template = self.keyframe_qpos[0].copy()
         for name, value in cradle["finger_qpos"].items():
             self.template[m.jnt_qposadr[m.joint(name).id]] = value
-        self.points = tuple(config["feet"]["points"])
-        self.corner_body, self.corner_local = sole_corners(m, self.d, kin, self.points)
-        self.nc = len(self.corner_body)      # sole points, the left foot's first
-        self.per_foot = self.nc // 2
-        self.horizon = config["clearance"]["horizon_m"]
-        self._dependencies()
-        self._collision_groups()
-        self._diff = np.zeros(m.nv)
-        self.torso = m.body("torso_link").id
         self.shoulders = (m.body("left_shoulder_pitch_link").id, m.body("right_shoulder_pitch_link").id)
         self.start_height_above_neck = self.put_measures(self.fk(self.pose(self.keyframe_qpos[0])))[0]
 
     def put_measures(self, d):
-        """(shot height above the neck, shot distance in front of the line of the shoulders).
-        The neck is the midpoint of the two shoulder joints; 'in front' is the chest's facing."""
+        """(shot height above the neck, shot distance in front of the line of the shoulders, shot
+        distance from the neck). The neck is the midpoint of the two shoulder joints; 'in front' is
+        the chest's facing."""
         left, right = d.xpos[self.shoulders[0]], d.xpos[self.shoulders[1]]
         shot = self.shot_point(d)
         facing = d.xmat[self.torso].reshape(3, 3)[:, 0].copy()
         facing[2] = 0.0
         facing /= np.linalg.norm(facing)
-        return shot[2] - 0.5 * (left[2] + right[2]), float((shot - right) @ facing)
-
-    def _dependencies(self):
-        """Which pose coordinates can change which equation-of-motion row, point, or force term."""
-        m = self.m
-        x_of_dof = {int(dof): 6 + j for j, dof in enumerate(self.kin.act_dof_adr[:BODY])}
-        x_of_dof.update({i: i for i in range(6)})
-
-        def ancestors(dof):
-            out = set()
-            while dof >= 0:
-                out.add(int(dof))
-                dof = int(m.dof_parentid[dof])
-            return out
-
-        def body_dofs(body):
-            out = set()
-            while body > 0:
-                for j in range(m.body_jntadr[body], m.body_jntadr[body] + m.body_jntnum[body]):
-                    start = m.jnt_dofadr[j]
-                    count = 6 if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE else 1
-                    out.update(range(start, start + count))
-                body = int(m.body_parentid[body])
-            return out
-
-        anc = {int(d): ancestors(d) for d in self.dofs}
-        self.row_x = []                  # per equation row: pose coordinates it depends on
-        for d in self.dofs:
-            linked = anc[int(d)] | {int(e) for e in self.dofs if int(d) in anc[int(e)]}
-            self.row_x.append(sorted({x_of_dof[e] for e in linked if e in x_of_dof} | set(range(6))))
-        self.chain_x = lambda body: sorted({x_of_dof[e] for e in body_dofs(body) if e in x_of_dof})
-        foot_dofs = [body_dofs(b) for b in self.corner_body]
-        wrist_dofs = body_dofs(self.wrist)
-        self.row_corner = np.array([[int(d) in foot_dofs[c] for c in range(self.nc)] for d in self.dofs])
-        self.row_hand = np.array([int(d) in wrist_dofs for d in self.dofs])
-        self.hand_x = self.chain_x(self.wrist)
-        self.corner_x = [self.chain_x(b) for b in self.corner_body]
-        self.feet_x = sorted(set(self.corner_x[0]) | set(self.corner_x[-1]))
-
-    def _collision_groups(self):
-        m = self.m
-        names = [m.body(i).name for i in range(m.nbody)]
-        leg = lambda s: {f"{s}_{n}_link" for n in ("hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll")}
-        arm = lambda s, f: ({f"{s}_shoulder_yaw_link", f"{s}_elbow_link", f"{s}_wrist_roll_link",
-                             f"{s}_wrist_pitch_link", f"{s}_wrist_yaw_link"} | {n for n in names if n.startswith(f)})
-        trunk = {"pelvis", "torso_link"}
-        colliding = [g for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]]
-        geoms = lambda bodies: [g for g in colliding if names[m.geom_bodyid[g]] in bodies]
-        hand = {names[b] for b in range(m.nbody) if descends(m, b, self.wrist)}
-        robot = {names[b] for b in range(1, m.nbody) if m.body_rootid[b] == self.pelvis}
-        rc, sc = self.config["clearance"]["robot_m"], self.config["clearance"]["shot_m"]
-        groups = [
-            ("legs", geoms(leg("left")), geoms(leg("right")), rc),
-            ("right arm-trunk", geoms(arm("right", "R_")), geoms(trunk), rc),
-            ("left arm-trunk", geoms(arm("left", "L_")), geoms(trunk), rc),
-            ("arms", geoms(arm("left", "L_")), geoms(arm("right", "R_")), rc),
-            ("arms-legs", geoms(arm("left", "L_") | arm("right", "R_")), geoms(leg("left") | leg("right")), rc),
-            ("shot-body", [self.shot_geom], geoms(robot - hand), sc),
-        ]
-        self.groups = []
-        for name, a, b, margin in groups:
-            a, b = np.array(a), np.array(b)
-            ga, gb = np.meshgrid(a, b, indexing="ij")
-            self.groups.append((name, ga.ravel(), gb.ravel(), margin))
-        self.group_margin = np.array([g[3] for g in self.groups])
-
-    # ---------------------------------------------------------------------- kinematics
-    def qpos(self, x):
-        q = self.template.copy()
-        q[0:3] = x[0:3]
-        q[3:7] = euler_to_quat(x[3], x[4], x[5])
-        q[self.qadr] = x[6:]
-        return q
-
-    def pose(self, qpos):
-        x = np.empty(NX)
-        x[0:3] = qpos[0:3]
-        x[3:6] = quat_to_euler(qpos[3:7])
-        x[6:] = qpos[self.qadr]
-        return x
-
-    def fk(self, x, com=False, data=None):
-        d = self.aux if data is None else data
-        d.qpos[:] = self.qpos(x)
-        mujoco.mj_kinematics(self.m, d)
-        if com:
-            mujoco.mj_comPos(self.m, d)
-        return d
-
-    def shot_point(self, d):
-        return d.xpos[self.wrist] + d.xmat[self.wrist].reshape(3, 3) @ self.center
-
-    def corners(self, d):
-        """World positions of the sole points (the left foot's, then the right foot's)."""
-        lf, rf = self.corner_body[0], self.corner_body[self.per_foot]
-        return np.vstack([d.xpos[lf] + self.corner_local[:self.per_foot] @ d.xmat[lf].reshape(3, 3).T,
-                          d.xpos[rf] + self.corner_local[self.per_foot:] @ d.xmat[rf].reshape(3, 3).T])
-
-    def point_jacobian(self, d, point, body):
-        jac = np.zeros((3, self.m.nv))
-        mujoco.mj_jac(self.m, d, jac, None, point, body)
-        return jac[:, self.dofs]
-
-    def body_jacobians(self, d, body):
-        """Translational Jacobian of the body origin and rotational Jacobian (3 x 33 each)."""
-        jacp, jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
-        mujoco.mj_jac(self.m, d, jacp, jacr, d.xpos[body], body)
-        return jacp[:, self.dofs], jacr[:, self.dofs]
-
-    def point_jacobians(self, d, body, points):
-        """Jacobians (n, 3, 33) of world points fixed to a body: v_p = v_o + w x (p - o)."""
-        jp, jr = self.body_jacobians(d, body)
-        r = np.asarray(points, dtype=float).reshape(-1, 3) - d.xpos[body]
-        return jp[None] + np.cross(jr.T[None], r[:, None, :]).transpose(0, 2, 1)
-
-    def shot_jacobians(self, d):
-        """Jacobians (3 x 33 each) of the shot point in the cradle and of the hand's rotation (its
-        angular velocity)."""
-        jp, jr = self.body_jacobians(d, self.wrist)
-        return jp + np.cross(jr.T, self.shot_point(d) - d.xpos[self.wrist]).T, jr
-
-    @staticmethod
-    def euler_rates(x):
-        """The pelvis's angular velocity in its own frame (MuJoCo's free-joint velocity) per unit rate
-        of its yaw, pitch and roll (columns), for R = Rz(yaw) Ry(pitch) Rx(roll)."""
-        sp, cp, sr, cr = math.sin(x[4]), math.cos(x[4]), math.sin(x[5]), math.cos(x[5])
-        return np.array([[-sp, 0.0, 1.0], [sr * cp, cr, 0.0], [cr * cp, -sr, 0.0]])
-
-    @staticmethod
-    def to_pose(J, E):
-        """A Jacobian over MuJoCo's 33 velocity coordinates as one over the 33 pose coordinates x:
-        the pelvis's yaw, pitch and roll (E, euler_rates) in place of its angular velocity."""
-        out = np.array(J, dtype=float)
-        out[..., 3:6] = J[..., 3:6] @ E
-        return out
+        return (shot[2] - 0.5 * (left[2] + right[2]), float((shot - right) @ facing),
+                float(np.linalg.norm(shot - 0.5 * (left + right))))
 
     def put_jacobian(self, d, shot_jac):
-        """Jacobian (2 x 33 velocity coordinates) of put_measures: the shot's height above the neck
-        and its distance in front of the line of the shoulders along the chest's level facing."""
+        """Jacobian (3 x 33 velocity coordinates) of put_measures: the shot's height above the neck,
+        its distance in front of the line of the shoulders along the chest's level facing and its
+        distance from the neck."""
         left = self.point_jacobians(d, self.shoulders[0], d.xpos[self.shoulders[0]])[0]
         right = self.point_jacobians(d, self.shoulders[1], d.xpos[self.shoulders[1]])[0]
         _, turn = self.body_jacobians(d, self.torso)
@@ -496,53 +304,16 @@ class ThrowModel:
         d_level[2] = 0.0
         d_u = (np.eye(3) - np.outer(u, u)) @ d_level / size
         offset = self.shot_point(d) - d.xpos[self.shoulders[1]]
-        return np.vstack([shot_jac[2] - 0.5 * (left[2] + right[2]), u @ (shot_jac - right) + offset @ d_u])
-
-    def clearances(self, d, carry):
-        """Smallest distance (m) in each collision group (the horizon when nothing is close), and the
-        closest pair's witness points, each fixed in its body's frame, with the separating
-        direction: moving the bodies by dq changes the distance by n . (dp_b - dp_a).
-        The carried shot's witness point rides with the hand."""
-        m = self.m
-        out = np.full(len(self.groups), self.horizon)
-        witness = [None] * len(self.groups)
-        if carry:
-            d.geom_xpos[self.shot_geom] = self.shot_point(d)
-            d.geom_xmat[self.shot_geom] = np.eye(3).ravel()
-        pos, rb = d.geom_xpos, m.geom_rbound
-        fromto = np.zeros(6)
-        for i, (name, ga, gb, _) in enumerate(self.groups):
-            if name == "shot-body" and not carry:
-                continue
-            gap = np.linalg.norm(pos[ga] - pos[gb], axis=1) - rb[ga] - rb[gb]
-            best = None
-            for j in np.nonzero(gap < self.horizon)[0]:
-                dist = mujoco.mj_geomDistance(m, d, int(ga[j]), int(gb[j]), self.horizon, fromto)
-                if dist < out[i]:
-                    out[i], best = dist, (int(ga[j]), int(gb[j]), fromto.copy())
-            if best is None:
-                continue
-            g1, g2, seg = best
-            n = seg[3:] - seg[:3]
-            length = np.linalg.norm(n)
-            if length < 1e-9:
-                continue
-            n = n / length if out[i] >= 0 else -n / length
-            ends = []
-            for g, point in ((g1, seg[:3]), (g2, seg[3:])):
-                body = self.wrist if g == self.shot_geom else int(m.geom_bodyid[g])
-                rot = d.xmat[body].reshape(3, 3)
-                ends += [body, rot.T @ (point - d.xpos[body]), point]
-            witness[i] = (n, *ends)
-        return out, witness
-
+        to_shot = self.shot_point(d) - 0.5 * (d.xpos[self.shoulders[0]] + d.xpos[self.shoulders[1]])
+        return np.vstack([shot_jac[2] - 0.5 * (left[2] + right[2]), u @ (shot_jac - right) + offset @ d_u,
+                          to_shot @ (shot_jac - 0.5 * (left + right)) / np.linalg.norm(to_shot)])
 
 # --------------------------------------------------------------------------- transcription
 class ThrowProblem:
     """Variables, bounds, constraints with their sparse Jacobian, objective and gradient, in
     cyipopt's problem form. The derivatives are exact (MuJoCo's body, subtree-CoM and mass-matrix
     Jacobians and quaternion-difference derivatives, through the chain rule) but for one central
-    difference: how the equations of motion change with a knot's own pose (_pose_columns)."""
+    difference: how the equations of motion change with a knot's own pose (StanceModel.pose_columns)."""
 
     def __init__(self, model, config):
         self.tm, self.cfg = model, check_config(config)
@@ -562,16 +333,14 @@ class ThrowProblem:
         finish = config["finish"]
         self.rest_knots = finish["rest_knots"]           # the at-rest rows hold over the last this many knots
         self.capture_knots = list(range(N - finish["capture_knots"] + 1, N + 1))
-        if self.capture_knots:
-            self._capture_support(finish["capture_margin_m"])
+        if self.capture_knots:                    # the capture point's support: each outline shrunk
+            self.sup_body, self.sup_local = model.soles.support(finish["capture_margin_m"])
         self.ns = len(self.sup_body) if self.capture_knots else 0
         self.sup_rows = ([(b, np.nonzero(np.array(self.sup_body) == b)[0]) for b in dict.fromkeys(self.sup_body)]
                          if self.capture_knots else [])                 # each foot's support vertices
         self.com_knots = set(range(N - self.rest_knots, N + 1))         # the CoM the final rows read
         if self.capture_knots:                                           # and the capture rows
             self.com_knots |= set(range(self.capture_knots[0] - 1, N + 1))
-        self.moves = [np.isin(np.arange(NX), chain)                      # the pose coordinates that move
-                      for chain in (model.corner_x[0], model.corner_x[self.per_foot], model.hand_x)]  # each foot, the hand
         lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"],
                                                (2.0 * model.circle_r) ** 2 / lift["exempt_share"])
@@ -593,6 +362,8 @@ class ThrowProblem:
                                     if speed[key] is not None for i in range(first, first + 3)], dtype=int)
         self.end_pelvis_bound = np.array([speed["pelvis_m_s" if i < 3 else "pelvis_rad_s"] for i in self.end_pelvis])
         self.end_sole_height = finish["max_sole_height_m"]
+        self.start_flat = config["start"]["feet_flat"]   # x_0 on two flat feet
+        self.shot_at_neck = config["rules"]["shot_at_neck_m"]   # null: the put rule from the start keyframe
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
         at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
         self.keyframe_knots = tuple(at[kf["knot"]] for kf in config["keyframes"])
@@ -717,49 +488,11 @@ class ThrowProblem:
             self.prior_w.append(vec)
 
     def _margin_rows(self):
-        margin = self.cfg["feet"]["cop_margin_m"]
-        self.margin_coef = self._margin_coef(margin["still"])
-        self.motion_margin_coef = self._margin_coef(margin["moving"])
+        margin, soles = self.cfg["feet"]["cop_margin_m"], self.tm.soles     # Soles.margin_rows
+        self.margin_coef = soles.margin_rows(margin["still"])
+        self.motion_margin_coef = soles.margin_rows(margin["moving"])
         end = self.cfg["finish"]["cop_margin_m"]          # null: the end stance is held like the start
-        self.end_margin_coef = self.margin_coef if end is None else self._margin_coef(end, toe=True)
-
-    def _margin_coef(self, delta, toe=False):
-        """Rows of 'centre of pressure inside the sole by delta', as coefficients on the sole
-        points' vertical forces (zero for an unloaded foot): per foot, one row per edge of the
-        outline its points span (their convex hull in the foot frame: the sides, the taper to the
-        tip, the heel), the centre of pressure at least delta inside it. The front edge only with
-        toe: a moving foot may stand on its tip edge, a foot with toe cannot finish on it."""
-        tm = self.tm
-        rows = []
-        for feet in (range(0, self.per_foot), range(self.per_foot, self.nc)):
-            loc = tm.corner_local[list(feet), :2]
-            edges = ConvexHull(loc).equations          # n . p + c <= 0 inside, n the outward unit normal
-            edges = edges[np.argsort(np.arctan2(edges[:, 1], edges[:, 0]))]
-            front = edges[:, 0] > 0.9                  # the edge that faces forward
-            for n0, n1, c in np.vstack([edges[~front]] + ([edges[front]] if toe else [])):
-                row = np.zeros(self.nc)
-                row[list(feet)] = -(loc @ np.array([n0, n1]) + c) - delta
-                rows.append(row)
-        return np.array(rows)                      # (rows, number of sole points)
-
-    def _capture_support(self, delta):
-        """The vertices the capture point may lean on (finish.capture_knots): per foot, the outline of
-        its sole points shrunk by delta on every side, in the foot frame on the sole's plane."""
-        tm = self.tm
-        self.sup_body, local = [], []
-        for feet in (range(0, self.per_foot), range(self.per_foot, self.nc)):
-            loc = tm.corner_local[list(feet), :2]
-            edges = ConvexHull(loc).equations.copy()   # n . p + c <= 0 inside
-            edges[:, 2] += delta
-            inner = loc.mean(axis=0)
-            if (edges[:, :2] @ inner + edges[:, 2]).max() >= 0.0:
-                raise ValueError(f"finish.capture_margin_m {delta}: nothing of the sole is that far inside its outline")
-            corners = HalfspaceIntersection(edges, inner).intersections
-            corners = np.unique(np.round(corners, 9), axis=0)
-            corners = corners[np.argsort(np.arctan2(*(corners - inner).T[::-1]))]
-            self.sup_body += [tm.corner_body[feet[0]]] * len(corners)
-            local += [[x, y, tm.corner_local[feet[0], 2]] for x, y in corners]
-        self.sup_local = np.array(local)
+        self.end_margin_coef = self.margin_coef if end is None else soles.margin_rows(end, toe=True)
 
     def supports(self, d):
         """World positions of the capture support vertices at the kinematics in d."""
@@ -862,9 +595,10 @@ class ThrowProblem:
             lo, hi, pattern = [], [], []
             for row, (kind, c) in enumerate(rows_spec):
                 xs = tm.corner_x[c] if c is not None and kind != "margin" else []
-                if kind == "z":                    # at the end, every sole point on the floor if asked
-                    flat = k > N - self.rest_knots and self.end_sole_height is not None
-                    lo.append(0.0), hi.append(self.end_sole_height if flat else np.inf)
+                if kind == "z":                    # at the end, every sole point on the floor if asked;
+                    flat = k > N - self.rest_knots and self.end_sole_height is not None   # at the start,
+                    pinned = k == 0 and self.start_flat and tm.points[c % self.per_foot] in FLAT_POINTS   # flat
+                    lo.append(0.0), hi.append(0.0 if pinned else self.end_sole_height if flat else np.inf)
                     pattern += [(row, pos["x"] + tm.feet_x.index(i)) for i in xs]
                 elif kind == "circle":
                     lo.append(-np.inf), hi.append(0.0)
@@ -902,11 +636,18 @@ class ThrowProblem:
             groups = [i for i, g in enumerate(tm.groups) if g[0] != "shot-body" or k < r]
             pattern = [(row, i) for row in range(len(groups)) for i in range(NX)]
             add("clear", k, tm.group_margin[groups], np.full(len(groups), np.inf), self.ix(k), pattern)
-        rules = self.cfg["rules"]
-        put_lo = [tm.start_height_above_neck - rules["neck_drop_tolerance_m"], -rules["behind_shoulders_tolerance_m"]]
-        for k in range(r):
-            add("put", k, put_lo, [np.inf, np.inf], self.ix(k)[tm.hand_x],
-                [(row, i) for row in range(2) for i in range(len(tm.hand_x))])
+        rules, nh = self.cfg["rules"], len(tm.hand_x)
+        drop, behind = rules["neck_drop_tolerance_m"], -rules["behind_shoulders_tolerance_m"]
+        for k in range(r):                         # the put (_put_block)
+            if self.shot_at_neck is None:          # height above the neck from the start keyframe's
+                add("put", k, [tm.start_height_above_neck - drop, behind], [np.inf, np.inf], self.ix(k)[tm.hand_x],
+                    [(row, i) for row in range(2) for i in range(nh)])
+            elif k == 0:                           # the start: the shot at the neck
+                add("put", k, [behind, -np.inf], [np.inf, self.shot_at_neck], self.ix(0)[tm.hand_x],
+                    [(row, i) for row in range(2) for i in range(nh)])
+            else:                                  # then never lower than at the start, less the drop
+                add("put", k, [-drop, behind], [np.inf, np.inf], np.r_[self.ix(k)[tm.hand_x], self.ix(0)[tm.hand_x]],
+                    [(0, i) for i in range(2 * nh)] + [(1, i) for i in range(nh)])
         it, i_f, il = self.ihold()
         lc = np.r_[self.ix(0), it, i_f, il]
         pattern = []
@@ -1120,63 +861,10 @@ class ThrowProblem:
             return 2.0 * (pn - p) / dtr ** 2
         return 2.0 * ((pn - p) / dtr - (p - pp) / dtl) / (dtl + dtr)
 
-    def _inverse(self, q, v, a, skip_position=False):
-        tm, d = self.tm, self.tm.d
-        if not skip_position:
-            d.qpos[:] = q
-        d.qvel[:] = 0.0
-        d.qvel[tm.dofs] = v
-        d.qacc[:] = 0.0
-        d.qacc[tm.dofs] = a
-        if skip_position:
-            mujoco.mj_inverseSkip(tm.m, d, mujoco.mjtStage.mjSTAGE_POS, 1)
-        else:
-            mujoco.mj_inverse(tm.m, d)
-        return d.qfrc_inverse[tm.dofs].copy()
-
-    def _contact_terms(self, f, lam, corner_jacobians=False):
-        """At the knot in tm.d: generalized force of the floor and hand pushes, and their parts.
-
-        Each foot's point forces act as one wrench at the foot body (force sum, moment sum
-        r x f): J_c^T f = Jp^T f + Jr^T (r x f) with r the point's offset. The point Jacobians
-        J_c = Jp - [r]x Jr themselves are only built when asked for."""
-        tm, d = self.tm, self.tm.d
-        forces = f * tm.weight
-        pts = tm.corners(d)
-        term = np.zeros(NX)
-        parts = {}
-        jc = np.zeros((self.nc, 3, NX)) if corner_jacobians else None
-        for half, body in ((slice(0, self.per_foot), tm.corner_body[0]), (slice(self.per_foot, self.nc), tm.corner_body[self.per_foot])):
-            jp, jr = tm.body_jacobians(d, body)
-            r, fh = pts[half] - d.xpos[body], forces[half]
-            moment = np.array([r[:, 1] @ fh[:, 2] - r[:, 2] @ fh[:, 1], r[:, 2] @ fh[:, 0] - r[:, 0] @ fh[:, 2],
-                               r[:, 0] @ fh[:, 1] - r[:, 1] @ fh[:, 0]])
-            term -= jp.T @ fh.sum(axis=0) + jr.T @ moment
-            if corner_jacobians:
-                for c, (x, y, z) in zip(range(half.start, half.stop), r):
-                    jc[c] = jp - np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]]) @ jr
-        parts["jc"] = jc
-        if lam is not None:
-            rot = d.xmat[tm.wrist].reshape(3, 3).copy()
-            ps = tm.shot_point(d)
-            js = tm.point_jacobian(d, ps, tm.wrist)
-            push = rot @ (tm.normals.T @ (lam * tm.shot_weight))
-            term += js.T @ push
-            parts.update(js=js, rot=rot, ps=ps, push=push)
-        return term, parts
-
     def _shot_residual(self, push, pp, ps, pn, dtl, dtr):
         tm = self.tm
         acc = self._accel(pp, ps, pn, dtl, dtr)
         return (tm.shot_mass * (acc - tm.gravity) - push) / tm.shot_weight
-
-    def _scale_dyn(self, res, tau):
-        tm = self.tm
-        out = res.copy()
-        out[6:] -= tau * tm.tau_max
-        out[:6] /= tm.weight
-        out[6:] /= tm.tau_max
-        return out
 
     def _mass_matrix(self):
         """M (33 x 33) at the knot in tm.d: inverse dynamics' derivative with respect to a."""
@@ -1217,42 +905,6 @@ class ThrowProblem:
         out[:, 3:6] = G[:, 3:6] @ R
         return out
 
-    def _pose_columns(self, x, v, a, forces, lam):
-        """Derivative (33 x 33) of inverse dynamics plus contact terms (_contact_terms) with respect
-        to a knot's own pose at fixed v and a: the one finite difference left, central with
-        numerics.finite_difference_step. Moving the whole robot changes neither, so the pelvis x, y,
-        z columns are zero; of the contact terms only the parts a coordinate moves are recomputed:
-        a foot's point forces (N) as one wrench at its body, the cradle's push at the shot, each
-        applied by MuJoCo (mj_applyFT)."""
-        tm, m, d, h = self.tm, self.tm.m, self.tm.d, self.fd
-        d.qvel[:] = 0.0
-        d.qvel[tm.dofs] = v
-        d.qacc[:] = 0.0
-        d.qacc[tm.dofs] = a
-        feet = [(tm.corner_body[0], slice(0, self.per_foot)), (tm.corner_body[self.per_foot], slice(self.per_foot, self.nc))]
-        totals = [-forces[half].sum(axis=0) for _, half in feet]
-        walls = None if lam is None else tm.normals.T @ (lam * tm.shot_weight)     # the push in the hand's frame
-        qfrc, still = np.zeros(m.nv), np.zeros(3)
-        out = np.zeros((NX, NX))
-        for i in range(3, NX):
-            sides = []
-            for step in (h, -h):
-                x_ = x.copy()
-                x_[i] += step
-                d.qpos[:] = tm.qpos(x_)
-                mujoco.mj_inverse(m, d)
-                qfrc[:] = d.qfrc_inverse
-                for foot, (body, half) in enumerate(feet):
-                    if self.moves[foot][i]:
-                        r = tm.corner_local[half] @ d.xmat[body].reshape(3, 3).T
-                        mujoco.mj_applyFT(m, d, totals[foot], -np.cross(r, forces[half]).sum(axis=0),
-                                          d.xpos[body], body, qfrc)
-                if walls is not None and self.moves[2][i]:
-                    mujoco.mj_applyFT(m, d, d.xmat[tm.wrist].reshape(3, 3) @ walls, still, tm.shot_point(d), tm.wrist, qfrc)
-                sides.append(qfrc[tm.dofs])
-            out[:, i] = (sides[0] - sides[1]) / (2 * h)
-        return out
-
     def _dyn_block(self, z, X, T, F, L, dt, k, want_jac, KT):
         """Equations of motion (and, while carried, the shot's) at knot k.
 
@@ -1260,7 +912,7 @@ class ThrowProblem:
         only v and a, and those are differences of the poses (_differences, the pelvis rotation's
         through mjd_subQuat); inverse dynamics is linear in a (the mass matrix) and quadratic in v
         (_velocity_derivative), so those columns are exact. The knot's own pose also moves q; that
-        part, at fixed v and a, is the one finite difference (_pose_columns). The shot's rows are
+        part, at fixed v and a, is the one finite difference (StanceModel.pose_columns). The shot's rows are
         exact from the shot point's and the hand's Jacobians (_kinematic_terms)."""
         tm, carry = self.tm, k < self.r
         xp = X[k - 1] if k > 0 else None
@@ -1270,9 +922,9 @@ class ThrowProblem:
         qp, q, qn = (None if xp is None else tm.qpos(xp)), tm.qpos(x), tm.qpos(xn)
         plus, minus = self._differences(qp, q, qn)
         v, a = self._central(plus, minus, dtl, dtr)
-        base = self._inverse(q, v, a)
-        term, parts = self._contact_terms(F[k], lam)
-        values = self._scale_dyn(base + term, T[k])
+        base = tm.inverse(q, v, a)
+        term, parts = tm.contact_terms(F[k], lam)
+        values = tm.scale(base + term, T[k])
         if carry:
             pn = tm.shot_point(tm.fk(xn))
             pp = None if xp is None else tm.shot_point(tm.fk(xp))
@@ -1304,7 +956,7 @@ class ThrowProblem:
             at, frm = self._rotation_maps(qp, q, xp, x)              # minus = q - q_p
             raw_x += self._through(G_minus, 1.0, at)
             raw_xp = self._through(G_minus, -1.0, frm)
-        raw_x += self._pose_columns(x, v, a, F[k] * tm.weight, lam)
+        raw_x += tm.pose_columns(x, v, a, F[k] * tm.weight, lam, self.fd)
         scale = np.r_[np.full(6, 1.0 / tm.weight), 1.0 / tm.tau_max]
         jac[:NX, pos["xn"]:pos["xn"] + NX] = scale[:, None] * raw_xn
         jac[:NX, pos["x"]:pos["x"] + NX] = scale[:, None] * raw_x
@@ -1340,54 +992,6 @@ class ThrowProblem:
                 jac[NX:, pos["xp"]:pos["xp"] + NX] = ms * c_prev * KT[k - 1]["Jshot"]
             for p, wl, wr in steps:
                 jac[NX:, p] = ms * (dacc_l * wl + dacc_r * wr)
-        return values, jac
-
-    def _static_block(self, kind, x, tau, f, lam, kt, want_jac):
-        """A pose held still (v = a = 0): the start stance with the shot in the hand (kind "hold",
-        lam given) or the stance the follow-through ends in (kind "settle", lam None). Rows:
-        equations of motion (33), the shot's balance (3, hold only), friction and complementarity
-        (one per sole point each), the centre-of-pressure margins (3 per foot). The Jacobian of the
-        equations of motion with respect to the pose is _pose_columns' (v = a = 0 whatever the pose);
-        the shot's balance turns with the hand."""
-        tm = self.tm
-        still = np.zeros(NX)
-        base = self._inverse(tm.qpos(x), still, still)
-        term, parts = self._contact_terms(f, lam)
-        main = self._scale_dyn(base + term, tau)
-        if lam is not None:
-            main = np.r_[main, (tm.shot_mass * (-tm.gravity) - parts["push"]) / tm.shot_weight]
-        fz = f[:, 2]
-        corner_z = kt["P"][:, 2]
-        mu = self.cfg["feet"]["still_friction"]
-        margin = self.margin_coef if kind == "hold" else self.end_margin_coef
-        values = np.r_[main, f[:, 0] ** 2 + f[:, 1] ** 2 - (mu * fz) ** 2, fz * corner_z, margin @ fz]
-        if not want_jac:
-            return values, None
-        shot_rows = 3 if lam is not None else 0
-        b = next(bb for bb in self.blocks if bb["kind"] == kind)
-        jac = np.zeros((len(values), len(b["cols"])))
-        scale = np.r_[np.full(6, 1.0 / tm.weight), 1.0 / tm.tau_max]
-        jac[:NX, :NX] = scale[:, None] * self._pose_columns(x, still, still, f * tm.weight, lam)
-        if lam is not None:
-            jac[NX:NX + 3, :NX] = skew(parts["push"]) @ kt["Jrw"] / tm.shot_weight
-        jac[6:NX, NX:NX + BODY] = -np.eye(BODY)
-        fo = NX + BODY
-        for c in range(self.nc):
-            jac[:NX, fo + 3 * c:fo + 3 * c + 3] = -(kt["JPv"][c].T * tm.weight) * scale[:, None]
-        if lam is not None:
-            lo = fo + 3 * self.nc
-            dirs = parts["rot"] @ tm.normals.T * tm.shot_weight
-            jac[:NX, lo:lo + self.nw] = (parts["js"].T @ dirs) * scale[:, None]
-            jac[NX:NX + 3, lo:lo + self.nw] = -dirs / tm.shot_weight
-        for c in range(self.nc):
-            row = NX + shot_rows + c
-            jac[row, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
-            row = NX + shot_rows + self.nc + c
-            jac[row, fo + 3 * c + 2] = corner_z[c]
-            jac[row, tm.feet_x] = fz[c] * kt["JP"][c, 2, tm.feet_x]
-        first = NX + shot_rows + 2 * self.nc
-        for row, coef in enumerate(margin):
-            jac[first + row, fo + 2:fo + 3 * self.nc:3] = coef
         return values, jac
 
     # ------------------------------------------------------------------ feet & clearances
@@ -1505,7 +1109,22 @@ class ThrowProblem:
         return KT[k]["clear"][groups], (KT[k]["Jclear"][groups] if want_jac else None)
 
     def _put_block(self, KT, k, want_jac):
-        return KT[k]["put"], (KT[k]["Jput"][:, self.tm.hand_x] if want_jac else None)
+        """The put from the shoulder at carried knot k (ThrowModel.put_measures): with
+        rules.shot_at_neck_m the shot starts at the neck (k = 0: in front of the shoulders, at most that
+        far from the neck), then stays at or above its start height above the neck (less the drop) and in
+        front of the shoulders; without, its height is measured against the start keyframe's."""
+        hand, put = self.tm.hand_x, KT[k]["put"]
+        if self.shot_at_neck is None:
+            return put[:2], (KT[k]["Jput"][:2, hand] if want_jac else None)
+        if k == 0:
+            return put[1:], (KT[0]["Jput"][1:, hand] if want_jac else None)
+        values = np.array([put[0] - KT[0]["put"][0], put[1]])
+        if not want_jac:
+            return values, None
+        jac = np.zeros((2, 2 * len(hand)))
+        jac[0] = np.r_[KT[k]["Jput"][0, hand], -KT[0]["Jput"][0, hand]]
+        jac[1, :len(hand)] = KT[k]["Jput"][1, hand]
+        return values, jac
 
     # ------------------------------------------------------------------- release & flight
     def release(self, X, dt):
@@ -1712,11 +1331,13 @@ class ThrowProblem:
                 val, jac = self._feet_block(k, KT, F, want_jac)
             elif kind == "clear":
                 val, jac = self._clear_block(KT, k, want_jac)
-            elif kind == "hold":
-                val, jac = self._static_block("hold", X[0], *hold, KT[0], want_jac)
+            elif kind == "hold":                   # a still stance: StanceModel.static_rows
+                val, jac = self.tm.static_rows(X[0], *hold, KT[0], self.cfg["feet"]["still_friction"],
+                                               self.margin_coef, self.fd, want_jac)
             elif kind == "settle":
                 tau_s, f_s = self.settle(z)
-                val, jac = self._static_block("settle", X[self.N], tau_s, f_s, None, KT[self.N], want_jac)
+                val, jac = self.tm.static_rows(X[self.N], tau_s, f_s, None, KT[self.N], self.cfg["feet"]["still_friction"],
+                                               self.end_margin_coef, self.fd, want_jac)
             elif kind == "release":
                 val, jac = self._release_block(X, dt, KT, want_jac)
             elif kind == "put":
@@ -1920,9 +1541,11 @@ def guess_from_plan(problem, run_dir):
 
 
 def _fit_forces(problem, z, X, T, F, L, hold, dt, P, k):
-    """Least-squares cradle and floor forces for one knot (or the start hold, or the end
-    stance), then the joint torques."""
-    tm, hand, feet = problem.tm, problem.cfg["hand"], problem.cfg["feet"]
+    """Cradle and floor forces for one knot (or the start hold, or the end stance), then the joint
+    torques: the cradle walls by least squares on the shot's push, the floor by static_forces (each
+    foot pushing as nearly as it can straight down through the middle of its sole) over the sole
+    points near the floor."""
+    tm, hand = problem.tm, problem.cfg["hand"]
     if k == "hold":
         x, xp, xn, dtl, dtr, carry, corners = X[0], None, None, None, None, True, P[0]
         tau, f, lam = hold
@@ -1940,7 +1563,7 @@ def _fit_forces(problem, z, X, T, F, L, hold, dt, P, k):
         carry, corners = k < problem.r, P[k]
         tau, f, lam = T[k], F[k], (L[k] if k < problem.r else None)
         q, v, a = problem._motion(xp, x, xn, dtl, dtr)
-    base = problem._inverse(q, v, a)
+    base = tm.inverse(q, v, a)
     d = tm.d
     if carry:
         rot = d.xmat[tm.wrist].reshape(3, 3)
@@ -1950,28 +1573,22 @@ def _fit_forces(problem, z, X, T, F, L, hold, dt, P, k):
             pp = pn if xp is None else tm.shot_point(tm.fk(xp))
             acc = (2.0 * (pn - ps) / dtr ** 2 if xp is None
                    else 2.0 * ((pn - ps) / dtr - (ps - pp) / dtl) / (dtl + dtr))
-            problem._inverse(q, v, a)
+            tm.inverse(q, v, a)
         need = tm.shot_mass * (acc - tm.gravity) / tm.shot_weight
         dirs = rot @ tm.normals.T
         lo = np.zeros(problem.nw)
         lo[tm.palm] = hand["min_palm_force_n"] / tm.shot_weight
         hi = np.minimum(tm.caps / tm.shot_weight, hand["max_wall_force_shot_weights"])
         lam[:] = lsq_linear(dirs, need, bounds=(lo, hi)).x
-    term, parts = problem._contact_terms(np.zeros((problem.nc, 3)), lam if carry else None, True)
-    wrench = (base + term)[:6]
+    term, parts = tm.contact_terms(np.zeros((problem.nc, 3)), lam if carry else None, True)
+    required = base + term                     # what the floor and the motors must supply
     near = corners[:, 2] < problem.cfg["initial_guess"]["touch_height_m"]
+    f[:] = 0.0
     if near.any():
-        jc = parts["jc"]
-        cols = [c for c in range(problem.nc) if near[c]]
-        A = np.column_stack([jc[c][:, :6].T[:, i] * tm.weight for c in cols for i in range(3)])
-        fh, fv = feet["max_point_force"]["horizontal"], feet["max_point_force"]["vertical"]
-        lo = np.tile([-fh, -fh, 0.0], len(cols))
-        hi = np.tile([fh, fh, fv], len(cols))
-        sol = lsq_linear(A, wrench, bounds=(lo, hi)).x
-        f[:] = 0.0
-        for j, c in enumerate(cols):
-            f[c] = sol[3 * j:3 * j + 3]
-    term, _ = problem._contact_terms(f, lam if carry else None)
+        centers = np.array([tm.soles.center_world(tm.d, side) for side in ("left", "right")])
+        forces, _ = static_forces(parts["jc"], tm.corners(tm.d), centers, required, problem.per_foot, near)
+        f[:] = forces / tm.weight
+    term, _ = tm.contact_terms(f, lam if carry else None)
     tau[:] = np.clip((base + term)[6:] / tm.tau_max, -problem.tau_frac, problem.tau_frac)
 
 

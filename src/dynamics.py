@@ -231,8 +231,8 @@ class PathTiming:
                  a second pass that reserves the damping torque of the first pass's speeds.
     """
 
-    def __init__(self, path, stance, points_per_segment=60, hand="push"):
-        self.path, self.stance, self.hand = path, stance, hand
+    def __init__(self, path, soles, points_per_segment=60, hand="push"):
+        self.path, self.soles, self.hand = path, soles, hand
         self.model, self.data, self.kin = path.model, path.data, path.kin
         self.s = np.linspace(0.0, path.length, path.length * points_per_segment + 1)
         self.ds = self.s[1] - self.s[0]
@@ -267,20 +267,14 @@ class PathTiming:
         return a, b, g, diag_m
 
     def _contacts(self):
-        """Sole corners within CONTACT_TOL_M of the floor: (side, world point, jacobian)."""
+        """The sole contact points (Soles) within CONTACT_TOL_M of the floor: (side, world point, jacobian)."""
         m, d = self.model, self.data
         out = []
-        for side, (_, body) in self.stance.feet.items():
-            poly = self.stance.sole_polygon[side]
-            z = self.stance.sole_center_local[side][2]
-            rot, pos = d.xmat[body].reshape(3, 3), d.xpos[body]
-            for cx in (poly[:, 0].min(), poly[:, 0].max()):
-                for cy in (poly[:, 1].min(), poly[:, 1].max()):
-                    point = pos + rot @ np.array([cx, cy, z])
-                    if point[2] <= CONTACT_TOL_M:
-                        jac = np.zeros((3, m.nv))
-                        mujoco.mj_jac(m, d, jac, None, point, body)
-                        out.append((side, point, jac))
+        for c, (body, point) in enumerate(zip(self.soles.point_body, self.soles.points_world(d))):
+            if point[2] <= CONTACT_TOL_M:
+                jac = np.zeros((3, m.nv))
+                mujoco.mj_jac(m, d, jac, None, point, body)
+                out.append(("left" if c < self.soles.per_foot else "right", point, jac))
         return out
 
     def stage(self, i, mode, tau_reserve=0.0, hand=None, torque=1.0):
@@ -512,14 +506,14 @@ def keyframe_poses(model, configs):
 def time_keyframes(configs=KEYFRAMES, points_per_segment=60, modes=("kinematic", "dynamic"), hand="push", model=None):
     """Time-optimal timing of the path through the keyframe configs, one report per mode."""
     from pathlib import Path
-    from .stance import StanceSolver
+    from .stance import Soles
     if model is None:
         model = mujoco.MjModel.from_xml_path(str(Path(__file__).resolve().parents[1] / "assets/h1_2_shotput_scene.xml"))
     poses = keyframe_poses(model, configs)
     data = mujoco.MjData(model)
     kin = H1Kinematics(model, data)
     path = KeyframePath(model, data, kin, poses)
-    timing = PathTiming(path, StanceSolver(model, data, kin), points_per_segment, hand)
+    timing = PathTiming(path, Soles(model, kin), points_per_segment, hand)
     return {"keyframes": [str(c) for c in configs], "hand": hand, "path_length": path.length, "points_per_segment": points_per_segment, "anchor_foot_xy_heading": [
                 [round(float(f[0]), 3), round(float(f[1]), 3), round(math.degrees(f[3]), 1)] for f in path.foot_poses],
             **{mode: timing.report(timing.solve(mode)) for mode in modes}}

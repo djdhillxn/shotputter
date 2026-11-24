@@ -114,6 +114,7 @@ legs and the base. Check a pose with `python -m src.stance FILE` (report) and st
 | `foot_spacing_scale` | scale the distance between the feet (1 = as posed) | `1.0` |
 | `shot_in_palm` | also turn the right hand palm-up under the shot | `true` |
 | `leg_joint_margin_rad` | keep leg joints this far inside their limits | `0.06` |
+| `max_torque_fraction` | every body motor holds the stance within this share of its torque limit | `0.7` |
 | `pelvis_heading_deg` | turn the pelvis to this heading; `null`: wherever the solve leaves it | `null` |
 | `max_trunk_tilt_deg` | keep the pelvis and the torso within this of upright (otherwise, when the hip yaw limits bind, the solve may get a turn by leaning the trunk over); `null`: no limit | `null` |
 

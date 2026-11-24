@@ -21,11 +21,11 @@ from copy import deepcopy
 import mujoco
 import numpy as np
 
-from .configuration import FOOT_ORIGIN_HEIGHT_M, load_config, load_defaults, validate_config
+from .configuration import load_config, load_defaults, validate_config
 from .dynamics import H1Dynamics
 from .kinematics import H1Kinematics
 from .shot import ContactPhysicsError, ReleaseState, ShotContact
-from .stance import CONTACT_WEIGHTS, StanceSolver
+from .stance import FOOT_ORIGIN_HEIGHT_M, StanceModel, ankle_feedback, apply_stance, hold_torques, solve_stance
 
 SHOT_PARKED_XY_M = (4.0, 0.0)   # where the shot lies in a pose without it (start_pose.holding_shot false)
 
@@ -105,7 +105,8 @@ class WholeBodyShotPutController:
         self.dynamics = H1Dynamics(model, data, self.kinematics)
         defaults = load_defaults()["controller"]
         self.shot_contact = ShotContact(model, data, self.kinematics, defaults["shot_contact"])
-        self.stance = StanceSolver(model, data, self.kinematics)
+        self.statics = StanceModel(model)       # the static model of a still stance: its solve, forces, torques
+        self.soles = self.statics.soles
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
         self._previous_data = mujoco.MjData(model)
@@ -225,18 +226,19 @@ class WholeBodyShotPutController:
         self.prev_wb_com = self.kinematics.get_whole_body_com(include_shot=holding)
 
     def _solve_initial_stance(self, params):
-        """Replace the grounded human prior by the nearest balanced stance (see src/stance.py).
+        """Replace the grounded human prior by the nearest stance that holds still (solve_stance in
+        src/stance.py: the static model of the trajectory optimization's start and end).
 
-        Runs only when the config's balance_solve.on is true. Both soles end flat on
-        the floor with the CoM over the configured support point; the throwing hand
-        is turned palm-up so the free shot rests in it. With start_pose.holding_shot
-        false the robot is balanced alone (no shot weight, the hand left as posed).
-        With start_pose.other_foot_xy_m the feet are held where the file puts them (the
-        planted foot at its spot, the other at that one, each at its heading) instead of
-        near where the posture puts them; balance_solve.pelvis_heading_deg and
-        max_trunk_tilt_deg turn the pelvis to a heading and keep pelvis and torso upright.
-        Later waypoints that merely inherited a joint from waypoint 0 inherit the
-        solved value instead.
+        Runs only when the config's balance_solve.on is true. Both soles end flat on the floor
+        carrying left_foot_weight of the weight on the left foot, each foot pushing through the
+        middle of its sole, every motor within max_torque_fraction of its limit; the throwing hand
+        is turned palm-up so the free shot rests in it. With start_pose.holding_shot false the
+        robot is balanced alone (no shot weight, the hand left as posed). With
+        start_pose.other_foot_xy_m the feet are held where the file puts them (the planted foot
+        at its spot, the other at that one, each at its heading) instead of near where the
+        posture puts them; balance_solve.pelvis_heading_deg and max_trunk_tilt_deg turn the
+        pelvis to a heading and keep pelvis and torso upright. Later waypoints that merely
+        inherited a joint from waypoint 0 inherit the solved value instead.
         """
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
@@ -244,19 +246,16 @@ class WholeBodyShotPutController:
         if not settings["on"]:
             return
         pose = params.settings["start_pose"]
-        holding = pose["holding_shot"]
-        targets = {}
-        if pose["other_foot_xy_m"] is not None:
-            targets.update(foot_targets=self._start_foot_targets(pose), weights=dict(CONTACT_WEIGHTS))
-        if settings["pelvis_heading_deg"] is not None:
-            targets["pelvis_yaw_target"] = np.radians(settings["pelvis_heading_deg"])
-        if settings["max_trunk_tilt_deg"] is not None:
-            targets["max_trunk_tilt_deg"] = settings["max_trunk_tilt_deg"]
-        solution, palm_tilt = self.stance.solve_with_shot(
-            self.q_cocked, self.data.qpos[0:7].copy(),
-            support_ratio=settings["left_foot_weight"], cradle=settings["shot_in_palm"], with_shot=holding,
-            stance_scale=settings["foot_spacing_scale"], joint_margin_rad=settings["leg_joint_margin_rad"], **targets)
-        self.stance.apply(solution)
+        heading_deg = settings["pelvis_heading_deg"]
+        solution = solve_stance(
+            self.statics, self.data.qpos.copy(), share=settings["left_foot_weight"],
+            spacing=settings["foot_spacing_scale"], leg_margin=settings["leg_joint_margin_rad"],
+            grip=settings["shot_in_palm"], with_shot=pose["holding_shot"],
+            pelvis_yaw=None if heading_deg is None else np.radians(heading_deg),
+            feet=self._start_foot_targets(pose) if pose["other_foot_xy_m"] is not None else None,
+            max_tilt_deg=settings["max_trunk_tilt_deg"], torque_fraction=settings["max_torque_fraction"])
+        apply_stance(self.model, self.data, self.kinematics, solution)
+        palm_tilt = solution.palm_tilt_deg
         old_first = self.trajectory_waypoints[0]["q"].copy()
         for wp in self.trajectory_waypoints:
             inherited = np.isclose(wp["q"], old_first, atol=1e-12)
@@ -266,7 +265,7 @@ class WholeBodyShotPutController:
         self.stance_palm_tilt_deg = palm_tilt
 
     def _start_foot_targets(self, pose):
-        """Both feet flat where start_pose puts them, as StanceSolver foot targets: the planted
+        """Both feet flat where start_pose puts them, as solve_stance's feet: the planted
         foot at planted_foot_xy_m / planted_foot_heading_deg, the other at other_foot_xy_m /
         other_foot_heading_deg (each an ankle point, as the file states it; a target is held
         at the foot's toe edge)."""
@@ -278,7 +277,7 @@ class WholeBodyShotPutController:
         for side, (xy, heading_deg) in spots.items():
             yaw = np.radians(heading_deg)
             turn = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
-            targets[side] = {"anchor": np.asarray(xy, dtype=float) + turn @ self.stance.toe_edge_local[side][:2],
+            targets[side] = {"anchor": np.asarray(xy, dtype=float) + turn @ self.soles.toe[side][:2],
                              "yaw": yaw}
         return targets
 
@@ -327,28 +326,15 @@ class WholeBodyShotPutController:
         self.prev_wb_com = wb_com.copy()
         self._was_carrying_shot = carrying_shot
 
-        # Joint PD plus the closed-form statics of the solved stance: tau = kp * angle_error
-        # + kd * speed_error + feedforward. Joint tracking and a balance loop, not a contact QP.
-        tau_ff, _ = self.stance.static_contact_torques(include_shot=carrying_shot)
+        # Joint PD plus the statics of the pose as it is (hold_torques: each foot pushing straight
+        # down through the middle of its sole): tau = kp * angle_error + kd * speed_error + feedforward.
+        tau_ff = hold_torques(self.statics, self.model, self.data, carrying_shot)[1]
         tau = self.kp * (q_des - q) + self.kd * (dq_des - dq) + tau_ff
 
-        # CoM position/velocity feedback about the solved CoM, applied through each foot's ankle
-        # in that foot's own frame. An ankle can only move its centre of pressure in proportion
-        # to the load on that foot, so the feedback is split by the solved weight share. Equal
-        # shares reproduce the full gain on each foot.
-        balance = self.control_settings["balance"]
-        err = wb_com[:2] - np.asarray(com_ref_xy)
-        err_vel = wb_vel[:2]
+        # CoM feedback about the solved CoM through the ankles, split by the solved weight share.
         left_share = float(np.clip(self.stance_solution.support_ratio, 0.0, 1.0))
-        share = {"left": left_share, "right": 1.0 - left_share}
-        for side, (pitch_i, roll_i) in (("left", (4, 5)), ("right", (10, 11))):
-            flat = 2.0 * share[side]
-            rot = self.stance.foot_rotation(side)[:2, :2]
-            e_f, v_f = rot.T @ err, rot.T @ err_vel
-            tau[pitch_i] += flat * (balance["standing_sagittal"]["kp"] * e_f[0]
-                                    + balance["standing_sagittal"]["kd"] * v_f[0])
-            tau[roll_i] -= flat * (balance["ankle_roll"]["kp"] * e_f[1]
-                                   + balance["ankle_roll"]["kd"] * v_f[1])
+        ankle_feedback(self.data, self.soles, wb_com[:2] - np.asarray(com_ref_xy), wb_vel[:2],
+                       {"left": left_share, "right": 1.0 - left_share}, self.control_settings["balance"], tau)
         self.apply_torques(tau)
 
     def apply_torques(self, tau):

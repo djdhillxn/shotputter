@@ -13,9 +13,8 @@ import unittest
 import mujoco
 import numpy as np
 
-from src.configuration import FOOT_ORIGIN_HEIGHT_M
 from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
-from src.stance import LEG_INDICES
+from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, hold_torques
 from src.utils import heading, world_vertices
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +67,7 @@ class StanceSolveTests(unittest.TestCase):
             self.assertLess(sol.foot_tilt_deg[side], 0.5)
             self.assertLess(abs(sol.sole_centers[side][2]), 0.002)
         self.assertLess(sol.com_error_m, 0.005)
-        self.assertAlmostEqual(self.ctrl.stance.lowest_sole_z(), 0.0, places=6)
+        self.assertAlmostEqual(self.ctrl.soles.lowest(self.model, self.data), 0.0, places=6)
         np.testing.assert_allclose(self.ctrl.q_cocked, sol.q)
         np.testing.assert_allclose(self.data.qpos[0:7], sol.base_qpos)
         # leg joints inside their limits with the configured margin
@@ -78,20 +77,37 @@ class StanceSolveTests(unittest.TestCase):
         self.assertTrue(np.all(sol.q[LEG_INDICES] <= self.model.jnt_range[ids, 1] - margin))
 
     def test_static_torques_split_weight_by_support_ratio(self):
+        """hold_torques: the floor carries the robot and the shot, split between the feet as solved,
+        each foot pushing down (no point pulls) through the middle of its sole."""
         params = ThrowTrajectoryParams.from_config(PILOT)
         self.ctrl.reset(params)
-        tau, wrench = self.ctrl.stance.static_contact_torques(include_shot=True)
+        f, tau = hold_torques(self.ctrl.statics, self.model, self.data, True)
         self.assertTrue(np.all(np.isfinite(tau)))
-        total = wrench[2] + wrench[8]
-        weight = (self.ctrl.kinematics.robot_mass_kg + self.ctrl.stance.shot_mass_kg) * 9.81
-        self.assertAlmostEqual(total, weight, delta=0.02 * weight)
-        self.assertAlmostEqual(wrench[2] / total, params.settings["balance_solve"]["left_foot_weight"], delta=0.03)
+        statics = self.ctrl.statics
+        total, left = f[:, 2].sum(), f[:statics.per_foot, 2].sum()
+        self.assertAlmostEqual(total, statics.weight, delta=0.02 * statics.weight)
+        self.assertAlmostEqual(left / total, params.settings["balance_solve"]["left_foot_weight"], delta=0.03)
+        self.assertGreaterEqual(f[:, 2].min(), 0.0)
+        for feet, side in zip(statics.soles.feet(), ("left", "right")):
+            P = statics.soles.points_world(self.data)[feet.start:feet.stop]
+            cop = f[feet.start:feet.stop, 2] @ P[:, :2] / f[feet.start:feet.stop, 2].sum()
+            np.testing.assert_allclose(cop, statics.soles.center_world(self.data, side)[:2], atol=0.005)
 
     def test_cradle_turns_palm_up_within_arm_torque_limits(self):
-        self.ctrl.reset(ThrowTrajectoryParams.from_config(PILOT))
-        self.assertLess(self.ctrl.stance_palm_tilt_deg, 10.0)
-        limits = self.model.actuator_ctrlrange[self.ctrl.stance.cradle_indices, 1]
-        self.assertLess(np.max(np.abs(self.ctrl.stance.arm_static_torques()) / limits), 0.7)
+        """The grip: the palm up (GRIP_UP), the shot and the hand clear of the body, and every motor
+        within balance_solve.max_torque_fraction of its limit, in the stance's own static model and
+        in the hold's feedforward."""
+        params = ThrowTrajectoryParams.from_config(PILOT)
+        self.ctrl.reset(params)
+        sol, statics = self.ctrl.stance_solution, self.ctrl.statics
+        self.assertLess(self.ctrl.stance_palm_tilt_deg, 0.5)
+        fraction = params.settings["balance_solve"]["max_torque_fraction"]
+        self.assertLessEqual(np.max(np.abs(sol.tau) / statics.tau_max), fraction + 1e-6)
+        _, tau = hold_torques(statics, self.model, self.data, True)
+        self.assertLessEqual(np.max(np.abs(tau[:27]) / statics.tau_max), fraction + 1e-3)
+        statics.template = self.data.qpos.copy()
+        gaps, _ = statics.clearances(statics.fk(statics.pose(self.data.qpos)), True, statics.grip_groups)
+        self.assertGreaterEqual(gaps.min(), 0.015 - 1e-6)
 
     def test_later_waypoints_inherit_solved_joints(self):
         params = ThrowTrajectoryParams.from_config(PILOT)

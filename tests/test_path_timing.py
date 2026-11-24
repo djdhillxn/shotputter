@@ -7,7 +7,7 @@ import mujoco
 import numpy as np
 
 from src import dynamics as D
-from src.stance import StanceSolver
+from src.stance import Soles
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ class PathTimingTests(unittest.TestCase):
         cls.data = mujoco.MjData(cls.model)
         cls.kin = D.H1Kinematics(cls.model, cls.data)
         cls.path = D.KeyframePath(cls.model, cls.data, cls.kin, poses)
-        cls.timing = D.PathTiming(cls.path, StanceSolver(cls.model, cls.data, cls.kin), 8)
+        cls.timing = D.PathTiming(cls.path, Soles(cls.model, cls.kin), 8)
 
     def test_path_terms_match_mujoco_inverse_dynamics(self):
         m, d = self.model, self.data

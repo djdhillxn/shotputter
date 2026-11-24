@@ -406,7 +406,7 @@ it makes use of the shot.py file we just talked about.
 | `reset()` | Initial pose, floor alignment, balance solve, collision-free ball placement | Change how a pose is put on the floor |
 | `step()` | The hold: PD, static torques, CoM balance, `mj_step` | Change the hold controller |
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
-| [stance.py](src/stance.py) | Balance solve of a pose, the shot's cradle, closed-form static torques, the "solved" records | Change how a pose is made to stand |
+| [stance.py](src/stance.py) | Balance solve of a pose, the shot's cradle, static forces and torques, ankle feedback, the "solved" records | Change how a pose is made to stand |
 | [kinematics.py](src/kinematics.py) | Joint addresses, CoM, shot state, grounding on the planted foot | Inspect the shot or the stance foot |
 | [dynamics.py](src/dynamics.py) | Contacts/GRF/CoP, keyframe poses, URDF speed limits, path timing (TOPP-RA) | Inspect ground reaction forces or time the keyframe path |
 | [shot.py](src/shot.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |

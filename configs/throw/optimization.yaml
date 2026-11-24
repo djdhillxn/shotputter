@@ -166,9 +166,13 @@ rules:
   circle_margin_m: 0.02            # [delta_c] every sole point stays this far inside the circle
   sector_half_angle_deg: 15.0      # [theta_s] the shot lands within this of the centre line (the
                                    # real sector is 34.92 deg wide, 17.46 to each side)
-  # The put is from the shoulder: until release the shot stays at or above its height above the
-  # neck in the start keyframe, less neck_drop_tolerance_m, and never behind the line of the
-  # shoulders by more than behind_shoulders_tolerance_m.
+  # The put is from the shoulder (the shot starts touching or close to the neck or chin, and the
+  # hand never drops below that during the put): at the start [x_0] the shot's centre is at most
+  # shot_at_neck_m from the neck (the middle of the shoulder joints); until release it then stays at
+  # or above its height above the neck at x_0, less neck_drop_tolerance_m, and never behind the line
+  # of the shoulders by more than behind_shoulders_tolerance_m. null: no start rule, the height is
+  # measured against the start keyframe's instead (runs before 2026-11-24).
+  shot_at_neck_m: 0.25             # [d_neck] (the starts so far: 0.22)
   neck_drop_tolerance_m: 0.03      # [delta_n]
   behind_shoulders_tolerance_m: 0.02   # [delta_b]
 
@@ -182,6 +186,13 @@ clearance:
 release:
   separation_knots: 8              # [n_sep] after release, the hand moves away from the flying
                                    # shot at this many knots (about 0.1 s at the strike step)
+
+start:
+  # The plan begins at rest in a static stance [x_0], holding the shot (with its own torques, floor
+  # forces and cradle pushes).
+  feet_flat: true                  # both soles flat on the floor at x_0 (three points of each held at
+                                   # z = 0, so all of them): any point that carries load touches the
+                                   # floor (false: z >= 0 only; points 1-3 mm up then carried 6-26 N each)
 
 finish:
   # The plan ends standing still: the end stance [x_N] is a static stance (with its own torques and

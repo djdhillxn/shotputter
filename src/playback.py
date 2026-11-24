@@ -51,7 +51,8 @@ from .configuration import CONFIG_DIR, dump_yaml
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import BallisticPlanner
-from .traj_opt import keyframe_files, load_run, scene_path, sole_corners
+from .stance import Soles, StanceModel, ankle_feedback, foot_targets, solve_stance
+from .traj_opt import keyframe_files, load_run, scene_path
 from .utils import (azimuth_deg, elevation_deg, euler_to_quat, heading, min_jerk, quat_to_euler, render_frames,
                     world_vertices)
 
@@ -295,6 +296,8 @@ class PlanFollower:
         kin = self.kin = self.ctrl.kinematics
         self.ctrl.reset(ThrowTrajectoryParams.from_config(keyframe_files(self.plan_config)[0]))
                                                  # contact bookkeeping; the state is replaced below
+        self.soles = Soles(self.model, kin, self.plan_config["feet"]["points"])
+        self.statics = StanceModel(self.model)             # the finish's stance solve
         self.plan = {k: plan[k] for k in plan.files}
         self.center = np.array(cradle["center_in_wrist_m"])
         self.circle_r = float(self.model.geom_size[self.model.geom("throwing_circle").id, 0])
@@ -336,8 +339,8 @@ class PlanFollower:
         self._start_state()
 
     def _whole_body_tracker(self):
-        bodies, local = sole_corners(self.model, mujoco.MjData(self.model), self.kin, self.plan_config["feet"]["points"])
-        return WholeBodyTracker(self.model, self.data, self.kin, self.plan, bodies, local, self.config["tsid"])
+        return WholeBodyTracker(self.model, self.data, self.kin, self.plan, self.soles.point_body,
+                                self.soles.point_local, self.config["tsid"])
 
     def _grip_walls(self, cradle):
         """The plan's grip: each finger or thumb wall of the plan's cradle (the palm, wall 0, has no
@@ -377,30 +380,21 @@ class PlanFollower:
         return out
 
     def _stance_where_the_feet_are(self):
-        """The end stance for the feet where they are now: StanceSolver with each foot flat at its
-        spot and heading (its toe edge where it is), finish.left_share of the weight on the left foot,
-        the trunk within finish.max_trunk_tilt_deg of upright, and the plan's last joint angles as the
-        prior (the upper body keeps them; the legs and pelvis are solved). Returns (qpos, static
-        torques of the body, solved)."""
-        from .stance import CONTACT_WEIGHTS, StanceSolver
-        m, d, kin = self.model, self.data, self.kin
-        scratch = mujoco.MjData(m)
-        scratch.qpos[:] = d.qpos
-        mujoco.mj_forward(m, scratch)
-        solver = StanceSolver(m, scratch, H1Kinematics(m, scratch))
-        feet = solver.foot_targets()
-        q_now, _ = kin.get_actuated_q_dq()
-        prior = q_now.copy()
-        prior[:BODY] = self.plan["qpos"][-1][kin.act_qpos_adr[:BODY]]
-        solution = solver.solve(prior, d.qpos[0:7].copy(), support_ratio=self.finish["left_share"], q_start=q_now,
-                                weights=CONTACT_WEIGHTS, foot_targets=feet, with_shot=False,
-                                max_trunk_tilt_deg=self.finish["max_trunk_tilt_deg"])
-        solver.apply(solution)
-        tau, _ = solver.static_contact_torques(include_shot=False)
+        """The end stance for the feet where they are now (solve_stance, the static model of the plan's
+        own end stance): each foot flat at its spot and heading (its toe where it is),
+        finish.left_share of the weight on the left foot, the trunk within finish.max_trunk_tilt_deg
+        of upright, and the plan's last joint angles as the prior (the upper body keeps them; the legs
+        and pelvis are solved, from where they are). Returns (qpos, static torques of the body, solved)."""
+        d, kin = self.data, self.kin
+        prior = d.qpos.copy()
+        prior[kin.act_qpos_adr[:BODY]] = self.plan["qpos"][-1][kin.act_qpos_adr[:BODY]]
+        solution = solve_stance(self.statics, prior, share=self.finish["left_share"], with_shot=False,
+                                feet=foot_targets(self.soles, d), max_tilt_deg=self.finish["max_trunk_tilt_deg"],
+                                start=d.qpos.copy())
         q = d.qpos.copy()
         q[0:7] = solution.base_qpos
         q[kin.act_qpos_adr] = solution.q
-        return q, tau[:BODY], solution.success
+        return q, solution.tau, solution.success
 
     def _begin_balance(self, t):
         """The finish: from plan time t whole-body balance (WholeBodyTracker, the tsid settings)
@@ -432,7 +426,7 @@ class PlanFollower:
             yaw_rate.append(self._yaw_rate(q[3:7], self.plan["vel"][k, 3:6]))
         self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
         self.yaw_ref = CubicHermiteSpline(t, np.unwrap(yaw), np.array(yaw_rate))
-        _, local = sole_corners(m, d, kin, self.plan_config["feet"]["points"])
+        local = self.soles.point_local
         loads = self.plan["forces"][:, :, 2]
         per = loads.shape[1] // 2                      # sole points per foot, the left foot's first
         self.support_t, self.support = t[:len(loads)], []
@@ -450,29 +444,17 @@ class PlanFollower:
         return self.support[int(np.clip(np.searchsorted(self.support_t, t) - 1, 0, len(self.support) - 1))]
 
     def _balance_torques(self, t, support):
-        """CoM feedback through the ankles (as the stance controller does): an ankle moves its foot's
-        centre of pressure, which pushes the robot's CoM back toward the plan's, each foot in
-        proportion to its planned load and only along the directions its loaded points span.
-        The CoM and its velocity are MuJoCo's, of the robot alone: the shot's pull on the hand is in
-        the planned torques, so the measurement and the reference keep one meaning throughout."""
+        """CoM feedback through the ankles (ankle_feedback, as the stance controller holds a stance):
+        each foot in proportion to its planned load and only along the directions its loaded points
+        span. The CoM and its velocity are MuJoCo's, of the robot alone: the shot's pull on the hand is
+        in the planned torques, so the measurement and the reference keep one meaning throughout."""
         kin, d, m = self.kin, self.data, self.model
         mujoco.mj_subtreeVel(m, d)
         com, vel = d.subtree_com[kin.pelvis_id][:2], d.subtree_linvel[kin.pelvis_id][:2]
-        err, err_v = com - self.com_ref(t), vel - self.com_ref(t, 1)
-        gains = self.ctrl.control_settings["balance"]
         total = support["left"][0] + support["right"][0] + 1e-9
-        out = np.zeros(BODY)
-        for side, (pitch, roll), body in (("left", (4, 5), kin.left_foot_body_id),
-                                          ("right", (10, 11), kin.right_foot_body_id)):
-            load, (can_pitch, can_roll) = support[side]
-            share = 2.0 * load / total
-            rot = d.xmat[body].reshape(3, 3)[:2, :2]
-            e, v = rot.T @ err, rot.T @ err_v
-            if can_pitch:
-                out[pitch] += share * (gains["standing_sagittal"]["kp"] * e[0] + gains["standing_sagittal"]["kd"] * v[0])
-            if can_roll:
-                out[roll] -= share * (gains["ankle_roll"]["kp"] * e[1] + gains["ankle_roll"]["kd"] * v[1])
-        return out
+        return ankle_feedback(d, self.soles, com - self.com_ref(t), vel - self.com_ref(t, 1),
+                              {side: support[side][0] / total for side in support}, self.ctrl.control_settings["balance"],
+                              np.zeros(BODY), {side: support[side][1] for side in support})
 
     @staticmethod
     def _yaw_rate(quat, omega):
@@ -505,8 +487,7 @@ class PlanFollower:
         d.qpos[:] = self.plan["qpos"][0]
         d.qvel[:] = 0.0
         mujoco.mj_kinematics(m, d)
-        lowest = min(self._lowest_vertex(g) for g in (kin.left_foot_geom_id, kin.right_foot_geom_id))
-        d.qpos[2] -= lowest
+        d.qpos[2] -= self.soles.lowest(m, d)
         mujoco.mj_kinematics(m, d)
         w = kin.right_wrist_body_id
         a = kin.shot_qpos_adr
@@ -519,9 +500,6 @@ class PlanFollower:
         self.ctrl.released = self.ctrl.release_requested = False
         self.ctrl.release_state = None
         self.ctrl.physics_error = None
-
-    def _lowest_vertex(self, geom):
-        return float(world_vertices(self.model, self.data, geom)[:, 2].min())
 
     def plan_time(self):
         return float(self.data.time) - self.hold_s
@@ -805,8 +783,7 @@ class PlanMoments:
         self.t = self.plan["t"]
         self.release_knot = int(self.plan["release_knot"])
         self.n_points = self.plan["forces"].shape[1] // 2
-        bodies, local = sole_corners(self.model, mujoco.MjData(self.model), self.kin,
-                                     self.config["feet"]["points"])
+        local = Soles(self.model, self.kin, self.config["feet"]["points"]).point_local
         self.sole_local = {"left": local[:self.n_points], "right": local[self.n_points:]}
 
     def at(self, k):
