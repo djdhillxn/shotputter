@@ -79,10 +79,11 @@ time:
   # Three segments with a fixed number of knot intervals each and one free time step per segment
   # [dt_turn, dt_strike, dt_follow]. Knots k = 0..N with N = N_1 + N_2 + N_3.
   knots:
-    turn: 24                       # [N_1] start stance -> turned keyframe
+    turn: 26                       # [N_1] start stance -> turned keyframe (its last 6 steps ramp into the
+                                   # strike step: up to 0.86 s)
     strike: 20                     # [N_2] turned keyframe -> release
-    follow: 40                     # [N_3] release -> end stance: up to 1.6 s (40 steps of 20-40 ms)
-                                   # to stop and stand still
+    follow: 52                     # [N_3] release -> end stance: 12 steps at the strike step, 8 ramping
+                                   # up, 32 of 20-40 ms; up to 1.6 s to stop and stand still
   # Bounds on the time steps [dt_turn, dt_strike, dt_follow], in ms. The equations of motion
   # hold only at the knots, so the steps stay short enough that nothing can happen unseen between
   # them (the strike is the fastest part).
@@ -90,6 +91,14 @@ time:
     turn: [10.0, 35.0]
     strike: [6.0, 18.0]
     follow: [20.0, 40.0]
+  # Graded steps (no new variables: each step is a fixed blend of the three above), so that no step
+  # jumps at a segment boundary (ungraded, the step jumped 3.5x into the strike and 4x at the
+  # release) and the moments after the release, where physics used to leave the plan (the arm
+  # brakes, the free foot lands), keep the strike's fine step. All 0: one step per segment.
+  grading:
+    into_strike: 6                 # the last this many turn steps ramp from dt_turn down to dt_strike
+    after_release: 12              # the first this many follow steps stay at dt_strike (about 0.12 s)
+    out_of_strike: 8               # the next this many ramp from dt_strike up to dt_follow
 
 limits:
   joint_margin_rad: 0.02           # [delta_q] every joint stays this far inside its URDF range
@@ -171,8 +180,8 @@ clearance:
   horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
 release:
-  separation_knots: 4              # [n_sep] after release, the hand moves away from the flying
-                                   # shot at this many knots
+  separation_knots: 8              # [n_sep] after release, the hand moves away from the flying
+                                   # shot at this many knots (about 0.1 s at the strike step)
 
 finish:
   # The plan ends standing still: the end stance [x_N] is a static stance (with its own torques and
@@ -197,7 +206,7 @@ finish:
   # earlier plans covered only the last 24 knots, had the capture point 3-8 cm outside the planted
   # foot just after the release, and stayed up only by landing the other foot on its toe in time;
   # in physics that catch came 0.1 s late and the robot fell.
-  capture_knots: 40                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
+  capture_knots: 52                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
   capture_margin_m: 0.025          # [delta_cap] less than 0.04 (the sole is 81 mm wide)
 
 objective:
@@ -261,7 +270,7 @@ initial_guess:
   # its pose and arrive at rest (the left foot sliding to its spot if it must); floor and hand
   # forces are a least-squares fit to it, and the torques follow. --starts N uses the first N of
   # them, and --warm RUN_DIR adds a start from an earlier solution with the same knots.
-  starts:                          # the follow-through fits 40 steps of 20-40 ms
+  starts:                          # each fits the graded knots within the step bounds
     - {turn: 0.6, strike: 0.3, follow: 1.4}
     - {turn: 0.45, strike: 0.24, follow: 1.2}
     - {turn: 0.75, strike: 0.34, follow: 1.6}

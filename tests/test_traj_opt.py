@@ -17,7 +17,7 @@ class ThrowOptimizationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.cradle = T.measure_cradle()
         config = cls.bare(T.default_config())
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
+        cls.few_knots(config)
         cls.model = T.ThrowModel(cls.cradle, config)
         cls.problem = T.ThrowProblem(cls.model, config)
         z = T.initial_guess(cls.problem)
@@ -36,6 +36,34 @@ class ThrowOptimizationTests(unittest.TestCase):
         config["finish"].update(max_speed={key: None for key in T.FINISH_SPEEDS}, max_sole_height_m=None,
                                 cop_margin_m=None, rest_knots=1, capture_knots=0, capture_margin_m=None)
         return config
+
+    @staticmethod
+    def few_knots(config, follow=4):
+        """A small problem (5 + 4 + follow knots) whose steps are still graded, so every derivative
+        test runs through the grading too."""
+        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": follow}
+        config["time"]["grading"] = {"into_strike": 2, "after_release": 1, "out_of_strike": 1}
+        return config
+
+    def test_graded_steps(self):
+        """time.grading: each step is a fixed blend of the three step variables. The last turn steps
+        ramp down to the strike step, the first follow step after the release keeps it and the next
+        ramps up to the follow step, so no step jumps as far as the segments' own steps would;
+        step_variables gives back the variables for the durations they make. Off, each step is its
+        segment's own."""
+        p = self.problem
+        h = np.array([0.03, 0.01, 0.04])
+        steps = p.steps(h)
+        expected = [0.03] * 3 + [0.03 * 2 / 3 + 0.01 / 3, 0.03 / 3 + 0.01 * 2 / 3] + [0.01] * 5 + [0.025, 0.04, 0.04]
+        np.testing.assert_allclose(steps, expected, rtol=1e-12)
+        self.assertLess(np.maximum(steps[1:] / steps[:-1], steps[:-1] / steps[1:]).max(), 2.6)   # ungraded: 4
+        t = p.times(h)
+        durations = {"turn": t[p.na], "strike": t[p.r] - t[p.na], "follow": t[-1] - t[p.r]}
+        np.testing.assert_allclose(p.step_variables(durations), h, rtol=1e-12)
+        self.assertEqual(p._dt_ids((p.na - 1, p.na)), [p.idt(0), p.idt(1)])     # a ramp step moves with both
+        off = self.few_knots(self.bare(T.default_config()))
+        off["time"]["grading"] = {"into_strike": 0, "after_release": 0, "out_of_strike": 0}
+        np.testing.assert_array_equal(T.ThrowProblem(self.model, off).steps(h), h[p.seg])
 
     def test_cradle_holds_the_shot_at_rest(self):
         walls = self.cradle["walls"]
@@ -184,7 +212,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         bounded by the target; the effort over time joins the objective. Both derivatives match
         finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
+        self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
         z = self.z
         X, Tq, _, _, _, dt = p.unpack(z)
@@ -195,12 +223,12 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertEqual((p.cl[row], p.cu[row]), (1.99, 2.01))
         self.assertEqual(p.constraints(z)[row], p.release(X, dt)["distance"])
         terms = p.objective_terms(z)
-        self.assertAlmostEqual(terms["torque_integral"], float(np.sum(dt[p.seg] * np.sum(Tq ** 2, axis=1))), places=12)
+        self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dt) * np.sum(Tq ** 2, axis=1))), places=12)
         self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral")), places=12)
         rows, cols = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows, cols), p.jacobian(z))
-        release_cols = p._release_columns()[:3 * T.NX + 1]
+        release_cols = p._release_columns()[:2 * T.NX + 1]
         for c in release_cols[::7].tolist() + [p.idt(1)]:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6
@@ -228,7 +256,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         and faces; the initial guess keeps the throw of the three-keyframe guess and then arrives
         at the end keyframe's pose."""
         config = self.with_end_keyframe(self.bare(T.default_config()))
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
+        self.few_knots(config)
         p = T.ThrowProblem(T.ThrowModel(self.cradle, config), config)
         self.assertEqual(p.keyframe_knots, (0, p.na, p.r, p.N))
         np.testing.assert_array_equal(p.prior_w[-1][[0, 1, 3]], 0.0)
@@ -260,7 +288,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         (the toe too), and the derivatives of those rows match finite differences."""
         p0, z = self.problem, self.z
         config = self.at_rest(self.bare(T.default_config()))
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
+        self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
         N = p.N
         old, new = ({b["kind"]: b for b in q.blocks if b["k"] == q.N} for q in (p0, p))
@@ -313,7 +341,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         support vertices on the floor, each sole's outline shrunk by capture_margin_m. The rows'
         derivatives match finite differences. A config without the keys has neither."""
         config = self.stoppable(self.bare(T.default_config()))
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 6}
+        self.few_knots(config, follow=6)
         tm = T.ThrowModel(self.cradle, config)
         p = T.ThrowProblem(tm, config)
         N = p.N
@@ -394,7 +422,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertLess(value(0.0, 0.100, 0.05), 0.0)         # a foot with 5 % of the weight pivots
         config = self.bare(T.default_config())
         config["feet"]["lift_to_move"] = None
-        config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": 4}
+        self.few_knots(config)
         off = T.ThrowProblem(self.model, config)
         self.assertNotIn(("lift", c), off._feet_columns(k)[2])
         self.assertEqual(off.m_rows, p.m_rows - p.N * p.nc)
