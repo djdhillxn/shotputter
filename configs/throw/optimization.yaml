@@ -261,7 +261,7 @@ solver:
 
 numerics:
   time_unit_s: 0.01                # the time-step variables are in this unit (scaling only)
-  finite_difference_step: 1.0e-6   # step of the finite differences through MuJoCo (Jacobians)
+  finite_difference_step: 1.0e-6   # step of the one finite difference (central): the equations of motion vs a knot's own pose
 
 initial_guess:
   # Each start is a cold start: the keyframe path (joints on a cubic spline through the keyframes,

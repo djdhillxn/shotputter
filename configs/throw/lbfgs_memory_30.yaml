@@ -1,0 +1,7 @@
+# Phase 4 experiment: more L-BFGS memory in IPOPT (12 pairs -> 30). Measured 2026-11-24 on graded_grid's
+# start_02 with the exact Jacobians: 0.87 s per iteration with 12, 1.31 s once 30 pairs are stored, so it
+# pays only if it cuts the iterations by more than a third. Fold it into optimization.yaml or delete it.
+extends: optimization.yaml
+solver:
+  ipopt:
+    limited_memory_max_history: 30

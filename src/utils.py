@@ -31,6 +31,11 @@ def quat_to_euler(quat):
             math.atan2(r[2, 1], r[2, 2]))
 
 
+def skew(v):
+    """The cross-product matrix [v]x: skew(v) @ w = v x w."""
+    return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+
+
 def heading(rot):
     """Heading (rad) of a 3x3 rotation matrix: the angle of its x axis in the floor plane."""
     return math.atan2(rot[1, 0], rot[0, 0])

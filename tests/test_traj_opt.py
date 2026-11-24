@@ -120,7 +120,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zm[c] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
-            self.assertLess(err[~clear_rows].max(), 1e-4, f"column {c}")
+            self.assertLess(err[~clear_rows].max(), 1e-6, f"column {c}")
             self.assertLess(err[clear_rows].max(), 1e-2, f"column {c} (clearances)")
 
     def test_gradient_matches_finite_differences(self):
@@ -132,7 +132,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.objective(zp) - p.objective(zm)) / 2e-6
-            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-4, f"column {c}")
+            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     def test_release_flight_matches_ballistics(self):
         p = self.problem
@@ -234,7 +234,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.constraints(zp)[row] - p.constraints(zm)[row]) / 2e-6
-            self.assertLess(abs(fd - dense[row, c]) / max(1.0, abs(fd)), 1e-4, f"column {c}")
+            self.assertLess(abs(fd - dense[row, c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
         grad = p.gradient(z)
         rng = np.random.default_rng(3)
         taus = p.off["tau"] + rng.choice(p.N * T.BODY, 20, replace=False)
@@ -243,7 +243,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.objective(zp) - p.objective(zm)) / 2e-6
-            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-4, f"column {c}")
+            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     @staticmethod
     def with_end_keyframe(config):
@@ -273,7 +273,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.objective(zp) - p.objective(zm)) / 2e-6
-            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-4, f"column {c}")
+            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     @staticmethod
     def at_rest(config):
@@ -325,7 +325,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zm[c] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
-            self.assertLess(err[checked].max(), 1e-4, f"column {c}")
+            self.assertLess(err[checked].max(), 1e-6, f"column {c}")
 
     @staticmethod
     def stoppable(config):
@@ -362,10 +362,10 @@ class ThrowOptimizationTests(unittest.TestCase):
             np.testing.assert_allclose(inside.min(axis=1), 0.025, atol=1e-9)    # each vertex on a shrunk edge
         z = T.initial_guess(p)
         X, _, _, _, _, dt = p.unpack(z)
-        CM = p._com_terms(X, False)
+        KT = p._kinematic_terms(X, False)
         com = lambda k: tm.fk(X[k], com=True).subtree_com[tm.pelvis].copy()
         c = com(N - 1)
-        p_cap, _, _ = p.capture_point(N - 1, CM, dt)
+        p_cap, _, _ = p.capture_point(N - 1, KT, dt)
         np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / (2 * dt[2]) * np.sqrt(c[2] / tm.g), atol=1e-12)
         rows_, cols_ = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
@@ -381,7 +381,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zm[col] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, col]) / np.maximum(1.0, np.abs(fd))
-            self.assertLess(err[checked].max(), 1e-4, f"column {col}")
+            self.assertLess(err[checked].max(), 1e-6, f"column {col}")
 
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the
