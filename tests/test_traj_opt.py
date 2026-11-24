@@ -30,11 +30,10 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def bare(config):
-        """The throw without the standing finish: no end keyframe, the finish options off. The
-        tests switch each option on from here."""
+        """The throw without the end keyframe and the capture rows (it still starts and ends at rest in
+        still stances). The tests switch each on from here."""
         config["keyframes"] = [kf for kf in config["keyframes"] if kf["knot"] != "end"]
-        config["finish"].update(max_speed={key: None for key in T.FINISH_SPEEDS}, max_sole_height_m=None,
-                                cop_margin_m=None, rest_knots=1, capture_knots=0, capture_margin_m=None)
+        config["finish"].update(capture_knots=0, capture_margin_m=None)
         return config
 
     @staticmethod
@@ -124,10 +123,18 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertLess(err[clear_rows].max(), 1e-2, f"column {c} (clearances)")
 
     def test_gradient_matches_finite_differences(self):
+        """The objective's gradient, the torques and floor forces on both sides of the release among
+        the columns checked: the rates skip the release step (knot r - 1 to r)."""
         p = self.problem
+        X, Tq, F, _, _, _ = p.unpack(self.z)
+        w = p.cfg["objective"]
+        rate = sum(w["torque_rate"] * np.sum((Tq[k] - Tq[k - 1]) ** 2) + w["force_rate"] * np.sum((F[k] - F[k - 1]) ** 2)
+                   for k in range(1, p.N) if k != p.r)
+        self.assertAlmostEqual(p.objective_terms(self.z)["rate"], rate, places=12)
         grad = p.gradient(self.z)
         rng = np.random.default_rng(2)
-        for c in np.r_[rng.choice(p.n, 40, replace=False), p.off["dt"] + np.arange(3), p._release_columns()[:8]]:
+        release = np.r_[p.itau(p.r - 1)[::9], p.itau(p.r)[::9], p.iforce(p.r - 1)[2::9], p.iforce(p.r)[2::9]]
+        for c in np.r_[rng.choice(p.n, 40, replace=False), p.off["dt"] + np.arange(3), p._release_columns()[:8], release]:
             zp, zm = self.z.copy(), self.z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -170,17 +177,6 @@ class ThrowOptimizationTests(unittest.TestCase):
         behind_the_rim = self.with_target(T.default_config(), -1.0)
         unknown_kind = T.default_config()
         unknown_kind["objective"]["kind"] = "min_time"
-        T.check_config(self.at_rest(T.default_config()))
-        unknown_speed = self.at_rest(T.default_config())
-        unknown_speed["finish"]["max_speed"]["feet_m_s"] = 0.1
-        negative_margin = self.at_rest(T.default_config())
-        negative_margin["finish"]["cop_margin_m"] = -0.01
-        flat_by_word = self.at_rest(T.default_config())
-        flat_by_word["finish"]["max_sole_height_m"] = True
-        no_rest = T.default_config()
-        no_rest["finish"]["rest_knots"] = 0
-        rest_too_long = T.default_config()
-        rest_too_long["finish"]["rest_knots"] = rest_too_long["time"]["knots"]["follow"] + 1
         capture_too_long = T.default_config()
         capture_too_long["finish"]["capture_knots"] = capture_too_long["time"]["knots"]["follow"] + 1
         capture_without_margin = T.default_config()
@@ -189,12 +185,11 @@ class ThrowOptimizationTests(unittest.TestCase):
         capture_by_word["finish"]["capture_knots"] = True
         lift_half_said = T.default_config()
         del lift_half_said["feet"]["lift_to_move"]["per_height"]
-        nothing_exempt = T.default_config()
-        nothing_exempt["feet"]["lift_to_move"]["exempt_share"] = 0.0
+        no_slide = T.default_config()                             # the lift rows are divided by s_0
+        no_slide["feet"]["lift_to_move"]["slide_m"] = 0.0
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_placement, no_heel, behind_the_toe,
-                    no_target, behind_the_rim, unknown_kind, unknown_speed, negative_margin, flat_by_word,
-                    no_rest, rest_too_long, capture_too_long, capture_without_margin, capture_by_word,
-                    lift_half_said, nothing_exempt):
+                    no_target, behind_the_rim, unknown_kind, capture_too_long, capture_without_margin,
+                    capture_by_word, lift_half_said, no_slide):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
         too_wide = self.stoppable(self.bare(T.default_config()))   # nothing of an 81 mm sole is 45 mm inside it
@@ -275,51 +270,42 @@ class ThrowOptimizationTests(unittest.TestCase):
             fd = (p.objective(zp) - p.objective(zm)) / 2e-6
             self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
-    @staticmethod
-    def at_rest(config):
-        config["finish"].update(max_speed={"pelvis_m_s": 0.05, "pelvis_rad_s": 0.1, "joints_rad_s": 0.1},
-                                max_sole_height_m=0.002, cop_margin_m=0.025)
-        return config
-
-    def test_an_end_at_rest(self):
-        """finish.max_speed, max_sole_height_m and cop_margin_m. Null adds nothing; on (the
-        default), the last step bounds every coordinate's speed, every sole point at x_N stays on the
-        floor and each loaded foot's centre of pressure stays inside all four edges of its sole
-        (the toe too), and the derivatives of those rows match finite differences."""
-        p0, z = self.problem, self.z
-        config = self.at_rest(self.bare(T.default_config()))
-        self.few_knots(config)
-        p = T.ThrowProblem(self.model, config)
+    def test_the_plan_starts_and_ends_at_rest_on_two_flat_feet(self):
+        """x_0 and x_N are still stances on two flat feet: at both ends three points of each sole are
+        held on the floor (so all of them are), and x_N = x_N-1 (the plan arrives at rest). The still
+        stances have friction and centre-of-pressure rows (from every edge, the front one too) but no
+        complementarity rows: every sole point is on the floor. tip, the middle of the tip+-y edge, has
+        no height rows (its follow). The derivatives of the end's rows match finite differences."""
+        p, tm, z = self.problem, self.model, self.z
         N = p.N
-        old, new = ({b["kind"]: b for b in q.blocks if b["k"] == q.N} for q in (p0, p))
-        self.assertEqual(p.n, p0.n)
-        self.assertEqual(p.m_rows, p0.m_rows + 6 + 2)            # pelvis speeds; a toe row per foot
-        self.assertEqual((old["final"]["size"], new["final"]["size"]), (1, 7))
-        self.assertEqual(new["settle"]["size"], old["settle"]["size"] + 2)
-        rows = slice(new["final"]["start"] + 1, new["final"]["start"] + 7)
-        np.testing.assert_array_equal(p.cu[rows], [0.05] * 3 + [0.1] * 3)
-        np.testing.assert_array_equal(p.cl[rows], [-0.05] * 3 + [-0.1] * 3)
-        X, _, _, _, _, dt = p.unpack(z)
-        np.testing.assert_allclose(p.constraints(z)[rows], (X[N, :6] - X[N - 1, :6]) / dt[2], rtol=1e-12)
-        vel = slice(new["vel"]["start"], new["vel"]["start"] + T.BODY)
-        np.testing.assert_array_equal(p0.cu[old["vel"]["start"]:old["vel"]["start"] + T.BODY], 1.0)
-        np.testing.assert_array_equal(p.cu[vel], np.minimum(1.0, 0.1 / self.model.v_max))
-        z_rows = slice(new["feet"]["start"], new["feet"]["start"] + p.nc)       # a foot block starts with z
-        np.testing.assert_array_equal(p0.cu[old["feet"]["start"]:old["feet"]["start"] + p.nc], np.inf)
-        np.testing.assert_array_equal(p.cu[z_rows], 0.002)
-        x = self.model.corner_local[:p.per_foot, 0]
-        toe = [row for row in p.end_margin_coef                     # the left foot's front-edge row
-               if np.allclose(row[:p.per_foot], x.max() - 0.025 - x) and not row[p.per_foot:].any()]
-        self.assertEqual(len(toe), 1)
-        self.assertEqual(len(p.end_margin_coef), len(p.margin_coef) + 2)
+        pinned = [c for c in range(p.nc) if tm.points[c % p.per_foot] in ("heel+y", "heel-y", "tip+y")]
+        tips = [c for c in range(p.nc) if tm.points[c % p.per_foot] == "tip"]
+        for k in (0, 1, N):
+            b = next(bb for bb in p.blocks if bb["kind"] == "feet" and bb["k"] == k)
+            heights = {c: b["start"] + row for row, (kind, c) in enumerate(p._feet_columns(k)[2]) if kind == "z"}
+            self.assertFalse(set(tips) & set(heights))
+            self.assertEqual(sorted(c for c, row in heights.items() if p.cu[row] == 0.0), pinned if k in (0, N) else [])
+        X = p.unpack(z)[0]
+        rest = next(b for b in p.blocks if b["kind"] == "rest")
+        rows = slice(rest["start"], rest["start"] + rest["size"])
+        np.testing.assert_array_equal(p.constraints(z)[rows], X[N] - X[N - 1])
+        np.testing.assert_array_equal(np.r_[p.cl[rows], p.cu[rows]], 0.0)
+        hold, settle = (next(b for b in p.blocks if b["kind"] == kind) for kind in ("hold", "settle"))
+        nm = len(p.margin_coef)
+        self.assertEqual((hold["size"], settle["size"]), (T.NX + 3 + p.nc + nm, T.NX + p.nc + nm))
+        self.assertEqual(nm, len(p.motion_margin_coef) + 2)      # the front edge of each foot too
+        x = tm.corner_local[:p.per_foot, 0]
+        self.assertEqual(sum(np.allclose(row[:p.per_foot], x.max() - 0.025 - x) and not row[p.per_foot:].any()
+                             for row in p.margin_coef), 1)       # the left foot's front edge, 25 mm in
         rows_, cols_ = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
         checked = np.zeros(p.m_rows, dtype=bool)
-        for b in (new["final"], new["settle"], new["vel"], new["feet"]):
-            checked[b["start"]:b["start"] + b["size"]] = True
+        for b in p.blocks:
+            if b["kind"] in ("rest", "settle", "hold") or (b["kind"] == "feet" and b["k"] in (N - 1, N)):
+                checked[b["start"]:b["start"] + b["size"]] = True
         it, i_f = p.isettle()
-        for c in np.r_[p.ix(N - 1)[[0, 2, 3, 7, 20]], p.ix(N)[[1, 4, 5, 12, 30]], p.idt(2), i_f[2::9]]:
+        for c in np.r_[p.ix(N - 1)[[0, 2, 3, 7, 20]], p.ix(N)[[1, 4, 5, 12, 30]], p.ix(0)[[3, 9]], i_f[2::9]]:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -329,32 +315,24 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def stoppable(config):
-        """An end at rest that holds over the last 3 knots, and the capture point inside the feet over
-        the last 4 (the default finish, on few knots)."""
-        config = ThrowOptimizationTests.at_rest(ThrowOptimizationTests.with_end_keyframe(config))
-        config["finish"].update(rest_knots=3, capture_knots=4, capture_margin_m=0.025)
+        """The end keyframe and the capture point inside the feet over the last 4 knots (the default
+        finish, on few knots)."""
+        config = ThrowOptimizationTests.with_end_keyframe(config)
+        config["finish"].update(capture_knots=4, capture_margin_m=0.025)
         return config
 
     def test_a_follow_through_that_can_stop(self):
-        """finish.rest_knots: the at-rest rows (speeds, flat feet, CoM speed) hold over the last knots.
-        finish.capture_knots: there the capture point p_cap = c + cdot sqrt(z_c / g) is a weighted mean of
-        support vertices on the floor, each sole's outline shrunk by capture_margin_m. The rows'
-        derivatives match finite differences. A config without the keys has neither."""
+        """finish.capture_knots: over the last knots the capture point p_cap = c + cdot sqrt(z_c / g) is a
+        weighted mean of support vertices on the floor, each sole's outline shrunk by capture_margin_m.
+        The rows' derivatives match finite differences. A config without them has none."""
         config = self.stoppable(self.bare(T.default_config()))
         self.few_knots(config, follow=6)
         tm = T.ThrowModel(self.cradle, config)
         p = T.ThrowProblem(tm, config)
         N = p.N
-        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "final"], [N - 2, N - 1, N])
         self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "capture"], [N - 3, N - 2, N - 1, N])
-        self.assertEqual([b["k"] for b in self.problem.blocks if b["kind"] in ("final", "capture")], [self.problem.N])
+        self.assertFalse([b for b in self.problem.blocks if b["kind"] == "capture"])
         self.assertEqual(self.problem.off["beta"], self.problem.n)          # no weights without the key
-        vel = {b["k"]: b["start"] for b in p.blocks if b["kind"] == "vel"}
-        feet = {b["k"]: b["start"] for b in p.blocks if b["kind"] == "feet"}
-        for k in (N - 3, N - 2, N):
-            at_rest = k > N - 3
-            self.assertEqual(bool((p.cu[vel[k]:vel[k] + T.BODY] < 1.0).all()), at_rest, f"knot {k}")
-            self.assertEqual(bool((p.cu[feet[k]:feet[k] + p.nc] == 0.002).all()), at_rest, f"knot {k}")
         for foot in (range(0, p.per_foot), range(p.per_foot, p.nc)):            # the shrunk outlines
             edges = ConvexHull(tm.corner_local[list(foot), :2]).equations
             mine = np.array(p.sup_body) == tm.corner_body[foot[0]]
@@ -372,7 +350,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
         checked = np.zeros(p.m_rows, dtype=bool)
         for b in p.blocks:
-            if b["kind"] in ("final", "capture", "vel", "feet") and b["k"] >= N - 4:
+            if b["kind"] in ("capture", "vel", "feet") and b["k"] >= N - 4:
                 checked[b["start"]:b["start"] + b["size"]] = True
         for col in np.r_[p.ix(N - 4)[[0, 9]], p.ix(N - 3)[[1, 4, 20]], p.ix(N - 1)[[2, 3, 12]], p.ix(N)[[0, 5, 30]],
                          p.idt(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:
@@ -394,12 +372,13 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertEqual(sum(kind == "margin" for kind, _ in p._feet_columns(k)[2]), 10)
 
     def test_a_foot_lifts_before_it_moves(self):
-        """feet.lift_to_move: a sole point of a foot that carries no weight moves at most s_0 a step on
-        the floor and k_lift times its height more above it; a foot with exempt_share of the weight
-        may pivot on the floor. Null builds no such rows."""
+        """feet.lift_to_move: between two knots a sole point moves sideways at most s_0 on the floor and
+        k_lift times its mean height more above it, whatever its foot carries (the runs before
+        2026-11-24 let a foot with any load slide: the solver's 0.03 N of leftover load let a swinging
+        foot skim the floor, and every plan that did so fell). A row is (|step|^2 - max(reach, 0)^2) / (2 s_0):
+        about |step| - s_0 in m near the floor; a point under it may not move. Null builds no such rows."""
         p, tm = self.problem, self.model
-        self.assertEqual(p.lift[:2], (0.003, 3.0))
-        self.assertAlmostEqual(p.lift[2], (2 * tm.circle_r) ** 2 / 0.05)
+        self.assertEqual(p.lift, (0.003, 3.0))
         X, Tq, F, L, hold, dt = p.unpack(self.z)
         KT = p._kinematic_terms(X, False)
         k, c = 2, 1                                     # a point of the left foot, the step into knot 2
@@ -419,37 +398,32 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertLess(value(0.0, 0.002, 0.0), 0.0)          # creeps 2 mm: yes
         self.assertLess(value(0.02, 0.060, 0.0), 0.0)         # 2 cm up, 6 cm: yes
         self.assertGreater(value(0.02, 0.070, 0.0), 0.0)      # 2 cm up, 7 cm: no
-        self.assertLess(value(0.0, 0.100, 0.05), 0.0)         # a foot with 5 % of the weight pivots
+        self.assertGreater(value(0.0, 0.010, 0.05), 0.0)      # nor with 5 % of the weight on the foot
+        self.assertGreater(value(-0.01, 0.002, 0.0), 0.0)     # 1 cm under the floor: no move at all (reach^2:
+        self.assertEqual(value(-0.01, 0.0, 0.0), value(-0.05, 0.0, 0.0))   # yes), and the rows leave lifting it to z
+        self.assertAlmostEqual(value(0.0, 0.006, 0.0), (0.006 ** 2 - 0.003 ** 2) / 0.006, places=15)   # / (2 s_0)
         config = self.bare(T.default_config())
         config["feet"]["lift_to_move"] = None
         self.few_knots(config)
         off = T.ThrowProblem(self.model, config)
         self.assertNotIn(("lift", c), off._feet_columns(k)[2])
-        self.assertEqual(off.m_rows, p.m_rows - p.N * p.nc)
+        self.assertEqual(off.m_rows, p.m_rows - p.N * len(p.outline))
 
-    def test_the_start_stands_flat_with_the_shot_at_the_neck(self):
-        """start.feet_flat and rules.shot_at_neck_m: x_0 stands on two flat soles (three points of each
-        held on the floor), the shot starts within shot_at_neck_m of the neck, and at every later
-        carried knot its height above the neck is measured against x_0's. Both off (the runs before
-        2026-11-24), x_0's soles are only above the floor and the heights are measured against the
-        start keyframe's."""
+    def test_the_shot_starts_at_the_neck(self):
+        """rules.shot_at_neck_m: the shot starts within shot_at_neck_m of the neck, and at every later
+        carried knot its height above the neck is measured against x_0's. Null (the runs before
+        2026-11-24), the heights are measured against the start keyframe's."""
         p, tm = self.problem, self.model
         X = p.unpack(self.z)[0]
         KT, g = p._kinematic_terms(X, False), p.constraints(self.z)
-        feet = next(b for b in p.blocks if b["kind"] == "feet" and b["k"] == 0)      # its first rows: heights
-        pinned = [c for c in range(p.nc) if tm.points[c % p.per_foot] in ("heel+y", "heel-y", "tip+y")]
-        self.assertEqual(len(pinned), 6)
-        np.testing.assert_array_equal(p.cu[feet["start"] + np.array(pinned)], 0.0)
         put = {b["k"]: b for b in p.blocks if b["kind"] == "put"}
         self.assertEqual(p.cu[put[0]["start"] + 1], p.shot_at_neck)
         self.assertAlmostEqual(g[put[0]["start"] + 1], KT[0]["put"][2], places=12)          # from the neck
         self.assertAlmostEqual(g[put[2]["start"]], KT[2]["put"][0] - KT[0]["put"][0], places=12)
         self.assertIn(p.ix(0)[tm.hand_x[0]], put[2]["cols"])                              # x_0 moves it
         old = self.few_knots(self.bare(T.default_config()))
-        old["start"]["feet_flat"], old["rules"]["shot_at_neck_m"] = False, None
+        old["rules"]["shot_at_neck_m"] = None
         q = T.ThrowProblem(tm, old)
-        feet = next(b for b in q.blocks if b["kind"] == "feet" and b["k"] == 0)
-        self.assertTrue(np.isinf(q.cu[feet["start"]:feet["start"] + q.nc]).all())
         put = next(b for b in q.blocks if b["kind"] == "put" and b["k"] == 2)
         self.assertAlmostEqual(q.cl[put["start"]], tm.start_height_above_neck - old["rules"]["neck_drop_tolerance_m"])
 
@@ -458,13 +432,18 @@ class ThrowOptimizationTests(unittest.TestCase):
         (Soles' toe): at any heel lift the foot mesh stays within a millimetre of the
         plan's lowest sole point (the points of earlier runs, 38 mm further back, let it sink up to
         34 mm). The centre-of-pressure rows follow the tapered outline: a moving foot may load
-        the middle of its front edge but not an end of it."""
+        the middle of its front edge but not an end of it. tip is that middle (so its height, circle
+        and lift rows follow from tip+-y's) and every point lies on the sole's plane (so three of them
+        on the floor put all of them there)."""
         from src.utils import mesh_vertices
         tm, p = self.model, self.problem
         points = list(tm.points)
         for i, (side, geom) in enumerate((("left", tm.kin.left_foot_geom_id), ("right", tm.kin.right_foot_geom_id))):
             local = tm.corner_local[i * p.per_foot:(i + 1) * p.per_foot]
             self.assertAlmostEqual(local[points.index("tip"), 0], tm.soles.toe[side][0], places=9)
+            np.testing.assert_allclose(local[points.index("tip")],
+                                       0.5 * (local[points.index("tip+y")] + local[points.index("tip-y")]), atol=1e-9)
+            np.testing.assert_allclose(local[:, 2], local[0, 2], atol=1e-9)
             rot = np.zeros(9)
             mujoco.mju_quat2Mat(rot, tm.m.geom_quat[geom])
             mesh = mesh_vertices(tm.m, geom) @ rot.reshape(3, 3).T + tm.m.geom_pos[geom]

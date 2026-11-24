@@ -196,7 +196,6 @@ GRIP_CLEARANCE_M = 0.015    # the shot and the throwing hand clear the rest of t
 STANCE_WEIGHTS = {"prior": 0.5, "arm_prior": 0.5, "wrist_prior": 0.05, "level": 0.5, "palm": 10.0,
                   "placement": 5.0, "yaw": 3.0, "centre": 50.0, "spread": 0.03}   # solve_stance's residuals
 BIG = 1e19                  # IPOPT's infinity
-STANCE_IPOPT = {}
 
 BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
 NX = 6 + BODY             # pose coordinates: pelvis x, y, z, yaw, pitch, roll and the 27 joints
@@ -493,7 +492,7 @@ class StanceModel:
         return out
 
     def pose_columns(self, x, v, a, forces, lam, h, push_world=None):
-        """Derivative (33 x 33) of inverse dynamics plus contact terms (_contact_terms) with respect
+        """Derivative (33 x 33) of inverse dynamics plus contact terms (contact_terms) with respect
         to a knot's own pose at fixed v and a: the one finite difference left, central with
         step h (numerics.finite_difference_step). Moving the whole robot changes neither, so the pelvis x, y,
         z columns are zero; of the contact terms only the parts a coordinate moves are recomputed:
@@ -531,14 +530,15 @@ class StanceModel:
 
     # ------------------------------------------------------------------ a still stance
     def static_rows(self, x, tau, f, lam, kt, mu, margin, h, want_jac, push_world=None):
-        """A pose x held still (v = a = 0), with torques tau (per tau_max) and sole-point forces f (in
-        units of the total weight); the shot in the cradle walls (lam: the trajectory optimization's
-        start), simply held (push_world = -m_s g) or not in the hand. Rows: equations of motion (33),
-        the shot's balance (3, walls only), friction (mu) and complementarity f_z z (one per sole
-        point each), the centre-of-pressure rows margin (Soles.margin_rows). kt: the pose's kinematic
-        terms (P, JP, JPv, Jrw). The Jacobian's columns: x (33), tau (27), f (3 per point), lam (with
-        walls). Its rows for the equations of motion with respect to the pose are pose_columns' (h:
-        its step; v = a = 0 whatever the pose); the shot's balance turns with the hand."""
+        """A pose x held still (v = a = 0) on flat soles, with torques tau (per tau_max) and sole-point
+        forces f (in units of the total weight); the shot in the cradle walls (lam: the trajectory
+        optimization's start), simply held (push_world = -m_s g) or not in the hand. Rows: equations of
+        motion (33), the shot's balance (3, walls only), friction (mu, one per sole point), the
+        centre-of-pressure rows margin (Soles.margin_rows). The caller holds the soles flat on the
+        floor (FLAT_POINTS at z = 0, so every sole point touches it and may push). kt: the pose's
+        kinematic terms (JPv, Jrw). The Jacobian's columns: x (33), tau (27), f (3 per point), lam
+        (with walls). Its rows for the equations of motion with respect to the pose are pose_columns'
+        (h: its step; v = a = 0 whatever the pose); the shot's balance turns with the hand."""
         tm = self
         still = np.zeros(NX)
         base = self.inverse(tm.qpos(x), still, still)
@@ -547,8 +547,7 @@ class StanceModel:
         if lam is not None:
             main = np.r_[main, (tm.shot_mass * (-tm.gravity) - parts["push"]) / tm.shot_weight]
         fz = f[:, 2]
-        corner_z = kt["P"][:, 2]
-        values = np.r_[main, f[:, 0] ** 2 + f[:, 1] ** 2 - (mu * fz) ** 2, fz * corner_z, margin @ fz]
+        values = np.r_[main, f[:, 0] ** 2 + f[:, 1] ** 2 - (mu * fz) ** 2, margin @ fz]
         if not want_jac:
             return values, None
         shot_rows = 3 if lam is not None else 0
@@ -568,12 +567,8 @@ class StanceModel:
             jac[:NX, lo:lo + nw] = (parts["js"].T @ dirs) * scale[:, None]
             jac[NX:NX + 3, lo:lo + nw] = -dirs / tm.shot_weight
         for c in range(self.nc):
-            row = NX + shot_rows + c
-            jac[row, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
-            row = NX + shot_rows + self.nc + c
-            jac[row, fo + 3 * c + 2] = corner_z[c]
-            jac[row, tm.feet_x] = fz[c] * kt["JP"][c, 2, tm.feet_x]
-        first = NX + shot_rows + 2 * self.nc
+            jac[NX + shot_rows + c, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
+        first = NX + shot_rows + self.nc
         for row, coef in enumerate(margin):
             jac[first + row, fo + 2:fo + 3 * self.nc:3] = coef
         return values, jac
@@ -642,8 +637,6 @@ def hold_torques(statics, model, d, with_shot):
     return f, tau
 
 
-
-
 class StanceSolution:
     """Result of solve_stance. Angles in radians, positions in metres, forces in N, torques in N m.
 
@@ -702,9 +695,9 @@ class StanceProblem:
         self.clear = list(range(len(sm.grip_groups))) if grip else []
         self._z = None
         g = self._evaluate(np.r_[x_prior, np.zeros(BODY + 3 * sm.nc)])[0]
-        static = NX + 2 * sm.nc + len(self.margin)
-        lo = np.r_[np.zeros(NX), np.full(2 * sm.nc, -BIG), np.zeros(len(self.margin))]
-        hi = np.r_[np.zeros(NX), np.zeros(sm.nc), np.full(sm.nc, 1e-6), np.full(len(self.margin), BIG)]
+        static = NX + sm.nc + len(self.margin)
+        lo = np.r_[np.zeros(NX), np.full(sm.nc, -BIG), np.zeros(len(self.margin))]
+        hi = np.r_[np.zeros(NX + sm.nc), np.full(len(self.margin), BIG)]
         rest = len(g) - static - len(self.clear) - (2 if max_tilt_deg is not None else 0) - 1
         self.cl = np.r_[lo, np.zeros(rest), np.zeros(2 if max_tilt_deg is not None else 0),
                         np.full(len(self.clear), GRIP_CLEARANCE_M), 0.0]
@@ -735,8 +728,8 @@ class StanceProblem:
         P = sm.corners(d)
         JPv = np.concatenate([sm.point_jacobians(d, sm.corner_body[s.start], P[s]) for s in self.slices])
         JP = sm.to_pose(JPv, E)
-        static, J_static = sm.static_rows(x, tau, f, None, {"P": P, "JP": JP, "JPv": JPv}, STILL_FRICTION,
-                                          self.margin, FD_STEP, True, self.push)
+        static, J_static = sm.static_rows(x, tau, f, None, {"JPv": JPv}, STILL_FRICTION, self.margin, FD_STEP,
+                                          True, self.push)
         g, J = [static, P[self.flat, 2]], [J_static, pose(JP[self.flat, 2])]      # the soles flat on the floor
         if self.feet is not None:                                                  # at their spots and headings
             for side in SIDES:
@@ -893,7 +886,7 @@ def solve_stance(statics, prior, share=0.5, spacing=1.0, leg_margin=0.06, grip=F
         nlp = cyipopt.Problem(n=problem.n, m=problem.m, problem_obj=problem, lb=z_lo, ub=z_hi, cl=problem.cl, cu=problem.cu)
         for key, value in {"tol": 1e-8, "max_iter": 200,
                            "mu_strategy": "adaptive", "nlp_scaling_method": "gradient-based",
-                           "print_level": 0, "sb": "yes", **STANCE_IPOPT}.items():
+                           "print_level": 0, "sb": "yes"}.items():
             nlp.add_option(key, value)
         z, info = nlp.solve(z0)
         ok = int(info["status"]) in (0, 1) and problem.violation(z) < 1e-6
