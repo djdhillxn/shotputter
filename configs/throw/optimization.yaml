@@ -76,29 +76,37 @@ keyframes:
     placement: free
 
 time:
-  # Three segments with a fixed number of knot intervals each and one free time step per segment
-  # [dt_turn, dt_strike, dt_follow]. Knots k = 0..N with N = N_1 + N_2 + N_3.
+  # Three phases: turn (start stance -> turned keyframe), strike (-> release) and follow (release ->
+  # at rest in the end stance). Each lasts T [T_turn, T_strike, T_follow], a decision variable: the
+  # solver chooses it, together with the motion. A phase's knots sit at fixed fractions of it, so
+  # changing T stretches all of that phase's steps alike; the knots only say where the motion is
+  # checked, not how long anything takes. Knots k = 0..N with N = N_1 + N_2 + N_3. summary.json's
+  # timing says what set each phase's duration: the objective (the solver's choice), its knots
+  # (max_step_ms: the phase wants more knots) or a bound (durations_s).
   knots:
-    turn: 26                       # [N_1] start stance -> turned keyframe (its last 6 steps ramp into the
-                                   # strike step: up to 0.86 s)
+    turn: 32                       # [N_1] start stance -> turned keyframe
     strike: 20                     # [N_2] turned keyframe -> release
-    follow: 52                     # [N_3] release -> end stance: 12 steps at the strike step, 8 ramping
-                                   # up, 32 of 20-40 ms; up to 1.6 s to stop and stand still
-  # Bounds on the time steps [dt_turn, dt_strike, dt_follow], in ms. The equations of motion
-  # hold only at the knots, so the steps stay short enough that nothing can happen unseen between
-  # them (the strike is the fastest part).
-  step_bounds_ms:
-    turn: [10.0, 35.0]
-    strike: [6.0, 18.0]
-    follow: [20.0, 40.0]
-  # Graded steps (no new variables: each step is a fixed blend of the three above), so that no step
-  # jumps at a segment boundary (ungraded, the step jumped 3.5x into the strike and 4x at the
-  # release) and the moments after the release, where physics used to leave the plan (the arm
-  # brakes, the free foot lands), keep the strike's fine step. All 0: one step per segment.
-  grading:
-    into_strike: 6                 # the last this many turn steps ramp from dt_turn down to dt_strike
-    after_release: 12              # the first this many follow steps stay at dt_strike (about 0.12 s)
-    out_of_strike: 8               # the next this many ramp from dt_strike up to dt_follow
+    follow: 40                     # [N_3] release -> at rest in the end stance
+  durations_s:                     # [T_min, T_max] of each phase: broad, physical bounds, never the
+    turn: [0.25, 1.5]              # reason a phase lasts what it does
+    strike: [0.08, 0.5]
+    follow: [0.3, 2.0]
+  # The equations of motion hold only at the knots, so no step may grow longer than this: the knots
+  # reach that far (with the grid below: the turn up to about 1.05 s, the strike 0.36 s, the follow
+  # 1.14 s). A phase that wants longer needs more knots.
+  max_step_ms:
+    turn: 35.0
+    strike: 18.0
+    follow: 40.0
+  # A phase's steps are even, but finer next to the release, inside each phase, so the step does not
+  # jump at the release (it once jumped 3.5x into the strike and 4x at the release) and the moments
+  # after it, where physics used to leave the plan (the arm brakes, the free foot lands), are seen
+  # finely. Each phase's steps still scale with its own duration only.
+  fine:
+    ratio: 3.5                     # the fine steps are this many times shorter than the phase's others
+    into_strike: 6                 # the turn's last 6 steps shrink toward them
+    after_release: 12              # the follow's first 12 steps are fine
+    out_of_strike: 8               # and the next 8 grow back
 
 limits:
   joint_margin_rad: 0.02           # [delta_q] every joint stays this far inside its URDF range
@@ -179,8 +187,9 @@ clearance:
   horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
 release:
-  separation_knots: 8              # [n_sep] after release, the hand moves away from the flying
-                                   # shot at this many knots (about 0.1 s at the strike step)
+  separation_knots: 10             # [n_sep] after release, the hand moves away from the flying
+                                   # shot at this many knots (about 0.1 s: the follow's first steps
+                                   # are fine)
 
 finish:
   # The plan ends as it starts, standing still: x_0 and x_N are still stances, each with its own
@@ -196,7 +205,7 @@ finish:
   # earlier plans covered only the last 24 knots, had the capture point 3-8 cm outside the planted
   # foot just after the release, and stayed up only by landing the other foot on its toe in time;
   # in physics that catch came 0.1 s late and the robot fell.
-  capture_knots: 52                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
+  capture_knots: 40                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
   capture_margin_m: 0.025          # [delta_cap] less than 0.04 (the sole is 81 mm wide)
 
 objective:
@@ -218,14 +227,20 @@ objective:
   torque_integral: 0.0             # [w_E]    sum over knots of dt_k sum_j (tau_j / tau_max_j)^2: the
                                    #          effort over time, in s (Kim's eq. 24 with each motor's
                                    #          torque as a share of its limit)
-  time_cost: 0.0                   # [w_t]    the plan's duration t_N (the sum of its time steps), in s:
-                                   #          each second costs w_t m of throw. The rates and the effort
-                                   #          favour slow motion, so at 0 the step bounds set how long
-                                   #          the turn and the follow-through last (the value of time:
-                                   #          Berret & Jean 2016, J. Neurosci. 36)
-  torque_rate: 1.0e-2              # [w_dtau] sum over knot steps of |change of tau / tau_max|^2
-  force_rate: 0.2                  # [w_df]   sum over knot steps of |change of f / total weight|^2
-                                   # (both skip the release step: there the arm's load drops at once)
+  # The price of time, in m of throw per s: what waiting costs. Nothing else in the objective does
+  # (the rates even favour slow motion), so without a price the bounds would decide how long the
+  # phases last (the value of time: Berret & Jean 2016, J. Neurosci. 36).
+  time_to_release: 0.1             # [alpha]  per s from the start to the release (T_turn + T_strike):
+                                   #          a wait before the put must buy 1 cm of throw per 0.1 s
+  recovery_time: 0.05              # [beta]   per s from the release until at rest (T_follow): recover
+                                   #          promptly (the capture rows and the still end stance keep
+                                   #          it safe; the shot's flight costs nothing)
+  # The rates are per unit of each phase's progress s (0 to 1): the integral of |d/ds|^2, so neither
+  # the number of knots nor the length of a phase changes what they measure (per knot step, as before
+  # 2026-11-26, more knots meant less smoothing). Both skip the release step: there the arm's load
+  # drops at once. They score the plans solved before then as their old weights (1e-2, 0.2) did.
+  torque_rate: 2.8e-4              # [w_dtau] sum over knot steps of |change of tau / tau_max|^2 / ds
+  force_rate: 7.8e-3               # [w_df]   sum over knot steps of |change of f / total weight|^2 / ds
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
@@ -258,28 +273,32 @@ solver:
   log_print_level: 5               # detail of RUN_DIR/start_XX/ipopt.roundN.txt
 
 numerics:
-  time_unit_s: 0.01                # the time-step variables are in this unit (scaling only)
+  time_unit_s: 0.1                 # the duration variables are in this unit (scaling only)
   finite_difference_step: 1.0e-6   # step of the one finite difference (central): the equations of motion vs a knot's own pose
 
 initial_guess:
   # Each start is a cold start: the keyframe path (joints on a cubic spline through the keyframes,
-  # the left foot flat and pivoting between its keyframe spots), timed with one of these segment
-  # durations in s; after release the joints coast to a stop, or, with a keyframe at end, move to
+  # the left foot flat and pivoting between its keyframe spots), timed with one of these phase
+  # durations in s (only where the solver starts: it chooses the durations); after release the joints coast to a stop, or, with a keyframe at end, move to
   # its pose and arrive at rest (the left foot sliding to its spot if it must); floor and hand
   # forces are a least-squares fit to it, and the torques follow. --starts N uses the first N of
   # them, and --warm RUN_DIR adds a start from an earlier solution with the same knots.
-  starts:                          # each fits the graded knots within the step bounds
-    - {turn: 0.6, strike: 0.3, follow: 1.4}
-    - {turn: 0.45, strike: 0.24, follow: 1.2}
-    - {turn: 0.75, strike: 0.34, follow: 1.6}
+  starts:                          # each within time.durations_s; a follow-through guessed under
+                                   # about 1 s swings to the end stance so hard that the cold start
+                                   # stalls (0.6 and 0.8 s did, 2026-11-26)
+    - {turn: 0.6, strike: 0.3, follow: 1.1}
+    - {turn: 0.45, strike: 0.24, follow: 1.0}
+    - {turn: 0.75, strike: 0.34, follow: 1.0}
   follow_decay_s: 0.08             # [T] time constant of the coasting after release
   touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
 
 selection:
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
-                                   # is below this; the best start is the farthest feasible one
-                                   # (max_distance) or the feasible one with the lowest objective
-                                   # (target_distance)
+                                   # is below this
+  max_between_knots_error: 0.25    # and as trusted when its equations of motion between the knots are
+                                   # off by less than this share of a motor's limit (or of the weight,
+                                   # on the pelvis): summary.json's between_knots. The best start is the
+                                   # feasible, trusted one with the lowest objective
 
 output:
   dir: docs/runs/traj_opt   # where runs go (--out overrides); one start_XX/ per start

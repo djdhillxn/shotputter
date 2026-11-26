@@ -1,2 +1,0 @@
-extends: optimization.yaml
-objective: {time_cost: 0.1}

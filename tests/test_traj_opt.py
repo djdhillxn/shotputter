@@ -21,7 +21,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         cls.model = T.ThrowModel(cls.cradle, config)
         cls.problem = T.ThrowProblem(cls.model, config)
         z = T.initial_guess(cls.problem)
-        X, Tq, F, L, hold, dt = cls.problem.unpack(z)
+        X, Tq, F, L, hold, dur = cls.problem.unpack(z)
         rng = np.random.default_rng(0)
         F[:, :, 2] += 0.05                       # nonzero forces so that no term hides
         F[:, :, :2] += 0.01 * rng.standard_normal(F[:, :, :2].shape)
@@ -38,31 +38,42 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def few_knots(config, follow=4):
-        """A small problem (5 + 4 + follow knots) whose steps are still graded, so every derivative
-        test runs through the grading too."""
+        """A small problem (5 + 4 + follow knots) whose steps are still finer next to the release, so
+        every derivative test runs through the grid too; its knots reach far enough for the phases'
+        durations."""
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": follow}
-        config["time"]["grading"] = {"into_strike": 2, "after_release": 1, "out_of_strike": 1}
+        config["time"]["fine"] = {"ratio": 3.0, "into_strike": 2, "after_release": 1, "out_of_strike": 1}
+        config["time"]["max_step_ms"] = {"turn": 250.0, "strike": 100.0, "follow": 400.0}
         return config
 
-    def test_graded_steps(self):
-        """time.grading: each step is a fixed blend of the three step variables. The last turn steps
-        ramp down to the strike step, the first follow step after the release keeps it and the next
-        ramps up to the follow step, so no step jumps as far as the segments' own steps would;
-        step_variables gives back the variables for the durations they make. Off, each step is its
-        segment's own."""
+    def test_the_phases_last_what_the_solver_chooses(self):
+        """time: the three phase durations are the time variables. Each knot interval takes a fixed
+        share of its phase (finer next to the release: the turn's last steps shrink toward 1/ratio of
+        its others, the follow's first is that fine and the next grows back), so the steps add up to
+        the durations, and stretching one phase stretches only its own steps. A phase's upper bound
+        is the tighter of time.durations_s and how far its knots reach at time.max_step_ms."""
         p = self.problem
-        h = np.array([0.03, 0.01, 0.04])
-        steps = p.steps(h)
-        expected = [0.03] * 3 + [0.03 * 2 / 3 + 0.01 / 3, 0.03 / 3 + 0.01 * 2 / 3] + [0.01] * 5 + [0.025, 0.04, 0.04]
-        np.testing.assert_allclose(steps, expected, rtol=1e-12)
-        self.assertLess(np.maximum(steps[1:] / steps[:-1], steps[:-1] / steps[1:]).max(), 2.6)   # ungraded: 4
-        t = p.times(h)
-        durations = {"turn": t[p.na], "strike": t[p.r] - t[p.na], "follow": t[-1] - t[p.r]}
-        np.testing.assert_allclose(p.step_variables(durations), h, rtol=1e-12)
-        self.assertEqual(p._dt_ids((p.na - 1, p.na)), [p.idt(0), p.idt(1)])     # a ramp step moves with both
-        off = self.few_knots(self.bare(T.default_config()))
-        off["time"]["grading"] = {"into_strike": 0, "after_release": 0, "out_of_strike": 0}
-        np.testing.assert_array_equal(T.ThrowProblem(self.model, off).steps(h), h[p.seg])
+        dur = np.array([0.6, 0.2, 0.8])
+        steps = p.steps(dur)
+        for s in range(3):
+            self.assertAlmostEqual(steps[p.seg == s].sum(), dur[s], places=14)
+        turn = 0.6 / (3 + 7 / 9 + 5 / 9)                  # the even steps; then 1 - 2/9 and 1 - 4/9 of them
+        follow = 0.8 / (1 / 3 + 2 / 3 + 2)                # the fine step 1/3, the next 2/3, then even
+        np.testing.assert_allclose(steps, [turn] * 3 + [turn * 7 / 9, turn * 5 / 9] + [0.05] * 4
+                                   + [follow / 3, follow * 2 / 3, follow, follow], rtol=1e-12)
+        np.testing.assert_allclose(p.steps(dur * [1.5, 1.0, 1.0]), np.where(p.seg == 0, 1.5, 1.0) * steps, rtol=1e-14)
+        self.assertEqual(p._dur_ids((p.na - 1, p.na)), [p.idur(0), p.idur(1)])     # a knot between two phases
+        self.assertEqual(p._dur_ids((p.na + 1,)), [p.idur(1)])
+        time = p.cfg["time"]
+        for s, name in enumerate(T.SEGMENTS):
+            lo, hi = time["durations_s"][name]
+            reach = 1e-3 * time["max_step_ms"][name] / p.C[p.seg == s, s].max()
+            self.assertAlmostEqual(p.lb[p.idur(s)] * p.time_unit, lo, places=12)
+            self.assertAlmostEqual(p.ub[p.idur(s)] * p.time_unit, min(hi, reach), places=12)
+        short = self.few_knots(self.bare(T.default_config()))
+        short["time"]["max_step_ms"]["turn"] = 35.0       # 5 turn steps of at most 35 ms: under its 0.25 s floor
+        with self.assertRaises(ValueError):
+            T.ThrowProblem(self.model, short)
 
     def test_cradle_holds_the_shot_at_rest(self):
         walls = self.cradle["walls"]
@@ -79,9 +90,9 @@ class ThrowOptimizationTests(unittest.TestCase):
         """Torques from a knot's residual, with the floor forces and the shot's push-back applied as
         Cartesian forces by MuJoCo itself (mj_applyFT), reproduce the knot's acceleration."""
         p, tm = self.problem, self.model
-        X, Tq, F, L, hold, dt = p.unpack(self.z)
+        X, Tq, F, L, hold, dur = p.unpack(self.z)
         k = 2
-        dtl, dtr, _, _ = p.knot_dt(k, dt)
+        dtl, dtr, _, _ = p.knot_dt(k, dur)
         q, v, a = p._motion(X[k - 1], X[k], X[k + 1], dtl, dtr)
         base = tm.inverse(q, v, a)
         held = tm.d.qfrc_inverse.copy()         # the plan treats the fingers as rigid: hold them
@@ -108,7 +119,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows, cols), p.jacobian(self.z))
         rng = np.random.default_rng(1)
-        sample = np.unique(np.r_[rng.choice(p.n, 120, replace=False), p.off["dt"] + np.arange(3)])
+        sample = np.unique(np.r_[rng.choice(p.n, 120, replace=False), p.off["dur"] + np.arange(3)])
         clear_rows = np.zeros(p.m_rows, dtype=bool)
         for b in p.blocks:
             if b["kind"] == "clear":
@@ -128,13 +139,13 @@ class ThrowOptimizationTests(unittest.TestCase):
         p = self.problem
         X, Tq, F, _, _, _ = p.unpack(self.z)
         w = p.cfg["objective"]
-        rate = sum(w["torque_rate"] * np.sum((Tq[k] - Tq[k - 1]) ** 2) + w["force_rate"] * np.sum((F[k] - F[k - 1]) ** 2)
-                   for k in range(1, p.N) if k != p.r)
+        rate = sum((w["torque_rate"] * np.sum((Tq[k] - Tq[k - 1]) ** 2) + w["force_rate"] * np.sum((F[k] - F[k - 1]) ** 2))
+                   / p.ds[k - 1] for k in range(1, p.N) if k != p.r)       # per unit of its phase's progress
         self.assertAlmostEqual(p.objective_terms(self.z)["rate"], rate, places=12)
         grad = p.gradient(self.z)
         rng = np.random.default_rng(2)
         release = np.r_[p.itau(p.r - 1)[::9], p.itau(p.r)[::9], p.iforce(p.r - 1)[2::9], p.iforce(p.r)[2::9]]
-        for c in np.r_[rng.choice(p.n, 40, replace=False), p.off["dt"] + np.arange(3), p._release_columns()[:8], release]:
+        for c in np.r_[rng.choice(p.n, 40, replace=False), p.off["dur"] + np.arange(3), p._release_columns()[:8], release]:
             zp, zm = self.z.copy(), self.z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -143,8 +154,8 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     def test_release_flight_matches_ballistics(self):
         p = self.problem
-        X, _, _, _, _, dt = p.unpack(self.z)
-        rel = p.release(X, dt)
+        X, _, _, _, _, dur = p.unpack(self.z)
+        rel = p.release(X, dur)
         pred = BallisticPlanner(self.model.g, self.model.shot_radius).predict_landing(rel["pos"], rel["vel"])
         np.testing.assert_allclose(rel["land"], pred.predicted_landing_xy_m, atol=1e-9)
         self.assertAlmostEqual(rel["distance"], pred.predicted_origin_distance_m - self.model.circle_r, places=9)
@@ -200,34 +211,35 @@ class ThrowOptimizationTests(unittest.TestCase):
     @staticmethod
     def with_target(config, distance):
         config["objective"].update(kind="target_distance", target_distance_m=distance, torque_integral=1.0,
-                                   time_cost=0.1)
+                                   time_to_release=0.2, recovery_time=0.07)
         return config
 
     def test_a_target_distance(self):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
-        bounded by the target; the effort over time and the cost of time join the objective. Both
-        derivatives match finite differences."""
+        bounded by the target; the effort over time and the price of time (alpha until the release,
+        beta after it) join the objective. Both derivatives match finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
         self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
         z = self.z
-        X, Tq, _, _, _, dt = p.unpack(z)
+        X, Tq, _, _, _, dur = p.unpack(z)
         block = next(b for b in p.blocks if b["kind"] == "release")
         default = next(b for b in self.problem.blocks if b["kind"] == "release")
         self.assertEqual(block["size"], default["size"] + 1)
         row = block["start"] + block["size"] - 1
         self.assertEqual((p.cl[row], p.cu[row]), (1.99, 2.01))
-        self.assertEqual(p.constraints(z)[row], p.release(X, dt)["distance"])
+        self.assertEqual(p.constraints(z)[row], p.release(X, dur)["distance"])
         terms = p.objective_terms(z)
-        self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dt) * np.sum(Tq ** 2, axis=1))), places=12)
-        self.assertAlmostEqual(terms["time_cost"], 0.1 * p.times(dt)[-1], places=12)
-        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral", "time_cost")),
+        self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dur) * np.sum(Tq ** 2, axis=1))), places=12)
+        t = p.times(dur)
+        self.assertAlmostEqual(terms["time"], 0.2 * t[p.r] + 0.07 * (t[-1] - t[p.r]), places=12)
+        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral", "time")),
                                places=12)
         rows, cols = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows, cols), p.jacobian(z))
         release_cols = p._release_columns()[:2 * T.NX + 1]
-        for c in release_cols[::7].tolist() + [p.idt(1)]:
+        for c in release_cols[::7].tolist() + [p.idur(1)]:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -236,7 +248,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         grad = p.gradient(z)
         rng = np.random.default_rng(3)
         taus = p.off["tau"] + rng.choice(p.N * T.BODY, 20, replace=False)
-        for c in np.r_[taus, p.off["dt"] + np.arange(3), release_cols[::11]]:
+        for c in np.r_[taus, p.off["dur"] + np.arange(3), release_cols[::11]]:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -342,12 +354,13 @@ class ThrowOptimizationTests(unittest.TestCase):
             inside = -(p.sup_local[mine, :2] @ edges[:, :2].T + edges[:, 2])
             np.testing.assert_allclose(inside.min(axis=1), 0.025, atol=1e-9)    # each vertex on a shrunk edge
         z = T.initial_guess(p)
-        X, _, _, _, _, dt = p.unpack(z)
+        X, _, _, _, _, dur = p.unpack(z)
         KT = p._kinematic_terms(X, False)
         com = lambda k: tm.fk(X[k], com=True).subtree_com[tm.pelvis].copy()
         c = com(N - 1)
-        p_cap, _, _ = p.capture_point(N - 1, KT, dt)
-        np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / (2 * dt[2]) * np.sqrt(c[2] / tm.g), atol=1e-12)
+        p_cap, _, _ = p.capture_point(N - 1, KT, dur)
+        span = p.steps(dur)[N - 2] + p.steps(dur)[N - 1]
+        np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / span * np.sqrt(c[2] / tm.g), atol=1e-12)
         rows_, cols_ = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
@@ -356,7 +369,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             if b["kind"] in ("capture", "vel", "feet") and b["k"] >= N - 4:
                 checked[b["start"]:b["start"] + b["size"]] = True
         for col in np.r_[p.ix(N - 4)[[0, 9]], p.ix(N - 3)[[1, 4, 20]], p.ix(N - 1)[[2, 3, 12]], p.ix(N)[[0, 5, 30]],
-                         p.idt(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:
+                         p.idur(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:
             zp, zm = z.copy(), z.copy()
             zp[col] += 1e-6
             zm[col] -= 1e-6
@@ -382,7 +395,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         about |step| - s_0 in m near the floor; a point under it may not move. Null builds no such rows."""
         p, tm = self.problem, self.model
         self.assertEqual(p.lift, (0.003, 3.0))
-        X, Tq, F, L, hold, dt = p.unpack(self.z)
+        X, Tq, F, L, hold, dur = p.unpack(self.z)
         KT = p._kinematic_terms(X, False)
         k, c = 2, 1                                     # a point of the left foot, the step into knot 2
         row = p._feet_columns(k)[2].index(("lift", c))

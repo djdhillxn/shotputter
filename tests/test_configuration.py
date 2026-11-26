@@ -161,7 +161,7 @@ class YamlConfigTests(unittest.TestCase):
     def test_numbers_are_numbers(self):
         config = configuration.load_optimization()
         self.assertIsInstance(config["objective"]["torque_rate"], float)
-        self.assertEqual(config["time"]["knots"], {"turn": 26, "strike": 20, "follow": 52})
+        self.assertEqual(config["time"]["knots"], {"turn": 32, "strike": 20, "follow": 40})
         self.assertIsInstance(config["time"]["knots"]["turn"], int)
         self.assertEqual(config["solver"]["ipopt"]["sb"], "yes")
         plain = self.write("plain.yaml", "a: 1e-3\nb: -3E5\nc: 2\nd: 1.5\n")
