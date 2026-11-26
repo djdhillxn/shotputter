@@ -19,17 +19,17 @@ the others as the config lists them.
               tau_k  = 27 joint torques                                          (k < N)
               f_kc   = floor force at sole point c (feet.points, 7 per foot)      (k < N)
               lam_ki = push of cradle wall i on the shot (palm, thumb, fingers)   (k < r)
-              T_1..3 = the duration of each phase (its steps: dt_k = T_p ds_k, ds_k the share of
+              T_1..3 = the duration of each phase (its steps: dt_k = rho_k T_p, rho_k the share of
                        its phase that step k takes), a static hold (tau, f, lam) at x_0 and a static
                        end stance (tau, f) at x_N
               b_kv   = weight of support vertex v in the capture point (finish.capture_knots)
 
   minimize    -D + s sum_a |x_ka - xhat_a|^2_Wa + w_E sum_k dt_k |tau_k/tau_max|^2
-              + alpha (T_turn + T_strike) + beta T_follow
-              + sum_{k != r} (w_dtau |d(tau/tau_max)_k|^2 + w_df |d(f/mg)_k|^2) / ds_k
+              + w_rel (T_turn + T_strike) + w_rec T_follow
+              + sum_{k != r} (w_dtau |d(tau/tau_max)_k|^2 + w_df |d(f/mg)_k|^2) / rho_k-1
               D = |p_land| - R (distance past the rim); the release state is the shot at knot r,
-              free from half a step before it: (p_r - p_r-1)/dt + g dt/2. alpha prices the time
-              until the release, beta the recovery after it (the shot's flight costs nothing). The
+              free from half a step before it: (p_r - p_r-1)/dt + g dt/2. w_rel prices the time
+              until the release, w_rec the recovery after it (the shot's flight costs nothing). The
               rates (d_k: from knot k - 1 to k) are per unit of each phase's progress, so neither the
               knot count nor the phase's length changes what they measure, and skip the release step,
               where the arm's load drops at once. That is objective.kind max_distance;
@@ -334,7 +334,7 @@ class ThrowProblem:
         self.r = self.na + self.nb
         self.seg = np.repeat([0, 1, 2], [self.na, self.nb, self.nf])     # phase of each interval
         self.C = self._grid(config["time"]["fine"])                      # each interval's share of its phase
-        self.ds = self.C[np.arange(self.N), self.seg]                    # that share, ds_k
+        self.ds = self.C[np.arange(self.N), self.seg]                    # that share, rho_k
         self.nw = len(model.normals)
         self.nc, self.per_foot = model.nc, model.per_foot
         self.n_sep = min(config["release"]["separation_knots"], self.nf)
@@ -369,8 +369,8 @@ class ThrowProblem:
         self.tan_sector = math.tan(math.radians(config["rules"]["sector_half_angle_deg"]))
         self.kind = config["objective"]["kind"]
         self.w_integral = config["objective"]["torque_integral"]
-        self.w_release = config["objective"]["time_to_release"]        # [alpha] per s of T_turn + T_strike
-        self.w_recovery = config["objective"]["recovery_time"]         # [beta]  per s of T_follow
+        self.w_release = config["objective"]["time_to_release"]        # [w_rel] per s of T_turn + T_strike
+        self.w_recovery = config["objective"]["recovery_time"]         # [w_rec] per s of T_follow
         self.shot_at_neck = config["rules"]["shot_at_neck_m"]   # null: the put rule from the start keyframe
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
         at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
@@ -1359,7 +1359,7 @@ class ThrowProblem:
             squares = np.sum(T ** 2, axis=1)
             grad[self.off["dur"]:self.off["dur"] + 3] += self.w_integral * (self.C.T @ squares) * self.time_unit
         grad[self.off["dur"]:self.off["dur"] + 3] += (np.array([self.w_release, self.w_release, self.w_recovery])
-                                                      * self.time_unit)      # alpha (T_turn + T_strike) + beta T_follow
+                                                      * self.time_unit)      # w_rel (T_turn + T_strike) + w_rec T_follow
         grad[it0:it0 + self.N * BODY] += gT.ravel()
         dF = self._changes(F) * per[:, None, None]
         gF = np.zeros_like(F)

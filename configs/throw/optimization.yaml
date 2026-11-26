@@ -94,7 +94,7 @@ time:
   # The equations of motion hold only at the knots, so no step may grow longer than this: the knots
   # reach that far (with the grid below: the turn up to about 1.05 s, the strike 0.36 s, the follow
   # 1.14 s). A phase that wants longer needs more knots.
-  max_step_ms:
+  max_step_ms:                     # [dt_max] per phase
     turn: 35.0
     strike: 18.0
     follow: 40.0
@@ -103,10 +103,10 @@ time:
   # after it, where physics used to leave the plan (the arm brakes, the free foot lands), are seen
   # finely. Each phase's steps still scale with its own duration only.
   fine:
-    ratio: 3.5                     # the fine steps are this many times shorter than the phase's others
-    into_strike: 6                 # the turn's last 6 steps shrink toward them
-    after_release: 12              # the follow's first 12 steps are fine
-    out_of_strike: 8               # and the next 8 grow back
+    ratio: 3.5                     # [kappa_fine] the fine steps are this many times shorter than the phase's others
+    into_strike: 6                 # [n_in] the turn's last 6 steps shrink toward them
+    after_release: 12              # [n_keep] the follow's first 12 steps are fine
+    out_of_strike: 8               # [n_out] and the next 8 grow back
 
 limits:
   joint_margin_rad: 0.02           # [delta_q] every joint stays this far inside its URDF range
@@ -230,17 +230,18 @@ objective:
   # The price of time, in m of throw per s: what waiting costs. Nothing else in the objective does
   # (the rates even favour slow motion), so without a price the bounds would decide how long the
   # phases last (the value of time: Berret & Jean 2016, J. Neurosci. 36).
-  time_to_release: 0.1             # [alpha]  per s from the start to the release (T_turn + T_strike):
+  time_to_release: 0.1             # [w_rel]  per s from the start to the release (T_turn + T_strike):
                                    #          a wait before the put must buy 1 cm of throw per 0.1 s
-  recovery_time: 0.05              # [beta]   per s from the release until at rest (T_follow): recover
+  recovery_time: 0.05              # [w_rec]  per s from the release until at rest (T_follow): recover
                                    #          promptly (the capture rows and the still end stance keep
                                    #          it safe; the shot's flight costs nothing)
-  # The rates are per unit of each phase's progress s (0 to 1): the integral of |d/ds|^2, so neither
-  # the number of knots nor the length of a phase changes what they measure (per knot step, as before
-  # 2026-11-26, more knots meant less smoothing). Both skip the release step: there the arm's load
-  # drops at once. They score the plans solved before then as their old weights (1e-2, 0.2) did.
-  torque_rate: 2.8e-4              # [w_dtau] sum over knot steps of |change of tau / tau_max|^2 / ds
-  force_rate: 7.8e-3               # [w_df]   sum over knot steps of |change of f / total weight|^2 / ds
+  # The rates are per unit of each phase's progress: each change is divided by its step's share rho_k
+  # of the phase, so neither the number of knots nor the length of a phase changes what they measure
+  # (per knot step, as before 2026-11-26, more knots meant less smoothing). Both skip the release
+  # step: there the arm's load drops at once. They score the plans solved before then as their old
+  # weights (1e-2, 0.2) did.
+  torque_rate: 2.8e-4              # [w_dtau] sum over knot steps of |change of tau / tau_max|^2 / rho_k
+  force_rate: 7.8e-3               # [w_df]   sum over knot steps of |change of f / total weight|^2 / rho_k
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
@@ -289,13 +290,13 @@ initial_guess:
     - {turn: 0.6, strike: 0.3, follow: 1.1}
     - {turn: 0.45, strike: 0.24, follow: 1.0}
     - {turn: 0.75, strike: 0.34, follow: 1.0}
-  follow_decay_s: 0.08             # [T] time constant of the coasting after release
+  follow_decay_s: 0.08             # time constant of the coasting after release (no end keyframe)
   touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
 
 selection:
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
                                    # is below this
-  max_between_knots_error: 0.25    # and as trusted when its equations of motion between the knots are
+  max_between_knots_error: 0.25    # [eps_knot] and as trusted when its equations of motion between the knots are
                                    # off by less than this share of a motor's limit (or of the weight,
                                    # on the pelvis): summary.json's between_knots. The best start is the
                                    # feasible, trusted one with the lowest objective
