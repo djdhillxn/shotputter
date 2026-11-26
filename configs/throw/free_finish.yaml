@@ -1,0 +1,3 @@
+extends: optimization.yaml
+solver:
+  warm_start: {mu_max: 1.0e-3}

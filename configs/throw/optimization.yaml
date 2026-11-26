@@ -51,7 +51,7 @@ keyframes:
   #                      not on where in the circle the robot stands or which way it faces (pelvis
   #                      x, y and yaw): the solver chooses those. The default is pulled.
   # Every keyframe weighs the same: the start and the end are held by constraints (x_0 and x_N are
-  # static stances, and finish: below), not by a stronger pull. All are placement free, so the rules
+  # still stances, see finish: below), not by a stronger pull. All are placement free, so the rules
   # (circle, sector) decide where the robot stands and faces; the files' foot spots only seed the
   # initial guess. The end keyframe is a plain upright stance on two feet.
   - file: configs/experiments/the_pilot.json
@@ -135,31 +135,26 @@ feet:
                                    # weight at every knot: no hops or launches (the simulator's soft
                                    # feet cannot reproduce abrupt load swings)
   cop_margin_m:                    # each loaded foot's centre of pressure stays this far inside the
-    still: 0.015                   # [delta_s] outline of its points, from every edge but the front
-                                   # one (a stance on the tip edge passes)
-    moving: 0.01                   # [delta_m]
-  max_point_force:                 # bounds on each point's force, in units of the total weight [mg]
-    horizontal: 2.0
-    vertical: 3.0
-  lift_to_move:                    # a foot that carries no weight lifts before it moves: between two
-                                   # knots each of its points moves sideways at most s_0 + k_lift z (z
-                                   # its mean height over the step). Without it a swinging foot skims
-                                   # the floor at no load, and in the simulator the floor catches it.
-                                   # null: off (runs before 2026-11-13)
-    slide_m: 0.003                 # [s_0] per step, on the floor
+                                   # outline of its points:
+    still: 0.025                   # [delta_s] in the still stances x_0 and x_N, from every edge (the
+                                   # sole is 81 mm wide: the middle 31 mm)
+    moving: 0.01                   # [delta_m] at every knot, from every edge but the front one (a
+                                   # foot may stand on its tip edge)
+  lift_to_move:                    # a foot lifts to move and sets down from above: between two knots
+                                   # every sole point moves sideways at most s_0 + k_lift z (z its mean
+                                   # height over the step), whatever it carries. Without it a swinging
+                                   # foot skims the floor at no load and lands sliding, which the
+                                   # simulator cannot follow: every plan that did so fell. null: off
+    slide_m: 0.003                 # [s_0] per step, on the floor (> 0)
     per_height: 3.0                # [k_lift] per m of height: 2 cm up, 6 cm a step
-    exempt_share: 0.05             # [kappa_lift] a foot carrying this share of the weight may pivot
-                                   # on the floor (its loaded points still may not slip)
 
 hand:
   # The shot rides in a cradle of hand surfaces, measured from the start keyframe's physical hold:
   # each hand body touching the settled shot is a wall [n_i] that can only push, along its measured
   # direction. The palm is rigid; a finger pushes at most what its 1 N m joints resist.
   settle_s: 0.6                    # the hold is simulated this long before the walls are read
-  finger_strength_fraction: 0.5    # [kappa_f] share of that finger push the plan may use
-  min_palm_force_n: 15.0           # [lambda_min] the palm keeps pressing the shot until release
-  max_wall_force_shot_weights: 20.0   # cap on any wall's push (the palm's too), in shot weights:
-                                      # [lambda_max_i = min(kappa_f Lambda_i, 20 m_s g)]
+  finger_strength_fraction: 0.5    # [kappa_f] share of that finger push the plan may use:
+                                   # [lambda_max_i = kappa_f Lambda_i]
 
 rules:
   # The rules of the event (World Athletics), and safety margins on them.
@@ -187,28 +182,12 @@ release:
   separation_knots: 8              # [n_sep] after release, the hand moves away from the flying
                                    # shot at this many knots (about 0.1 s at the strike step)
 
-start:
-  # The plan begins at rest in a static stance [x_0], holding the shot (with its own torques, floor
-  # forces and cradle pushes).
-  feet_flat: true                  # both soles flat on the floor at x_0 (three points of each held at
-                                   # z = 0, so all of them): any point that carries load touches the
-                                   # floor (false: z >= 0 only; points 1-3 mm up then carried 6-26 N each)
-
 finish:
-  # The plan ends standing still: the end stance [x_N] is a static stance (with its own torques and
-  # floor forces), and the motion arrives in it at rest on two flat feet. null turns an option off.
-  max_com_speed_m_s: 0.1           # [v_end] horizontal centre-of-mass speed over the last steps
-  max_speed:                       # [qdot_end] each coordinate's speed over the last steps
-    pelvis_m_s: 0.05               #   pelvis x, y, z
-    pelvis_rad_s: 0.1              #   pelvis yaw, pitch, roll
-    joints_rad_s: 0.1              #   every body joint (never above its URDF speed)
-  max_sole_height_m: 0.002         # [z_end] every sole point at most this high at x_N: both feet flat
-  cop_margin_m: 0.025              # [delta_end] each loaded foot's centre of pressure this far inside
-                                   # its sole at x_N, from every edge (the sole is 81 mm wide: the
-                                   # middle 31 mm); null: delta_s, from every edge but the front one
-  rest_knots: 6                    # [N_rest] max_com_speed_m_s, max_speed and max_sole_height_m hold
-                                   # over the last this many knots: the plan stands still that long
-                                   # (0.24 s at 40 ms) before it ends
+  # The plan ends as it starts, standing still: x_0 and x_N are still stances, each with its own
+  # torques and floor forces (x_0 also with its cradle pushes, holding the shot), on both soles flat
+  # on the floor (three points of each at z = 0, so all of them), each loaded foot's centre of
+  # pressure feet.cop_margin_m.still inside its sole, within feet.still_friction. The plan leaves
+  # x_0 at rest (v_0 = 0) and arrives in x_N at rest (x_N = x_N-1).
   # Being at rest at the end is not enough: the robot must be able to stop at any moment after the
   # release. Over the last capture_knots knots its capture point [p_cap = c + cdot sqrt(z_c / g)]
   # (the CoM c plus its velocity times sqrt(CoM height / g): where the CoM would come to rest) stays
@@ -239,8 +218,14 @@ objective:
   torque_integral: 0.0             # [w_E]    sum over knots of dt_k sum_j (tau_j / tau_max_j)^2: the
                                    #          effort over time, in s (Kim's eq. 24 with each motor's
                                    #          torque as a share of its limit)
-  torque_rate: 1.0e-2              # [w_dtau] sum over knots of |change of tau / tau_max|^2
-  force_rate: 0.2                  # [w_df]   sum over knots of |change of f / total weight|^2
+  time_cost: 0.0                   # [w_t]    the plan's duration t_N (the sum of its time steps), in s:
+                                   #          each second costs w_t m of throw. The rates and the effort
+                                   #          favour slow motion, so at 0 the step bounds set how long
+                                   #          the turn and the follow-through last (the value of time:
+                                   #          Berret & Jean 2016, J. Neurosci. 36)
+  torque_rate: 1.0e-2              # [w_dtau] sum over knot steps of |change of tau / tau_max|^2
+  force_rate: 0.2                  # [w_df]   sum over knot steps of |change of f / total weight|^2
+                                   # (both skip the release step: there the arm's load drops at once)
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
@@ -267,7 +252,9 @@ solver:
     warm_start_init_point: "yes"
     warm_start_bound_push: 1.0e-6
     warm_start_mult_bound_push: 1.0e-6
-    mu_init: 1.0e-4
+    mu_max: 1.0e-3                 # caps the barrier parameter: uncapped, the adaptive strategy
+                                   # pushed it up to 1e3 after the warm start and lost the previous
+                                   # round's plan (mu_init works only with mu_strategy: monotone)
   log_print_level: 5               # detail of RUN_DIR/start_XX/ipopt.roundN.txt
 
 numerics:
@@ -334,11 +321,11 @@ playback:
 
   finish:
     # How the robot comes to rest once the plan ends: whole-body balance (the tsid settings below)
-    # moves the robot into the end stance solved again for where its feet actually are (StanceSolver:
-    # both feet flat on their spots, the plan's last upper body, the CoM over left_share), easing in
-    # over ease_s, and holds it. Joint angles alone cannot stand: on feet a few cm off the plan's,
-    # the plan's last angles put the robot on the edges of its feet.
-    before_end_s: 0.0                # take over this long before the plan ends (in its at-rest knots)
+    # moves the robot into the end stance solved again for where its feet actually are (solve_stance
+    # in src/stance.py: both feet flat on their spots, the plan's last upper body, the CoM over
+    # left_share), easing in over ease_s, and holds it. Joint angles alone cannot stand: on feet a few
+    # cm off the plan's, the plan's last angles put the robot on the edges of its feet.
+    before_end_s: 0.0                # take over this long before the plan ends
     ease_s: 1.0                      # move into the re-solved stance over this long
     left_share: 0.5                  # share of the weight on the left foot in that stance
     max_trunk_tilt_deg: 15.0         # pelvis and torso within this of upright in it

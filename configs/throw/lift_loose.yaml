@@ -1,0 +1,3 @@
+extends: optimization.yaml
+feet:
+  lift_to_move: {slide_m: 0.01, per_height: 5.0}

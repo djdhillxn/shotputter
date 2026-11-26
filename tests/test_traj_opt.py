@@ -199,13 +199,14 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def with_target(config, distance):
-        config["objective"].update(kind="target_distance", target_distance_m=distance, torque_integral=1.0)
+        config["objective"].update(kind="target_distance", target_distance_m=distance, torque_integral=1.0,
+                                   time_cost=0.1)
         return config
 
     def test_a_target_distance(self):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
-        bounded by the target; the effort over time joins the objective. Both derivatives match
-        finite differences."""
+        bounded by the target; the effort over time and the cost of time join the objective. Both
+        derivatives match finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
         self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
@@ -219,7 +220,9 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertEqual(p.constraints(z)[row], p.release(X, dt)["distance"])
         terms = p.objective_terms(z)
         self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dt) * np.sum(Tq ** 2, axis=1))), places=12)
-        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral")), places=12)
+        self.assertAlmostEqual(terms["time_cost"], 0.1 * p.times(dt)[-1], places=12)
+        self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral", "time_cost")),
+                               places=12)
         rows, cols = p.jacobianstructure()
         dense = np.zeros((p.m_rows, p.n))
         np.add.at(dense, (rows, cols), p.jacobian(z))

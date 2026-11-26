@@ -347,6 +347,7 @@ class ThrowProblem:
         self.tan_sector = math.tan(math.radians(config["rules"]["sector_half_angle_deg"]))
         self.kind = config["objective"]["kind"]
         self.w_integral = config["objective"]["torque_integral"]
+        self.w_time = config["objective"]["time_cost"]
         self.shot_at_neck = config["rules"]["shot_at_neck_m"]   # null: the put rule from the start keyframe
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
         at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
@@ -1284,10 +1285,11 @@ class ThrowProblem:
         rate = (w["torque_rate"] * float(np.sum(self._changes(T) ** 2))
                 + w["force_rate"] * float(np.sum(self._changes(F) ** 2)))
         integral = self.w_integral * self.torque_integral(T, dt)
+        time_cost = self.w_time * float(np.sum(self.steps(dt)))       # w_t t_N: the plan's duration
         dist = self.release(X, dt)["distance"]
         reach = -dist if self.kind == "max_distance" else 0.0    # a target is a constraint instead
-        return {"distance": dist, "prior": prior, "rate": rate, "torque_integral": integral,
-                "total": reach + prior + rate + integral}
+        return {"distance": dist, "prior": prior, "rate": rate, "torque_integral": integral, "time_cost": time_cost,
+                "total": reach + prior + rate + integral + time_cost}
 
     def _changes(self, A):
         """A_k - A_k-1 over the knot steps the rates sum (the torques or the floor forces, k < N): every
@@ -1318,6 +1320,8 @@ class ThrowProblem:
             gT += 2 * self.w_integral * self.steps(dt)[:, None] * T
             squares = np.sum(T ** 2, axis=1)
             grad[self.off["dt"]:self.off["dt"] + 3] += self.w_integral * (self.C.T @ squares) * self.dt_unit
+        if self.w_time:                             # t_N = sum_i C_i . h: each variable's share of the steps
+            grad[self.off["dt"]:self.off["dt"] + 3] += self.w_time * self.C.sum(axis=0) * self.dt_unit
         grad[it0:it0 + self.N * BODY] += gT.ravel()
         dF = self._changes(F)
         gF = np.zeros_like(F)
@@ -1587,6 +1591,50 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     return z, info, history
 
 
+def resolution(problem, z):
+    """How well the knots resolve a solution, by segment.
+
+    steps_at_bounds: the step variables at a bound of time.step_bounds_ms; there the bound, not the
+    objective, sets the segment's duration.
+    torque_error_rms / _max, pelvis_error_max: the truncation error of the equations of motion. A
+    knot's acceleration is the central difference over its neighbours, a_h; over the knots two away,
+    a_2h, the error is four times as large for a smooth motion, so a_h is off by about
+    (a_2h - a_h) / 3 (Richardson). Through the mass matrix that is a force error in the solve's own
+    row units: share of each motor's limit, and of the weight on the pelvis rows. The knots whose
+    stencils span the release are left out, as the arm's load drops at once there.
+    left_foot_cm, right_foot_cm, hand_cm: the farthest a sole point of each foot, and the shot point
+    in the right hand, moves in one step.
+    one_leg_s: how long one foot carries the robot alone (the other under 20 N)."""
+    tm, N, r, pf = problem.tm, problem.N, problem.r, problem.per_foot
+    X, T, F, L, hold, dt = problem.unpack(z)
+    steps = problem.steps(dt)
+    bounds = problem.cfg["time"]["step_bounds_ms"]
+    report = {"steps_at_bounds": {name: f"{side} {b:g} ms" for name, h in zip(SEGMENTS, dt * 1e3)
+                                  for side, b in zip(("min", "max"), bounds[name]) if abs(h - b) <= 0.005 * b}}
+    q = [tm.qpos(x) for x in X]
+    errors = [[] for _ in SEGMENTS]           # per knot: the pelvis rows' largest, then each joint row's
+    for k in range(2, N - 1):
+        if abs(k - r) > 1:
+            v, a = problem._rates(q[k - 1], q[k], q[k + 1], steps[k - 1], steps[k])
+            a2 = problem._rates(q[k - 2], q[k], q[k + 2], steps[k - 2] + steps[k - 1], steps[k] + steps[k + 1])[1]
+            tm.inverse(q[k], v, a)                    # puts the knot in tm.d for its mass matrix
+            force = problem._mass_matrix() @ (a2 - a) / 3.0
+            errors[problem.seg[k]].append(np.r_[np.abs(force[:6]).max() / tm.weight, np.abs(force[6:]) / tm.tau_max])
+    move = lambda P: np.linalg.norm(np.diff(P, axis=0), axis=-1) * 100       # cm, per knot interval
+    soles = move(np.array([tm.corners(tm.fk(x)) for x in X]))
+    travel = {"left_foot_cm": soles[:, :pf].max(axis=1), "right_foot_cm": soles[:, pf:].max(axis=1),
+              "hand_cm": move(np.array([tm.shot_point(tm.fk(x)) for x in X]))}
+    one_leg = (F[:, :, 2].reshape(N, 2, pf).sum(axis=2) * tm.weight > 20.0).sum(axis=1) == 1
+    for s, name in enumerate(SEGMENTS):
+        e, mine = np.array(errors[s]), problem.seg == s
+        report[name] = {**({"torque_error_rms": round(float(np.sqrt(np.mean(e[:, 1:] ** 2))), 4),
+                            "torque_error_max": round(float(e[:, 1:].max()), 4),
+                            "pelvis_error_max": round(float(e[:, 0].max()), 4)} if len(e) else {}),
+                        **{key: round(float(v[mine].max()), 1) for key, v in travel.items()},
+                        "one_leg_s": round(float(steps[mine & one_leg].sum()), 3)}
+    return report
+
+
 def summarize(problem, z):
     """Plain report of a solution: timing, release, landing, limits, feet and hand usage."""
     tm = problem.tm
@@ -1627,6 +1675,7 @@ def summarize(problem, z):
                         "follow": round(float(t[-1] - t[problem.r]), 4), "release_time_s": round(float(t[problem.r]), 4)},
         "steps_ms": {**{name: round(1000 * float(h), 2) for name, h in zip(SEGMENTS, dt)},   # the step variables
                      "largest_neighbour_ratio": round(float(np.max(np.maximum(steps[1:] / steps[:-1], steps[:-1] / steps[1:]))), 2)},
+        "resolution": resolution(problem, z),
         "release": {"pos_m": np.round(rel["pos"], 3).tolist(), "vel_m_s": np.round(vel, 3).tolist(),
                     "speed_m_s": round(float(np.linalg.norm(vel)), 3),
                     "elevation_deg": round(elevation_deg(vel), 1),
