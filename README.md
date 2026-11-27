@@ -253,8 +253,8 @@ variables   x_k    pelvis position and yaw/pitch/roll + 27 body joint angles, at
             T_1..3 how long each phase lasts: turn (to keyframe 2), strike (to release) and
                    follow-through (to rest); each phase's knots sit at fixed fractions of it
 
-minimize    -(distance past the rim) + w * |x - keyframes|^2 (shrinking round by round)
-            + w_rel (time to the release) + w_rec (time to recover) + small torque and force rate terms
+minimize    -(distance past the rim) + w_kf * |x - keyframes|^2 (shrinking round by round)
+            + w_T * (total duration) + w_u * (normalized torque and force rate terms)
 
 subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]   (MuJoCo mj_inverse)
             m_shot (p_shot'' - g) = F_hand = sum lam_i n_i,  0 <= lam_i <= a finger's strength
@@ -262,12 +262,12 @@ subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]  
                              no sliding while loaded, lifted to move  (flat, toe, pivot or lifted)
             the floor carries 0.8-1.3 x the weight at every knot (no hops, no launches), and each
             loaded foot's centre of pressure stays inside its sole
-            |tau| <= 60-85% of each motor's limit (the rest is headroom for feedback in the simulator),
+            |tau| <= 60-80% of each motor's limit (the rest is headroom for feedback in the simulator),
             URDF joint speeds, joint ranges, self-collision
             put from the shoulder (the shot starts at the neck, never drops below it, never goes
             behind the shoulders), feet inside the circle, landing inside the sector
-            after the release the capture point stays inside the feet (the robot can always stop) and
-            both feet carry load; the throw starts and ends in a still stance on two flat feet
+            after the release both feet share load and the capture point stays inside the feet;
+            the throw starts (x_0 = x_1) and ends (x_{N-2} = x_{N-1} = x_N) at rest on two flat feet
 ```
 
 The hand's cradle is measured, not assumed: the pilot keyframe is held under physics, and each

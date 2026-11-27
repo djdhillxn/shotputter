@@ -196,7 +196,7 @@ BIG = 1e19                  # IPOPT's infinity
 
 BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
 NX = 6 + BODY             # pose coordinates: pelvis x, y, z, yaw, pitch, roll and the 27 joints
-CLEARANCE = {"robot_m": 0.005, "shot_m": 0.005, "horizon_m": 0.05}   # StanceModel's default clearances
+CLEARANCE = {"min_distance_m": 0.005, "horizon_m": 0.05}   # StanceModel's default clearances
 
 
 class StanceModel:
@@ -208,7 +208,7 @@ class StanceModel:
     floor and hand forces, and the rows of a stance held still (static_rows).
     model: the scene (copied); points: the sole contact points (Soles); template: the qpos the pose
     fills in (default qpos0); center: where the shot sits in the right wrist-yaw link's frame (default
-    the right hand site); clearance: {robot_m, shot_m, horizon_m} (CLEARANCE)."""
+    the right hand site); clearance: {min_distance_m, horizon_m} (CLEARANCE)."""
 
     def __init__(self, model, points=SOLE_POINTS, template=None, center=None, clearance=None):
         clearance = clearance or CLEARANCE
@@ -246,7 +246,8 @@ class StanceModel:
         self.nc, self.per_foot = self.soles.nc, self.soles.per_foot
         self.horizon = clearance["horizon_m"]
         self._dependencies()
-        self._collision_groups(clearance["robot_m"], clearance["shot_m"])
+        margin_m = clearance["min_distance_m"] if "min_distance_m" in clearance else clearance["robot_m"]
+        self._collision_groups(margin_m)
         self._diff = np.zeros(m.nv)
         self.torso = m.body("torso_link").id
 
@@ -289,7 +290,7 @@ class StanceModel:
         self.moves = [np.isin(np.arange(NX), chain)                      # the pose coordinates that move
                       for chain in (self.corner_x[0], self.corner_x[self.per_foot], self.hand_x)]  # each foot, the hand
 
-    def _collision_groups(self, robot_m, shot_m):
+    def _collision_groups(self, margin_m):
         m = self.m
         names = [m.body(i).name for i in range(m.nbody)]
         leg = lambda s: {f"{s}_{n}_link" for n in ("hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll")}
@@ -300,14 +301,13 @@ class StanceModel:
         geoms = lambda bodies: [g for g in colliding if names[m.geom_bodyid[g]] in bodies]
         hand = {names[b] for b in range(m.nbody) if descends(m, b, self.wrist)}
         robot = {names[b] for b in range(1, m.nbody) if m.body_rootid[b] == self.pelvis}
-        rc, sc = robot_m, shot_m
         groups = [
-            ("legs", geoms(leg("left")), geoms(leg("right")), rc),
-            ("right arm-trunk", geoms(arm("right", "R_")), geoms(trunk), rc),
-            ("left arm-trunk", geoms(arm("left", "L_")), geoms(trunk), rc),
-            ("arms", geoms(arm("left", "L_")), geoms(arm("right", "R_")), rc),
-            ("arms-legs", geoms(arm("left", "L_") | arm("right", "R_")), geoms(leg("left") | leg("right")), rc),
-            ("shot-body", [self.shot_geom], geoms(robot - hand), sc),
+            ("legs", geoms(leg("left")), geoms(leg("right")), margin_m),
+            ("right arm-trunk", geoms(arm("right", "R_")), geoms(trunk), margin_m),
+            ("left arm-trunk", geoms(arm("left", "L_")), geoms(trunk), margin_m),
+            ("arms", geoms(arm("left", "L_")), geoms(arm("right", "R_")), margin_m),
+            ("arms-legs", geoms(arm("left", "L_") | arm("right", "R_")), geoms(leg("left") | leg("right")), margin_m),
+            ("shot-body", [self.shot_geom], geoms(robot - hand), margin_m),
         ]
         pairs = lambda name, a, b, margin: (name, *(g.ravel() for g in np.meshgrid(np.array(a), np.array(b), indexing="ij")),
                                              margin)
@@ -491,7 +491,7 @@ class StanceModel:
     def pose_columns(self, x, v, a, forces, lam, h, push_world=None):
         """Derivative (33 x 33) of inverse dynamics plus contact terms (contact_terms) with respect
         to a knot's own pose at fixed v and a: the one finite difference left, central with
-        step h (numerics.finite_difference_step). Moving the whole robot changes neither, so the pelvis x, y,
+        step h. Moving the whole robot changes neither, so the pelvis x, y,
         z columns are zero; of the contact terms only the parts a coordinate moves are recomputed:
         a foot's point forces (N) as one wrench at its body, the cradle's push at the shot, each
         applied by MuJoCo (mj_applyFT)."""
@@ -526,46 +526,31 @@ class StanceModel:
         return out
 
     # ------------------------------------------------------------------ a still stance
-    def static_rows(self, x, tau, f, lam, kt, mu, margin, h, want_jac, push_world=None):
+    def static_rows(self, x, tau, f, kt, mu, margin, h, want_jac, push_world=None):
         """A pose x held still (v = a = 0) on flat soles, with torques tau (per tau_max) and sole-point
-        forces f (in units of the total weight); the shot in the cradle walls (lam: the trajectory
-        optimization's start), simply held (push_world = -m_s g) or not in the hand. Rows: equations of
-        motion (33), the shot's balance (3, walls only), friction (mu, one per sole point), the
-        centre-of-pressure rows margin (Soles.margin_rows). The caller holds the soles flat on the
-        floor (FLAT_POINTS at z = 0, so every sole point touches it and may push). kt: the pose's
-        kinematic terms (JPv, Jrw). The Jacobian's columns: x (33), tau (27), f (3 per point), lam
-        (with walls). Its rows for the equations of motion with respect to the pose are pose_columns'
-        (h: its step; v = a = 0 whatever the pose); the shot's balance turns with the hand."""
+        forces f (in units of the total weight); the shot simply held (push_world = -m_s g) or not in
+        the hand. Rows: equations of motion (33), friction (mu, one per sole point), the centre-of-
+        pressure rows margin (Soles.margin_rows). The caller holds the soles flat on the floor
+        (FLAT_POINTS at z = 0, so every sole point touches it and may push). kt: the pose's kinematic
+        terms (JPv). The Jacobian's columns: x (33), tau (27), f (3 per point)."""
         tm = self
         still = np.zeros(NX)
         base = self.inverse(tm.qpos(x), still, still)
-        term, parts = self.contact_terms(f, lam, push_world=push_world)
+        term, _ = self.contact_terms(f, push_world=push_world)
         main = self.scale(base + term, tau)
-        if lam is not None:
-            main = np.r_[main, (tm.shot_mass * (-tm.gravity) - parts["push"]) / tm.shot_weight]
         fz = f[:, 2]
         values = np.r_[main, f[:, 0] ** 2 + f[:, 1] ** 2 - (mu * fz) ** 2, margin @ fz]
         if not want_jac:
             return values, None
-        shot_rows = 3 if lam is not None else 0
-        nw = len(tm.normals) if lam is not None else 0
-        jac = np.zeros((len(values), NX + BODY + 3 * self.nc + nw))
+        jac = np.zeros((len(values), NX + BODY + 3 * self.nc))
         scale = np.r_[np.full(6, 1.0 / tm.weight), 1.0 / tm.tau_max]
-        jac[:NX, :NX] = scale[:, None] * self.pose_columns(x, still, still, f * tm.weight, lam, h, push_world)
-        if lam is not None:
-            jac[NX:NX + 3, :NX] = skew(parts["push"]) @ kt["Jrw"] / tm.shot_weight
+        jac[:NX, :NX] = scale[:, None] * self.pose_columns(x, still, still, f * tm.weight, None, h, push_world)
         jac[6:NX, NX:NX + BODY] = -np.eye(BODY)
         fo = NX + BODY
         for c in range(self.nc):
             jac[:NX, fo + 3 * c:fo + 3 * c + 3] = -(kt["JPv"][c].T * tm.weight) * scale[:, None]
-        if lam is not None:
-            lo = fo + 3 * self.nc
-            dirs = parts["rot"] @ tm.normals.T * tm.shot_weight
-            jac[:NX, lo:lo + nw] = (parts["js"].T @ dirs) * scale[:, None]
-            jac[NX:NX + 3, lo:lo + nw] = -dirs / tm.shot_weight
-        for c in range(self.nc):
-            jac[NX + shot_rows + c, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
-        first = NX + shot_rows + self.nc
+            jac[NX + c, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
+        first = NX + self.nc
         for row, coef in enumerate(margin):
             jac[first + row, fo + 2:fo + 3 * self.nc:3] = coef
         return values, jac
@@ -729,7 +714,7 @@ class StanceProblem:
         P = sm.corners(d)
         JPv = np.concatenate([sm.point_jacobians(d, sm.corner_body[s.start], P[s]) for s in self.slices])
         JP = sm.to_pose(JPv, E)
-        static, J_static = sm.static_rows(x, tau, f, None, {"JPv": JPv}, STILL_FRICTION, self.margin, FD_STEP,
+        static, J_static = sm.static_rows(x, tau, f, {"JPv": JPv}, STILL_FRICTION, self.margin, FD_STEP,
                                           True, self.push)
         g, J = [static, P[self.flat, 2]], [J_static, pose(JP[self.flat, 2])]      # the soles flat on the floor
         if self.feet is not None:                                                  # at their spots and headings

@@ -121,8 +121,8 @@ class WholeBodyTracker:
         self.spline = CubicSpline(self.t, X, bc_type="clamped")
         self.plan_forces = plan["forces"]               # (N, 8, 3) at knots 0..N-1
         self.plan_tau = plan["tau"]                     # (N, 27) at knots 0..N-1
-        self.hold_tau = plan["hold_tau"]
-        self.settle_tau = plan["settle_tau"]
+        self.hold_tau = plan["hold_tau"] if "hold_tau" in plan else self.plan_tau[0]
+        self.settle_tau = plan["settle_tau"] if "settle_tau" in plan else self.plan_tau[-1]
         self.mass = float(model.body_subtreemass[kin.pelvis_id])
         self.tau_max = model.actuator_ctrlrange[:BODY, 1]
         self.shot_geom = model.geom("shot_geom").id
@@ -714,7 +714,8 @@ class PlanFollower:
         q, dq = self.kin.get_actuated_q_dq()
         target, speed = self.fingers_held.copy(), np.zeros(self.model.nu)
         if t < 0.0:
-            target[:BODY], ff = self.ref(0.0), self.plan["hold_tau"]
+            target[:BODY] = self.ref(0.0)
+            ff = self.plan["hold_tau"] if "hold_tau" in self.plan else self.tau[0]
         elif t <= self.t_end:
             target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
             if self.finish_report is None:
@@ -722,7 +723,8 @@ class PlanFollower:
                                         self.q_lo + 0.02, self.q_hi - 0.02)
             ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
         else:                                 # after the plan: its end stance (the finish drives the body)
-            target[:BODY], ff = self.ref(self.t_end), self.plan["settle_tau"]
+            target[:BODY] = self.ref(self.t_end)
+            ff = self.plan["settle_tau"] if "settle_tau" in self.plan else self.tau[-1]
         opening = t - (self.t_release - self.open_lead_s)
         if opening >= 0.0:
             if not self.ctrl.release_requested:
