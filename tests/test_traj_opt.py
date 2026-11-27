@@ -553,18 +553,23 @@ class ThrowOptimizationTests(unittest.TestCase):
             np.testing.assert_allclose(solved_feet[side]["anchor"], feet[side]["anchor"], atol=0.002)
             self.assertLess(abs(solved_feet[side]["yaw"] - feet[side]["yaw"]), np.radians(0.5))
             self.assertLess(np.arccos(min(1.0, check.xmat[body][8])), np.radians(1.0))      # flat
+        f._sim_steps = 1
+        two_feet = {"left": (300.0, (True, True)), "right": (300.0, (True, True))}
+        self.assertFalse(f._ready_for_balance(f.t_release + 0.5 * f.finish["after_release_s"], two_feet))
+        self.assertTrue(f._ready_for_balance(f.t_release + f.finish["after_release_s"] + 0.01, two_feet))
+        f._sim_steps = 0
         d.time = f.hold_s + f.t_end + 1e-3
         f.torques()
         self.assertEqual(f.finish_report["mode"], "balance")
         t0 = f.plan_time()
-        q0, v0, _ = f.tracker.reference(t0)
+        q0, v0, _ = f.finisher.reference(t0)
         np.testing.assert_allclose(q0, d.qpos, atol=1e-12)
-        np.testing.assert_allclose(v0, d.qvel[f.tracker.dofs], atol=1e-12)
-        q1, v1, a1 = f.tracker.reference(t0 + f.finish["ease_s"] + 0.5)
+        np.testing.assert_allclose(v0, d.qvel[f.finisher.dofs], atol=1e-12)
+        q1, v1, a1 = f.finisher.reference(t0 + f.finish["ease_s"] + 0.5)
         np.testing.assert_allclose(q1[:kin.shot_qpos_adr], q[:kin.shot_qpos_adr], atol=1e-6)
         np.testing.assert_array_equal(np.r_[v1, a1], 0.0)
         # Exponentially braked settle path caps initial velocity coasting well below old Hermite 0.148 * T * v0
-        q_mid, _, _ = f.tracker.reference(t0 + 0.3 * f.finish["ease_s"])
+        q_mid, _, _ = f.finisher.reference(t0 + 0.3 * f.finish["ease_s"])
         self.assertLess(q_mid[0] - q0[0], 0.05)
 
     def test_two_foot_recovery_balanced_end_and_joint_margins(self):

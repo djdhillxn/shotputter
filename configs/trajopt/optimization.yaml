@@ -290,15 +290,14 @@ playback:
     open_lead_s: 0.005               # start opening just before the planned release time
 
   finish:
-    # How the robot comes to rest once both feet have landed after release (or before_end_s before
-    # the plan ends): whole-body balance (the tsid settings below) moves the robot into a still
-    # stance solved for where its feet actually are (solve_stance in src/stance.py: both feet flat
-    # on their spots, the CoM inside left_share_band pulled toward left_share), braking initial
-    # drift over brake_s and easing in over ease_s, then holding it.
-    before_end_s: 0.20               # take over at least this long before the plan ends (in the final rest steps)
-    early_after_release_s: 0.25      # or earlier (at least this long after release) once both feet
-                                     # are flat on the floor and the CoM moves slower than early_com_speed_m_s
-    early_com_speed_m_s: 0.25        # horizontal CoM speed below which early two-foot balance takes over
+    # How the robot comes to rest once both feet are flat and loaded at least after_release_s after
+    # release and the horizontal CoM speed drops below max_com_speed_m_s (or when the plan ends):
+    # BalanceFinisher (the tsid settings below) eases the robot into a still stance solved for where
+    # its feet actually are (solve_stance in src/stance.py: both feet flat on their spots, the CoM
+    # inside left_share_band pulled toward left_share), braking initial drift over brake_s and
+    # easing in over ease_s, then holding it.
+    after_release_s: 0.25            # earliest time after release at which two-foot balance may take over
+    max_com_speed_m_s: 0.25          # horizontal CoM speed below which two-foot balance takes over
     ease_s: 0.9                      # move into the re-solved stance over this long
     brake_s: 0.25                    # exponential braking time constant on initial drift velocity
     left_share: 0.5                  # preferred share of the weight on the left foot in that stance
@@ -326,8 +325,8 @@ playback:
                                      # front edge gets roll only, on its tip nothing: it would only tip)
 
   tsid:
-    # Each control step: a bounded least-squares problem in the whole-body acceleration and the
-    # touching sole points' forces (friction pyramid edges), see WholeBodyTracker.
+    # Post-release whole-body balance (BalanceFinisher): at each control step, a bounded least-squares
+    # problem in the whole-body acceleration and the touching sole points' friction-pyramid forces.
     control_every_steps: 2           # physics steps per solve (1 kHz at the 0.5 ms physics step)
     kp_pelvis: 100.0                 # 1/s^2, pelvis position and orientation
     kp_joints: 400.0                 # 1/s^2
@@ -337,11 +336,10 @@ playback:
     weights:
       base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
       contact: 1.0e2                 # touching points do not accelerate
-      force: 3.0e-3                  # share the load like the plan (per N)
       track_pelvis: 10.0             # the pelvis task outranks the posture
       track_joints: 1.0
       limit: 1.0e3                   # a saturated motor is pinned at its limit
-      feedforward: 3.0               # pull toward the planned torques (per tau_max)
+      feedforward: 3.0               # pull toward the static stance torques (per tau_max)
 
   judging:
     landing_height_m: 0.002          # the shot has landed when its centre is this close to one radius

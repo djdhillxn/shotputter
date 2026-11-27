@@ -30,7 +30,9 @@ entries:
 """
 
 import copy
+import json
 import math
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -41,14 +43,14 @@ from .utils import descends, euler_to_quat, heading, mesh_vertices, quat_to_eule
 
 FOOT_ORIGIN_HEIGHT_M = 0.045   # the ankle-roll body origin above the flat sole (both feet; the mesh: 44.9999998 mm)
 SOLE_POINTS = ("tip+y", "tip-y", "toe+y", "toe-y", "heel+y", "heel-y", "tip")   # a foot's contact points (Soles)
-LEG_INDICES = np.arange(12)
+LEG_INDICES = np.arange(12)    # actuator order: left leg 0..5, right leg 6..11
 # Cradle tilt: world 'up' in the wrist-yaw link frame. A perfectly level palm lets the
 # free 7.26 kg ball roll at 2-3 deg of wobble (the 1 Nm fingers cannot grip it), so
 # the palm is tipped ~11 deg toward the finger wall (-x) and ~11 deg toward the side
 # wall (-z): gravity keeps the ball pressed into that corner of the cupped hand.
 # Tilts from 5 to 14 deg all kept the ball through a slow 20 s whole-body turn; past
 # ~17 deg the arm is over-constrained.
-PALM_UP_WRIST = (-0.2, 1.0, -0.2)        # actuator order: left leg 0..5, right leg 6..11
+PALM_UP_WRIST = (-0.2, 1.0, -0.2)
 SIDES = ("left", "right")
 
 
@@ -228,8 +230,7 @@ class StanceModel:
         self.nc, self.per_foot = self.soles.nc, self.soles.per_foot
         self.horizon = clearance["horizon_m"]
         self._dependencies()
-        margin_m = clearance["min_distance_m"] if "min_distance_m" in clearance else clearance["robot_m"]
-        self._collision_groups(margin_m)
+        self._collision_groups(clearance["min_distance_m"])
         self._diff = np.zeros(m.nv)
         self.torso = m.body("torso_link").id
 
@@ -966,7 +967,7 @@ def ankle_feedback(data, soles, err, err_v, shares, gains, tau, can=None):
 def format_report(solution, joint_names):
     """Human-readable summary of a stance solve: residuals and per-joint changes."""
     lines = [f"Stance solve: {'OK' if solution.success else 'NOT CONVERGED'} ({solution.message})",
-             f"  shot in the hand: {'yes' if getattr(solution, 'with_shot', True) else 'no (robot alone)'}",
+             f"  shot in the hand: {'yes' if solution.with_shot else 'no (robot alone)'}",
              f"  support_ratio (weight on left foot) = {solution.support_ratio:.2f}",
              f"  CoM xy = {np.round(solution.com_xy, 4)}  target = {np.round(solution.com_target_xy, 4)}"
              f"  error = {1000 * solution.com_error_m:.1f} mm",
@@ -1032,9 +1033,6 @@ def write_solved(config_path, ctrl=None, model=None):
     that was just reset() from this same file to reuse its solve; otherwise the file is
     re-solved on a fresh MjData. Returns True when the file changed (it is not rewritten
     when nothing changed)."""
-    import json
-    from pathlib import Path
-
     from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 
     path = Path(config_path)
@@ -1061,7 +1059,6 @@ def write_solved(config_path, ctrl=None, model=None):
 def store_solved_for_run(ctrl, config_source):
     """Called by run_shotput (start and hot-reload) right after ctrl.reset(params): keep the
     config file's "solved" entries in step with the solve this run just did."""
-    from pathlib import Path
     if config_source is None or Path(str(config_source)).suffix != ".json" or not Path(str(config_source)).is_file():
         return
     try:
@@ -1075,7 +1072,6 @@ def store_solved_for_run(ctrl, config_source):
 
 if __name__ == "__main__":
     import argparse
-    from pathlib import Path
 
     from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 
