@@ -2,7 +2,7 @@
 
 One figure: the circle, stop board and landing sector (World Athletics dimensions), the world
 frame and heading convention, both feet of each keyframe file as the controller places them
-(each keyframe's start_pose, then its balance solve), and, when docs/throw_optimization holds a
+(each keyframe's start_pose, then its balance solve), and, when docs/latest_put holds a
 played-back run, where that put landed.
 
 From shotputter/: python docs/draw_shotput_arena_layout.py
@@ -35,7 +35,7 @@ INK, GRAY, GRID = "#203149", "#8e9bae", "#e3e8ef"
 CIRCLE_EDGE, CIRCLE_FILL, SECTOR_EDGE, SECTOR_FILL = "#2874ba", "#f2f6fb", "#d77923", "#fdf6ea"
 BOARD, BOARD_EDGE, SHOT = "#d9534f", "#990000", "#d4a017"
 RADIUS_M = 1.0675            # inside radius of the circle (diameter 2.135 m)
-BOARD_LENGTH_M = 1.22        # stop board, inner edge
+BOARD_CHORD_M = 1.21         # stop board: chord of its inner edge, on the circle's (World Athletics)
 BOARD_WIDTH_M = 0.112        # top width of the board, outward from the rim
 KEYFRAMES = (                # file, label, colour
     ("the_pilot", "start stance", "#2874ba"),
@@ -54,14 +54,14 @@ def place_keyframes():
     kin = ctrl.kinematics
     out = []
     for name, label, colour in KEYFRAMES:
-        params = ThrowTrajectoryParams.from_config(ROOT / "configs/experiments" / f"{name}.json")
+        params = ThrowTrajectoryParams.from_config(ROOT / "configs/waypoints" / f"{name}.json")
         ctrl.reset(params)
         pose = params.settings["start_pose"]
         feet = {}
         for side, body in (("left", kin.left_foot_body_id), ("right", kin.right_foot_body_id)):
             rot = data.xmat[body].reshape(3, 3)
-            poly = ctrl.stance.sole_polygon[side][:, :2]
-            local = np.c_[poly, np.full(len(poly), ctrl.stance.sole_center_local[side][2])]
+            poly = ctrl.soles.outline[side][:, :2]
+            local = np.c_[poly, np.full(len(poly), ctrl.soles.center[side][2])]
             feet[side] = {"sole": (data.xpos[body] + local @ rot.T)[:, :2], "ankle": data.xpos[body][:2].copy(),
                           "heading_deg": math.degrees(heading(rot))}
         pelvis = data.xmat[kin.pelvis_id].reshape(3, 3)
@@ -112,10 +112,10 @@ def main():
 
     # circle, its diameter, stop board
     ax.add_patch(Circle((0, 0), RADIUS_M, facecolor=CIRCLE_FILL, edgecolor=CIRCLE_EDGE, lw=2.4, zorder=2))
-    a_board = BOARD_LENGTH_M / (2 * RADIUS_M)
+    a_board = math.asin(BOARD_CHORD_M / (2 * RADIUS_M))
     ax.add_patch(Polygon(ring_arc(RADIUS_M, RADIUS_M + BOARD_WIDTH_M, -a_board, a_board), facecolor=BOARD,
                          edgecolor=BOARD_EDGE, lw=1.2, zorder=4))
-    ax.annotate("stop board: 1.22 m long, 0.10 m high\nfoul if a foot touches its top or beyond",
+    ax.annotate("stop board: 1.21 m chord, 0.10 m high\nfoul if a foot touches its top or beyond",
                 xy=((RADIUS_M + BOARD_WIDTH_M) * math.cos(0.75 * a_board), (RADIUS_M + BOARD_WIDTH_M) * math.sin(0.75 * a_board)),
                 xytext=(1.55, 1.3), fontsize=9.5, color=BOARD_EDGE, weight="bold",
                 arrowprops=dict(arrowstyle="-", color=BOARD_EDGE, lw=1.0), zorder=6)
@@ -180,7 +180,7 @@ def main():
                 ha="center", va="bottom" if side > 0 else "top", zorder=8)
 
     # the played-back put, if this checkout has it
-    run = ROOT / "docs/throw_optimization"
+    run = ROOT / "docs/latest_put"
     if (run / "metrics.json").exists():
         metrics = json.loads((run / "metrics.json").read_text())
         planned = json.loads((run / "summary.json").read_text())["landing"] if (run / "summary.json").exists() else None
@@ -191,7 +191,7 @@ def main():
         if planned:
             ax.scatter(*planned["xy_m"], s=90, facecolor="white", edgecolor=INK, lw=1.2, zorder=9)
             text += f"\nplan (open circle): {planned['distance_past_rim_m']:.2f} m"
-        ax.annotate(text + "\ndocs/throw_optimization", xy=tuple(land), xytext=(2.15, -1.62), fontsize=9,
+        ax.annotate(text + "\ndocs/latest_put", xy=tuple(land), xytext=(2.15, -1.62), fontsize=9,
                     weight="bold", arrowprops=dict(arrowstyle="-", color=INK, lw=0.8), zorder=9)
 
     # the pose-file keys that place a keyframe
