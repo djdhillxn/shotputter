@@ -36,7 +36,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, HalfspaceIntersection
 
 from .kinematics import H1Kinematics
 from .utils import descends, euler_to_quat, heading, mesh_vertices, quat_to_euler, skew, world_vertices
@@ -162,6 +162,25 @@ class Soles:
                 row[list(feet)] = -(loc @ np.array([n0, n1]) + c) - delta
                 rows.append(row)
         return np.array(rows)                      # (rows, number of contact points)
+
+    def support(self, delta):
+        """The vertices of each foot's outline of contact points shrunk by delta on every side, in the
+        foot frame on the sole's plane: (their bodies, their local positions). The trajectory
+        optimization's capture point stays inside the ones on the floor."""
+        bodies, local = [], []
+        for feet in self.feet():
+            loc = self.point_local[list(feet), :2]
+            edges = ConvexHull(loc).equations.copy()   # n . p + c <= 0 inside
+            edges[:, 2] += delta
+            inner = loc.mean(axis=0)
+            if (edges[:, :2] @ inner + edges[:, 2]).max() >= 0.0:
+                raise ValueError(f"a margin of {delta} m leaves nothing of the sole inside its outline")
+            corners = HalfspaceIntersection(edges, inner).intersections
+            corners = np.unique(np.round(corners, 9), axis=0)
+            corners = corners[np.argsort(np.arctan2(*(corners - inner).T[::-1]))]
+            bodies += [self.point_body[feet[0]]] * len(corners)
+            local += [[x, y, self.point_local[feet[0], 2]] for x, y in corners]
+        return bodies, np.array(local)
 
 
 STILL_FRICTION = 0.3        # mu_s of a still stance (MuJoCo's soft friction gives sideways force only by creeping)

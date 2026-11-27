@@ -2,9 +2,12 @@
 
 import unittest
 
+import math
+
 import mujoco
 import numpy as np
 from scipy.optimize import nnls
+from scipy.spatial import ConvexHull
 
 from src import traj_opt as T
 from src.shot import ballistic_flight
@@ -29,10 +32,11 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def bare(config):
-        """The throw without the end keyframe and the follow-through's recovery options (it still
-        starts and ends at rest on two flat feet). The tests switch each on from here."""
+        """The throw without the end keyframe and the follow-through's recovery options (two-foot
+        share, capture point, stance width; it still starts and ends at rest on two flat feet). The
+        tests switch each on from here."""
         config["keyframes"] = [kf for kf in config["keyframes"] if kf["knot"] != "end"]
-        config["finish"].update(recovery_knots=0, min_foot_share=None)
+        config["finish"].update(recovery_knots=0, min_foot_share=None, capture_knots=0, min_stance_width_m=None)
         return config
 
     @staticmethod
@@ -208,10 +212,16 @@ class ThrowOptimizationTests(unittest.TestCase):
         no_slide["feet"]["lift_to_move"]["slide_m"] = 0.0
         bad_joint_margin = self.bare(T.default_config())
         bad_joint_margin["limits"]["joint_margin_rad_by_joint"] = [["hip_yaw", -0.01]]
+        cap_too_long = T.default_config()
+        cap_too_long["finish"]["capture_knots"] = cap_too_long["time"]["knots"]["follow"] + 1
+        cap_no_margin = T.default_config()
+        cap_no_margin["finish"]["capture_margin_m"] = -0.01
+        bad_width = T.default_config()
+        bad_width["finish"]["min_stance_width_m"] = -0.1
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_keyframe_key, no_heel,
                     too_few_follow, no_target, behind_the_rim, unknown_kind, bad_time_w, bad_rate_w,
                     rec_too_long, rec_by_word, rec_bad_share, bad_neck, lift_half_said, no_slide,
-                    bad_joint_margin):
+                    bad_joint_margin, cap_too_long, cap_no_margin, bad_width):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
 
@@ -336,6 +346,42 @@ class ThrowOptimizationTests(unittest.TestCase):
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {c}")
+
+    def test_contact_rows_have_a_slope_where_the_squared_forms_had_none(self):
+        """Friction |f_xy| <= mu f_z as sqrt(|f_xy|^2 + d^2) - d - mu f_z <= 0, and no slip as the load at
+        both ends of a step times its smoothed sliding distance <= eps_s (weight x m). The squared
+        forms before 2026-11-27 (|f_xy|^2 - mu^2 f_z^2, load x |step|^2) lost their slope at an unloaded
+        point and near the slip limit, where IPOPT then needed multipliers of 1e3-1e5 and never
+        converged. These keep it: the friction row of an unloaded point slopes in f_z, and at the slip
+        limit the row grows with the step about as fast as the load."""
+        p = self.problem
+        X, Tq, F, L, dur = p.unpack(self.z)
+        KT = p._kinematic_terms(X, True)
+        k, c = 2, 1
+        _, pos, spec = p._feet_columns(k)
+        fr, sl = spec.index(("friction", c)), spec.index(("slip", c))
+        forces = F.copy()
+        forces[k, c] = 0.0                                          # an unloaded point
+        values, jac = p._feet_block(k, KT, forces, True)
+        self.assertEqual(values[fr], 0.0)                           # on the tip of the cone, with a slope
+        np.testing.assert_array_equal(jac[fr, pos["f"] + 3 * c:pos["f"] + 3 * c + 3], [0.0, 0.0, -p.mu])
+        forces[k, c] = [0.18, 0.24, 0.3 / p.mu]                    # |f_xy| = mu f_z = 0.3: on the cone
+        self.assertAlmostEqual(p._feet_block(k, KT, forces, False)[0][fr], 0.0, delta=T.CONE_SMOOTHING)
+
+        def slip(step, load):                                       # the point slides by step, carrying load at both knots
+            terms = [dict(e) for e in KT]
+            before, after = KT[k - 1]["P"].copy(), KT[k - 1]["P"].copy()
+            after[c, 0] += step
+            terms[k - 1]["P"], terms[k]["P"] = before, after
+            f = F.copy()
+            f[k - 1, c, 2] = f[k, c, 2] = 0.5 * load
+            return p._feet_block(k, terms, f, False)[0][sl]
+
+        self.assertEqual(slip(0.0, 0.6), 0.0)
+        self.assertAlmostEqual(slip(1e-3, 0.6), 0.6 * (math.hypot(1e-3, T.SLIP_SMOOTHING_M) - T.SLIP_SMOOTHING_M), places=15)
+        limit = 1e-4 / 0.6                                          # where 0.6 of the weight meets eps_s = 1e-4
+        slope = (slip(limit + 1e-9, 0.6) - slip(limit - 1e-9, 0.6)) / 2e-9
+        self.assertAlmostEqual(slope / 0.6, 1.0, delta=0.01)        # (the squared form: 2 x 0.6 x 1.7e-4)
 
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the
@@ -617,6 +663,113 @@ class ThrowOptimizationTests(unittest.TestCase):
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-8, f"column {c}")
 
+    def test_a_follow_through_that_can_stop_on_feet_apart(self):
+        """finish.capture_knots: over the last knots the capture point p_cap = c + cdot sqrt(z_c / g) is a
+        weighted mean of support vertices on the floor, each sole's outline shrunk by capture_margin_m;
+        finish.min_stance_width_m: in the end stance the sole centres are that far apart sideways in
+        the pelvis's heading frame. The rows' derivatives match finite differences. A config without
+        the keys has neither (nor the weights)."""
+        config = self.with_end_keyframe(self.bare(T.default_config()))
+        config["finish"].update(recovery_knots=4, min_foot_share=0.3, capture_knots=4, capture_margin_m=0.025,
+                                min_stance_width_m=0.3)
+        self.few_knots(config, follow=6)
+        tm = T.ThrowModel(self.cradle, config)
+        p = T.ThrowProblem(tm, config)
+        N = p.N
+        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "capture"], [N - 3, N - 2, N - 1, N])
+        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "stance"], [N])
+        self.assertFalse([b for b in self.problem.blocks if b["kind"] in ("capture", "stance")])
+        self.assertEqual(self.problem.off["beta"], self.problem.n)          # no weights without the key
+        for foot in (range(0, p.per_foot), range(p.per_foot, p.nc)):            # the shrunk outlines
+            edges = ConvexHull(tm.corner_local[list(foot), :2]).equations
+            mine = np.array(p.sup_body) == tm.corner_body[foot[0]]
+            inside = -(p.sup_local[mine, :2] @ edges[:, :2].T + edges[:, 2])
+            np.testing.assert_allclose(inside.min(axis=1), 0.025, atol=1e-9)    # each vertex on a shrunk edge
+        z = T.initial_guess(p)
+        X, _, _, _, dur = p.unpack(z)
+        KT = p._kinematic_terms(X, False)
+        com = lambda k: tm.fk(X[k], com=True).subtree_com[tm.pelvis].copy()
+        c = com(N - 1)
+        p_cap, _, _ = p.capture_point(N - 1, KT, dur)
+        span = p.steps(dur)[N - 2] + p.steps(dur)[N - 1]
+        np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / span * np.sqrt(c[2] / tm.g), atol=1e-12)
+        d = tm.fk(X[N])
+        left, right = (tm.soles.center_world(d, side) for side in ("left", "right"))
+        row = next(b for b in p.blocks if b["kind"] == "stance")["start"]
+        self.assertAlmostEqual(p.constraints(z)[row], (left - right) @ [-np.sin(X[N, 3]), np.cos(X[N, 3]), 0.0], places=12)
+        self.assertEqual((p.cl[row], p.cu[row]), (0.3, np.inf))
+        rows_, cols_ = p.jacobianstructure()
+        dense = np.zeros((p.m_rows, p.n))
+        np.add.at(dense, (rows_, cols_), p.jacobian(z))
+        checked = np.zeros(p.m_rows, dtype=bool)
+        for b in p.blocks:
+            if b["kind"] in ("capture", "stance", "vel", "feet") and b["k"] >= N - 4:
+                checked[b["start"]:b["start"] + b["size"]] = True
+        for col in np.r_[p.ix(N - 4)[[0, 9]], p.ix(N - 3)[[1, 4, 20]], p.ix(N - 1)[[2, 3, 12]],
+                         p.ix(N)[[0, 3, 5, 8, 12, 30]], p.idur(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:
+            zp, zm = z.copy(), z.copy()
+            zp[col] += 1e-6
+            zm[col] -= 1e-6
+            fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
+            err = np.abs(fd - dense[:, col]) / np.maximum(1.0, np.abs(fd))
+            self.assertLess(err[checked].max(), 1e-6, f"column {col}")
+
+    def test_the_last_round_returns_its_best_feasible_iterate(self):
+        """solve(): IPOPT returns its last iterate; the last round returns instead the iterate within
+        solver.ipopt.constr_viol_tol of feasible (restoration iterations do not count) with the lowest
+        objective, when it beats the final point or the final point is not feasible. An earlier round
+        returns its final point, which the next starts from with its multipliers. IPOPT is played here
+        by a stand-in that walks through given iterates (the start keyframe's pull orders them)."""
+        from unittest import mock
+        p = T.ThrowProblem(self.model, self.problem.cfg)
+        X0 = p.unpack(self.z)[0]
+
+        def iterate(shift):
+            z = self.z.copy()
+            p.unpack(z)[0][0, 6] = X0[0, 6] + shift
+            return z
+
+        script = []
+
+        class StandIn:
+            def __init__(self, **kwargs):
+                self.steps, self.final = script.pop(0)
+
+            def add_option(self, key, value):
+                pass
+
+            def get_current_iterate(self, scaled=False):
+                return {"x": self.x}
+
+            def get_current_violations(self, scaled=False):
+                return {"g_violation": np.array([self.v]), "x_L_violation": np.zeros(1), "x_U_violation": np.zeros(1)}
+
+            def solve(self, z, **warm):
+                for i, (alg_mod, x, v) in enumerate(self.steps):
+                    self.x, self.v = x, v
+                    p.intermediate(alg_mod, i, p.objective(x), v, 10.0 ** i, 0, 0, 0, 0, 0, 0)
+                return self.final, {"status": -1, "status_msg": b"stand-in", "mult_g": np.zeros(p.m_rows),
+                                    "mult_x_L": np.zeros(p.n), "mult_x_U": np.zeros(p.n)}
+
+        self.assertLess(p.objective(iterate(0.0)), p.objective(iterate(0.05)))
+        self.assertLess(p.objective(iterate(0.05)), p.objective(iterate(0.1)))
+        self.assertLess(p.objective(iterate(0.2)), p.objective(iterate(0.3)))
+        rounds = [dict(r, max_iter=4) for r in p.cfg["rounds"][:2]]
+        last = [(0, iterate(0.0), 1e-2),          # the lowest objective, but not feasible
+                (0, iterate(0.1), 0.0),           # the best that counts
+                (1, iterate(0.05), 0.0),          # restoration
+                (0, iterate(0.2), 0.0)]
+        for final, final_feasible, expected, at in ((iterate(0.3), True, iterate(0.1), 1),     # the best beats the end
+                                                     (iterate(0.05), True, iterate(0.05), 3),  # the end is best
+                                                     (iterate(0.0), False, iterate(0.1), 1)):  # the end not feasible
+            script[:] = [([(0, iterate(0.0), 0.0)], iterate(0.3)), (last, final)]
+            p.worst_violation = lambda z, v=(0.0 if final_feasible else 1.0): v
+            with mock.patch("cyipopt.Problem", StandIn):
+                z, _, history = T.solve(p, self.z, rounds, say=None)
+            np.testing.assert_array_equal(z, expected)
+            self.assertEqual([h["best_iteration"] for h in history], [0, at])     # round 1: its final point
+            self.assertEqual(history[-1]["final_dual_infeasibility"], 1000.0)
+
     def test_progress_reports_leave_the_solve_unchanged(self):
         """With one BLAS thread (as optimize runs its starts) the two solves are bit-identical; with
         several, even two quiet solves differ by about 1e-8, hence the tolerance."""
@@ -628,7 +781,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         np.testing.assert_allclose(z, quiet, rtol=0, atol=1e-6)
         self.assertEqual(len(lines), 2 * len(rounds))
         self.assertEqual([s[:2] for s in steps], [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)])
-        self.assertAlmostEqual(steps[-1][2], history[-1]["distance_m"], places=4)
+        returned = next(s for s in steps if s[:2] == (2, history[-1]["best_iteration"]))   # the iterate it returned
+        self.assertAlmostEqual(returned[2], history[-1]["distance_m"], places=4)
 
     def test_playback_marks_the_landing_and_the_shot_rolls_to_a_stop(self):
         """The released shot has landed once its centre is within judging.landing_height_m of resting

@@ -21,6 +21,7 @@ the others as the config lists them.
               lam_ki = push of cradle wall i on the shot (palm, thumb, fingers)   (k < r)
               T_1..3 = the duration of each phase (its steps: dt_k = rho_k T_p, rho_k the share of
                        its phase that step k takes)
+              b_kv   = weight of support vertex v in the capture point (finish.capture_knots)
 
   minimize    -D + w_kf sum_a |x_ka - xhat_a|^2_Qa + w_E sum_k dt_k |tau_k/tau_max|^2
               + w_T (T_turn + T_strike + T_follow)
@@ -35,7 +36,7 @@ the others as the config lists them.
 
   subject to  M(q) a + c(q, v) - passive + J_s^T F_h - sum_c J_c^T f_c = [0_6; tau]    (mj_inverse)
               m_s (p_s'' - g) = F_h = R_hand sum_i lam_i n_i,  0 <= lam_i <= cap_i (a finger's strength)
-              f_cz >= 0,  |f_cxy| <= mu f_cz,  f_cz z_c <= eps_c,  f_cz |dp_cxy|^2 <= eps_s
+              f_cz >= 0,  |f_cxy| <= mu f_cz,  f_cz z_c <= eps_c,  f_cz |dp_cxy| <= eps_s (both ends of the step)
               z_c >= 0 and |dp_cxy| <= s_0 + k_lift zbar_c: a sole point moves sideways between knots
               only as far as its mean height allows, so a foot lifts to move and sets down from above
               (z, circle and lift rows at the outline points: tip, the middle of the tip+-y edge, follows)
@@ -49,7 +50,11 @@ the others as the config lists them.
               of the shoulders
               after release the hand moves away from the shot, and over the last finish.recovery_knots
               intervals both feet share load (>= finish.min_foot_share): the free foot lands and the
-              robot decelerates to rest
+              robot decelerates to rest; over the last finish.capture_knots knots the capture point
+              p_cap = c + cdot sqrt(z_c / g) stays inside the feet on the floor, each sole's outline
+              shrunk by finish.capture_margin_m (a weighted mean of its vertices, b_kv z_kv <= eps_c):
+              from there on the robot could stop where it stands; in the end stance the feet are
+              finish.min_stance_width_m or more apart sideways
               x_0 = x_1 and x_{N-2} = x_{N-1} = x_N: the plan starts and ends at rest (v = a = 0 at
               k = 0 and k = N - 1) on two flat feet within static friction and full-sole CoP margin
 
@@ -83,6 +88,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from scipy.optimize import lsq_linear
+from scipy.spatial import ConvexHull, QhullError
 
 from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
@@ -101,6 +107,10 @@ KEYFRAME_KEYS = ("file", "knot", "joint_scale")                  # of one keyfra
 OBJECTIVE_KINDS = ("max_distance", "target_distance")           # objective.kind
 TIME_UNIT_S = 0.1                                                # solver scaling of phase duration variables
 FD_STEP = 1e-6                                                   # central difference step of StanceModel.pose_columns
+# The friction and no-slip rows round off a corner where the plain forms have no slope (an unloaded
+# point, a point that does not slide): without a slope IPOPT needs huge multipliers to hold such a row.
+CONE_SMOOTHING = 1e-3                                            # weights (0.7 N): |f_xy| at f -> 0 in the friction rows
+SLIP_SMOOTHING_M = 1e-5                                          # m: the sliding distance at 0 in the no-slip rows
 # Everything else (knots, bounds, margins, weights, rounds, solver options, files) is in
 # configs/trajopt/optimization.yaml.
 
@@ -170,6 +180,14 @@ def check_config(config):
         raise ValueError(f"finish.recovery_knots: a whole number from 0 (off) to the follow knots ({follow}), not {rec!r}")
     if rec and not (number(min_share) and 0 < min_share < 0.5):
         raise ValueError(f"finish.recovery_knots needs 0 < finish.min_foot_share < 0.5, not {min_share!r}")
+    capture, margin = finish["capture_knots"], finish["capture_margin_m"]
+    if not (whole(capture) and capture <= follow):
+        raise ValueError(f"finish.capture_knots: a whole number from 0 (off) to the follow knots ({follow}), not {capture!r}")
+    if capture and not (number(margin) and margin >= 0):
+        raise ValueError(f"finish.capture_knots needs finish.capture_margin_m >= 0, not {margin!r}")
+    width = finish["min_stance_width_m"]
+    if width is not None and not (number(width) and width >= 0):
+        raise ValueError(f"finish.min_stance_width_m: null (off) or a distance >= 0, not {width!r}")
     neck = config["rules"]["shot_at_neck_m"]
     if not (number(neck) and neck > 0):
         raise ValueError(f"rules.shot_at_neck_m: a distance > 0, not {neck!r}")
@@ -324,9 +342,9 @@ class ThrowModel(StanceModel):
 # --------------------------------------------------------------------------- transcription
 class ThrowProblem:
     """Variables, bounds, constraints with their sparse Jacobian, objective and gradient, in
-    cyipopt's problem form. The derivatives are exact (MuJoCo's body and mass-matrix Jacobians and
-    quaternion-difference derivatives, through the chain rule) but for one central difference: how
-    the equations of motion change with a knot's own pose (StanceModel.pose_columns)."""
+    cyipopt's problem form. The derivatives are exact (MuJoCo's body, subtree-CoM and mass-matrix
+    Jacobians and quaternion-difference derivatives, through the chain rule) but for one central
+    difference: how the equations of motion change with a knot's own pose (StanceModel.pose_columns)."""
 
     def __init__(self, model, config):
         self.tm, self.cfg = model, check_config(config)
@@ -348,6 +366,14 @@ class ThrowProblem:
         self.two_feet_from = N - finish["recovery_knots"]
         self.min_foot_force = ((finish.get("min_foot_share") or 0.0)
                                * (model.robot_mass / (model.robot_mass + model.shot_mass)))
+        self.capture_knots = list(range(N - finish["capture_knots"] + 1, N + 1))
+        if self.capture_knots:                    # the capture point's support: each outline shrunk
+            self.sup_body, self.sup_local = model.soles.support(finish["capture_margin_m"])
+        self.ns = len(self.sup_body) if self.capture_knots else 0
+        self.sup_rows = ([(b, np.nonzero(np.array(self.sup_body) == b)[0]) for b in dict.fromkeys(self.sup_body)]
+                         if self.capture_knots else [])                 # each foot's support vertices
+        self.com_knots = set(range(self.capture_knots[0] - 1, N + 1)) if self.capture_knots else set()   # read by the capture rows
+        self.min_width = finish["min_stance_width_m"]                    # None: no stance-width row
         lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"])
         # The sole points whose height, circle and lift rows are stated: all but tip, the middle of the
@@ -357,7 +383,7 @@ class ThrowProblem:
         self.flat = [c for c in range(self.nc) if model.points[c % self.per_foot] in FLAT_POINTS]
         self.off, o = {}, 0
         for name, size in (("x", (N + 1) * NX), ("tau", N * BODY), ("f", N * self.nc * 3),
-                           ("lam", self.r * self.nw), ("dur", 3)):
+                           ("lam", self.r * self.nw), ("dur", 3), ("beta", len(self.capture_knots) * self.ns)):
             self.off[name] = o
             o += size
         self.n = o
@@ -380,7 +406,7 @@ class ThrowProblem:
         self.set_round(config["rounds"][0])
         self.iterations = 0
         self.log = []
-        self.on_iteration = None         # solve() may set it: called with (iteration, infeasibility)
+        self.on_iteration = None         # solve() sets it: called with (alg_mod, iteration, objective, infeasibility)
 
     # --------------------------------------------------------------------- variable layout
     def ix(self, k):
@@ -398,6 +424,10 @@ class ThrowProblem:
     def idur(self, phase):
         """The duration variable of phase 0 (turn), 1 (strike) or 2 (follow)."""
         return self.off["dur"] + phase
+
+    def ibeta(self, k):
+        """The support-vertex weights of capture knot k."""
+        return self.off["beta"] + (k - self.capture_knots[0]) * self.ns + np.arange(self.ns)
 
     def unpack(self, z):
         N, o = self.N, self.off
@@ -449,6 +479,10 @@ class ThrowProblem:
 
     def times(self, dur):
         return np.concatenate([[0.0], np.cumsum(self.steps(dur))])
+
+    def supports(self, d):
+        """World positions of the capture support vertices at the kinematics in d."""
+        return np.array([d.xpos[b] + d.xmat[b].reshape(3, 3) @ p for b, p in zip(self.sup_body, self.sup_local)])
 
     # -------------------------------------------------------------------------- bounds
     def _prior_weights(self):
@@ -506,6 +540,8 @@ class ThrowProblem:
             lb[self.iforce(k)], ub[self.iforce(k)] = f_lo, f_hi
         for k in range(self.r):
             lb[self.ilam(k)], ub[self.ilam(k)] = 0.0, cap
+        for k in self.capture_knots:
+            lb[self.ibeta(k)], ub[self.ibeta(k)] = 0.0, 1.0
         # Each phase lasts what the solver chooses, within time.durations_s (broad, physical) and as long
         # as its longest step stays within time.max_step_ms: past that the knots no longer resolve the
         # motion, and the phase needs more knots, not a cap on its duration (summary.json says which
@@ -637,6 +673,18 @@ class ThrowProblem:
             lo, hi = np.r_[lo, target - tolerance], np.r_[hi, target + tolerance]
             pattern += [(nrow, i) for i in range(2 * NX + 1)]
         add("release", r, lo, hi, lc, pattern)
+        for k in self.capture_knots:               # p_cap - sum b s = 0 (2), sum b = 1, b_v z_v <= eps_c
+            lc, pos = self._capture_columns(k)
+            ns = self.ns
+            pattern = [(row, i) for row in range(2) for i in range(pos["b"] + ns)]
+            pattern += [(2, pos["b"] + v) for v in range(ns)]
+            for v, body in enumerate(self.sup_body):
+                pattern += [(3 + v, pos["x"] + i) for i in tm.chain_x(body)] + [(3 + v, pos["b"] + v)]
+            add("capture", k, np.r_[0.0, 0.0, 0.0, np.full(ns, -np.inf)], np.r_[0.0, 0.0, 0.0, np.zeros(ns)], lc, pattern)
+        if self.min_width is not None:             # the end stance: the feet apart sideways (_stance_block)
+            self.width_x = sorted(set(tm.chain_x(tm.corner_body[0])) | set(tm.chain_x(tm.corner_body[self.per_foot])))
+            add("stance", N, [self.min_width], [np.inf], self.ix(N)[self.width_x],
+                [(0, i) for i in range(len(self.width_x))])
         self.cl, self.cu = np.array(self.cl, dtype=float), np.array(self.cu, dtype=float)
         self.m_rows = len(self.cl)
         self.jac_rows, self.jac_cols = np.concatenate(rows), np.concatenate(cols)
@@ -711,6 +759,21 @@ class ThrowProblem:
             cols.extend(self.ix(k))
         return np.array(cols)
 
+    def _capture_columns(self, k):
+        """Capture knot k: its neighbours' and its own pose (the CoM and its speed), the step
+        variables of the steps around it, and its support-vertex weights."""
+        cols, pos = [], {}
+        for name, kk in (("xp", k - 1), ("x", k), ("xn", k + 1)):
+            if kk <= self.N:
+                pos[name] = len(cols)
+                cols.extend(self.ix(kk))
+        durs = self._dur_ids((k - 1, k) if k < self.N else (k - 1,))
+        pos["dur"], pos["dur_ids"] = list(range(len(cols), len(cols) + len(durs))), durs
+        cols.extend(durs)
+        pos["b"] = len(cols)
+        cols.extend(self.ibeta(k))
+        return np.array(cols), pos
+
     def set_round(self, rnd):
         """Apply one continuation round: keyframe pull strength and contact tolerances."""
         self.round = rnd
@@ -724,6 +787,8 @@ class ThrowProblem:
                         cu[b["start"] + row] = rnd["complementarity"]
                     elif kind == "slip":
                         cu[b["start"] + row] = rnd["slip"]
+            elif b["kind"] == "capture":           # a vertex above the floor carries no weight
+                cu[b["start"] + 3:b["start"] + b["size"]] = rnd["complementarity"]
 
     # -------------------------------------------------------------------- knot dynamics
     def _differences(self, qp, q, qn):
@@ -898,17 +963,28 @@ class ThrowProblem:
 
     # ------------------------------------------------------------------ feet & clearances
     def _kinematic_terms(self, X, want_jac):
-        """Per knot: the sole points P (number of points, 3), the put measures, the clearances and the
-        shot point; with want_jac their exact Jacobians with respect to the knot's 33 pose coordinates,
-        from MuJoCo's body Jacobians (a clearance moves with its witness points, so the distance query
+        """Per knot: the sole points P (number of points, 3), the put measures, the clearances, the
+        shot point, the capture support vertices S (capture knots), the robot's CoM (the knots the
+        capture rows read) and the two sole centres (the end stance's width row); with want_jac their
+        exact Jacobians with respect to the knot's 33 pose coordinates, from MuJoCo's body and
+        subtree-CoM Jacobians (a clearance moves with its witness points, so the distance query
         does not repeat), the hand's rotation Rw and its Jacobian Jrw, and the sole points' Jacobians
         over the velocity coordinates JPv (the equations of motion's rows)."""
         tm = self.tm
         terms = []
         for k in range(self.N + 1):
-            d = tm.fk(X[k], com=want_jac)                  # the Jacobians need mj_comPos
+            com = k in self.com_knots
+            d = tm.fk(X[k], com=com or want_jac)                  # the Jacobians and the CoM need mj_comPos
             entry = {"P": tm.corners(d), "put": np.array(tm.put_measures(d)), "shot": tm.shot_point(d)}
             entry["clear"], witness = tm.clearances(d, k < self.r)
+            support = k in self.capture_knots      # the capture point's support vertices
+            if support:
+                entry["S"] = self.supports(d)
+            if com:
+                entry["com"] = d.subtree_com[tm.pelvis].copy()
+            stance = k == self.N and self.min_width is not None
+            if stance:                             # the sole centres, left then right
+                entry["centers"] = np.array([tm.soles.center_world(d, side) for side in ("left", "right")])
             if want_jac:
                 E = tm.euler_rates(X[k])
                 JP = np.concatenate([tm.point_jacobians(d, tm.corner_body[f.start], entry["P"][f])
@@ -921,7 +997,18 @@ class ThrowProblem:
                         Jclear[g] = n @ (tm.point_jacobians(d, bb, pb)[0] - tm.point_jacobians(d, ba, pa)[0])
                 entry.update(JPv=JP, JP=tm.to_pose(JP, E), Jput=tm.to_pose(tm.put_jacobian(d, Jshot), E),
                              Jclear=tm.to_pose(Jclear, E), Jshot=tm.to_pose(Jshot, E), Jrw=tm.to_pose(Jrw, E),
-                             Rw=d.xmat[tm.wrist].reshape(3, 3).copy())
+                             Rw=d.xmat[tm.wrist].reshape(3, 3).copy(), JS=None)
+                if support:
+                    JS = np.concatenate([tm.point_jacobians(d, body, entry["S"][rows]) for body, rows in self.sup_rows])
+                    entry["JS"] = tm.to_pose(JS, E)
+                if com:
+                    jac = np.zeros((3, tm.m.nv))
+                    mujoco.mj_jacSubtreeCom(tm.m, d, jac, tm.pelvis)
+                    entry["Jcom"] = tm.to_pose(jac[:, tm.dofs], E)
+                if stance:
+                    Jc = np.concatenate([tm.point_jacobians(d, tm.soles.body[side], entry["centers"][i])
+                                         for i, side in enumerate(("left", "right"))])
+                    entry["Jcenters"] = tm.to_pose(Jc, E)
             terms.append(entry)
         return terms
 
@@ -961,29 +1048,31 @@ class ThrowProblem:
                 values[row] = p[0] ** 2 + p[1] ** 2 - self.limit_r2
                 if want_jac:
                     jac[row, pos["x"]:pos["x"] + nfx] = 2 * p[0] * J[1][c, 0] + 2 * p[1] * J[1][c, 1]
-            elif kind == "friction":
-                f = F[k][c]
-                mu = self.mu_still if k in (0, self.N - 1) else self.mu
-                values[row] = f[0] ** 2 + f[1] ** 2 - (mu * f[2]) ** 2
+            elif kind == "friction":           # |f_xy| <= mu f_z, as sqrt(|f_xy|^2 + d^2) - d - mu f_z <= 0 with
+                f = F[k][c]                    # d = CONE_SMOOTHING: the same cone (to within d at small loads;
+                mu = self.mu_still if k in (0, self.N - 1) else self.mu   # an unloaded point still gets no
+                s = math.sqrt(f[0] ** 2 + f[1] ** 2 + CONE_SMOOTHING ** 2)  # sideways force), but with a slope
+                values[row] = s - CONE_SMOOTHING - mu * f[2]                # at f = 0, where the squared form had none
                 if want_jac:
-                    jac[row, pos["f"] + 3 * c:pos["f"] + 3 * c + 3] = [2 * f[0], 2 * f[1], -2 * mu ** 2 * f[2]]
+                    jac[row, pos["f"] + 3 * c:pos["f"] + 3 * c + 3] = [f[0] / s, f[1] / s, -mu]
             elif kind == "comp":
                 fz = F[k][c, 2]
                 values[row] = fz * p[2]
                 if want_jac:
                     jac[row, pos["x"]:pos["x"] + nfx] = fz * J[1][c, 2]
                     jac[row, pos["f"] + 3 * c + 2] = p[2]
-            elif kind == "slip":
-                fz = F[k - 1][c, 2] + (F[k][c, 2] if k < self.N else 0.0)
-                step = P[1][c, :2] - P[0][c, :2]
-                s2 = float(step @ step)
-                values[row] = fz * s2
+            elif kind == "slip":               # the load at both ends of the step x its sliding distance <= eps_s,
+                fz = F[k - 1][c, 2] + (F[k][c, 2] if k < self.N else 0.0)   # the distance smoothed at 0 as
+                step = P[1][c, :2] - P[0][c, :2]         # sqrt(|step|^2 + d^2) - d, d = SLIP_SMOOTHING_M (as load
+                s = math.sqrt(float(step @ step) + SLIP_SMOOTHING_M ** 2)   # x |step|^2 the row lost its slope
+                slide = s - SLIP_SMOOTHING_M             # near its limit, and IPOPT needed multipliers of 1e3-1e5)
+                values[row] = fz * slide
                 if want_jac:
-                    jac[row, pos["x"]:pos["x"] + nfx] = fz * 2 * (step @ J[1][c, :2])
-                    jac[row, pos["xp"]:pos["xp"] + nfx] = -fz * 2 * (step @ J[0][c, :2])
-                    jac[row, pos["fp"] + 3 * c + 2] = s2
+                    jac[row, pos["x"]:pos["x"] + nfx] = fz * (step @ J[1][c, :2]) / s
+                    jac[row, pos["xp"]:pos["xp"] + nfx] = -fz * (step @ J[0][c, :2]) / s
+                    jac[row, pos["fp"] + 3 * c + 2] = slide
                     if k < self.N:
-                        jac[row, pos["f"] + 3 * c + 2] = s2
+                        jac[row, pos["f"] + 3 * c + 2] = slide
             elif kind == "lift":               # |step| <= reach = s_0 + k_lift (mean height), stated smooth as
                 slide, per_height = self.lift  # (|step|^2 - max(reach, 0)^2) / (2 s_0) <= 0. Near the floor that
                 step = P[1][c, :2] - P[0][c, :2]   # is |step| - s_0 in m: the solver's 1e-4 tolerance is 0.1 mm (in
@@ -1132,6 +1221,71 @@ class ThrowProblem:
             jac[:, p] = d_dtl * cl[s] + d_dtr * cr[s]       # each side's step moves with this variable
         return values, jac
 
+    def _cdot_span(self, k, dur):
+        """The time over which capture knot k's CoM velocity is differenced (from the knot before to
+        the knot after it, or the last step at the end), and its coefficients on the durations."""
+        coef = self.C[k - 1] + self.C[k] if k < self.N else self.C[k - 1]
+        return float(coef @ dur), coef
+
+    def capture_point(self, k, KT, dur):
+        """(p_cap, t_c, cdot) at capture knot k: the capture point p_cap = c + cdot t_c over the floor,
+        t_c = sqrt(z_c / g), with the CoM velocity cdot by central differences (backward at the last
+        knot). KT: _kinematic_terms (the CoM of knots k - 1 .. k + 1)."""
+        c = KT[k]["com"]
+        span, _ = self._cdot_span(k, dur)
+        cdot = (KT[k + 1]["com"] - KT[k - 1]["com"]) / span if k < self.N else (c - KT[k - 1]["com"]) / span
+        t_c = math.sqrt(c[2] / self.tm.g)
+        return c[:2] + cdot[:2] * t_c, t_c, cdot
+
+    def _capture_block(self, k, dur, z, KT, want_jac):
+        """Capture knot k: p_cap - sum_v b_v s_v (2 rows, = 0), sum_v b_v - 1 (= 0) and b_v z_v (<= eps_c):
+        the capture point is a weighted mean of support vertices that are on the floor."""
+        tm = self.tm
+        p_cap, t_c, cdot = self.capture_point(k, KT, dur)
+        S, b = KT[k]["S"], z[self.ibeta(k)]
+        values = np.r_[p_cap - b @ S[:, :2], b.sum() - 1.0, b * S[:, 2]]
+        if not want_jac:
+            return values, None
+        _, pos = self._capture_columns(k)
+        jac = np.zeros((len(values), pos["b"] + self.ns))
+        c, Jc = KT[k]["com"], KT[k]["Jcom"]
+        span, coef = self._cdot_span(k, dur)
+        jac[:2, pos["x"]:pos["x"] + NX] = Jc[:2] + np.outer(cdot[:2], Jc[2]) * 0.5 / math.sqrt(c[2] * tm.g)
+        if k < self.N:
+            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
+            jac[:2, pos["xn"]:pos["xn"] + NX] = KT[k + 1]["Jcom"][:2] * t_c / span
+        else:
+            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
+            jac[:2, pos["x"]:pos["x"] + NX] += Jc[:2] * t_c / span
+        jac[:2, pos["x"]:pos["x"] + NX] -= np.einsum("v,vjn->jn", b, KT[k]["JS"][:, :2])
+        for p, dur_id in zip(pos["dur"], pos["dur_ids"]):
+            jac[:2, p] = -cdot[:2] * t_c / span * coef[dur_id - self.off["dur"]] * self.time_unit
+        jac[:2, pos["b"]:] = -S[:, :2].T
+        jac[2, pos["b"]:] = 1.0
+        for v in range(self.ns):
+            jac[3 + v, pos["x"]:pos["x"] + NX] = b[v] * KT[k]["JS"][v, 2]
+            jac[3 + v, pos["b"] + v] = S[v, 2]
+        return values, jac
+
+    @staticmethod
+    def stance_width(x, centers):
+        """How far the left sole's centre is from the right one's (centers: world, left first), sideways
+        in the frame of pose x's pelvis heading: (c_L - c_R) . y with y = (-sin psi, cos psi, 0), psi
+        its yaw (positive with the left foot on the left)."""
+        return float((centers[0] - centers[1]) @ [-math.sin(x[3]), math.cos(x[3]), 0.0])
+
+    def _stance_block(self, X, KT, want_jac):
+        """The end stance's width (stance_width at x_N) is at least finish.min_stance_width_m: the feet
+        stand apart, as in a normal stance (the plans whose soles ended under 25 cm apart all fell in
+        physics)."""
+        values = np.array([self.stance_width(X[self.N], KT[self.N]["centers"])])
+        if not want_jac:
+            return values, None
+        psi, c, J = X[self.N, 3], KT[self.N]["centers"], KT[self.N]["Jcenters"]
+        row = np.array([-math.sin(psi), math.cos(psi), 0.0]) @ (J[0] - J[1])   # the centres move
+        row[3] -= float((c[0] - c[1])[:2] @ [math.cos(psi), math.sin(psi)])   # and the sideways direction turns
+        return values, row[self.width_x][None, :]
+
     # ------------------------------------------------------------------ cyipopt interface
     def evaluate(self, z, want_jac):
         """All constraint values (in row order) and, if wanted, the Jacobian values (in structure order)."""
@@ -1153,8 +1307,12 @@ class ThrowProblem:
                 val, jac = X[k] - X[k - 1], (np.c_[-np.eye(NX), np.eye(NX)] if want_jac else None)
             elif kind == "release":
                 val, jac = self._release_block(X, dur, KT, want_jac)
-            else:
+            elif kind == "put":
                 val, jac = self._put_block(KT, k, want_jac)
+            elif kind == "capture":
+                val, jac = self._capture_block(k, dur, z, KT, want_jac)
+            else:
+                val, jac = self._stance_block(X, KT, want_jac)
             g[b["start"]:b["start"] + b["size"]] = val
             if want_jac:
                 jv.append(jac[b["pr"], b["pc"]])
@@ -1238,8 +1396,14 @@ class ThrowProblem:
         self.iterations = iter_count
         self.log.append((iter_count, obj_value, inf_pr, inf_du))
         if self.on_iteration is not None:
-            self.on_iteration(iter_count, obj_value, inf_pr)
+            self.on_iteration(alg_mod, iter_count, obj_value, inf_pr)
         return True
+
+    def worst_violation(self, z):
+        """The largest violation of any constraint row or variable bound at z (0 when feasible)."""
+        g = self.constraints(z)
+        return float(max(np.max(self.cl - g, initial=0.0), np.max(g - self.cu, initial=0.0),
+                         np.max(self.lb - z, initial=0.0), np.max(z - self.ub, initial=0.0)))
 
     def violations(self, z):
         """Largest violation in each constraint kind (0 when satisfied)."""
@@ -1323,6 +1487,7 @@ def initial_guess(problem, durations=None):
     P = [tm.corners(tm.fk(x)) for x in X]
     for k in range(N):
         _fit_forces(problem, X, T, F, L, dur, P, k)
+    _fit_capture(problem, z)
     lb, ub = problem.lb, problem.ub
     return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
 
@@ -1355,6 +1520,7 @@ def guess_from_plan(problem, run_dir):
     P = [tm.corners(tm.fk(x)) for x in X]
     for k in (0, problem.N - 1):
         _fit_forces(problem, X, T, F, L, dur, P, k)
+    _fit_capture(problem, z)
     lb, ub = problem.lb, problem.ub
     return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
 
@@ -1394,19 +1560,46 @@ def _fit_forces(problem, X, T, F, L, dur, P, k):
     tau[:] = np.clip((base + term)[6:] / tm.tau_max, -problem.tau_frac, problem.tau_frac)
 
 
+def _fit_capture(problem, z):
+    """The support-vertex weights of each capture knot: the capture point as the nearest weighted
+    mean (least squares, weights in [0, 1] summing to one) of the vertices near the floor."""
+    if not problem.capture_knots:
+        return
+    X, dur = problem._x_dur(z)
+    KT = problem._kinematic_terms(X, False)
+    for k in problem.capture_knots:
+        p_cap = problem.capture_point(k, KT, dur)[0]
+        S = KT[k]["S"]
+        near = np.nonzero(S[:, 2] < problem.cfg["initial_guess"]["touch_height_m"])[0]
+        near = near if len(near) else np.arange(problem.ns)
+        A = np.vstack([S[near, :2].T, np.ones(len(near))])
+        b = np.zeros(problem.ns)
+        b[near] = lsq_linear(A, np.r_[p_cap, 1.0], bounds=(0.0, 1.0)).x
+        z[problem.ibeta(k)] = b
+
+
 # ---------------------------------------------------------------------------------- solving
 def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     """Continuation over the settings' rounds; each round warm-starts IPOPT from the last.
     say(text) reports the start and end of each round (None: nothing). step(round, iteration,
     distance, objective, infeasibility), if given, is called at every IPOPT iteration with the
-    current iterate's distance past the rim; rounds count from 1 (the progress bars of optimize)."""
+    current iterate's distance past the rim; rounds count from 1 (the progress bars of optimize).
+
+    IPOPT returns its last iterate, and a round that ends at its max_iter can leave that one worse
+    than, or less feasible than, one it passed. So the last round returns the best iterate it met:
+    the lowest objective among those within solver.ipopt.constr_viol_tol of every constraint and
+    bound (unscaled; restoration iterations do not count), when it beats IPOPT's final point or that
+    point is not feasible. Each round's history says which iteration it returned (best_iteration)
+    and the dual infeasibility IPOPT ended the round with (final_dual_infeasibility)."""
     import cyipopt
     rounds = rounds or problem.cfg["rounds"]
     options = problem.cfg["solver"]
+    feasible = float(options["ipopt"].get("constr_viol_tol", 1e-4))
     say = say or (lambda text: None)
     z, mult, info = z0.copy(), None, None
     history = []
     for i, rnd in enumerate(rounds):
+        last = i == len(rounds) - 1
         problem.set_round(rnd)
         nlp = cyipopt.Problem(n=problem.n, m=problem.m_rows, problem_obj=problem,
                               lb=problem.lb, ub=problem.ub, cl=problem.cl, cu=problem.cu)
@@ -1418,26 +1611,45 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
         if mult is not None:                         # start from the previous round's solution
             for key, value in options["warm_start"].items():
                 nlp.add_option(key, value)
-        if step is not None:
-            def report(iteration, objective, infeasibility, nlp=nlp, number=i + 1):
-                x = nlp.get_current_iterate(scaled=False)["x"]
+        best = {"objective": math.inf, "z": None, "iteration": None}
+
+        def watch(alg_mod, iteration, objective, infeasibility, nlp=nlp, number=i + 1, best=best, last=last):
+            x = None
+            if last and alg_mod == 0:                # the last round, not in restoration: is it the best so far?
+                worst = max(float(np.max(v, initial=0.0)) for key, v in nlp.get_current_violations(scaled=False).items()
+                            if key in ("g_violation", "x_L_violation", "x_U_violation"))
+                if worst <= feasible:
+                    x = np.array(nlp.get_current_iterate(scaled=False)["x"], dtype=float)
+                    value = problem.objective(x)
+                    if value < best["objective"]:
+                        best.update(objective=value, z=x.copy(), iteration=iteration)
+            if step is not None:
+                if x is None:
+                    x = nlp.get_current_iterate(scaled=False)["x"]
                 step(number, iteration, problem.release(*problem._x_dur(x))["distance"], objective, infeasibility)
-            problem.on_iteration = report
+
+        problem.on_iteration = watch
         say(f"round {i + 1}/{len(rounds)}: keyframe pull x{rnd['keyframe_scale']}, "
             f"complementarity {rnd['complementarity']:.0e}, slip {rnd['slip']:.0e}")
-        start = time.time()
+        start, logged = time.time(), len(problem.log)
         if mult is None:
             z, info = nlp.solve(z)
         else:
             z, info = nlp.solve(z, lagrange=mult[0], zl=mult[1], zu=mult[2])
         mult = (info["mult_g"], info["mult_x_L"], info["mult_x_U"])
+        iterations, returned = problem.iterations, problem.iterations
+        if best["z"] is not None and (problem.worst_violation(z) > feasible or best["objective"] < problem.objective(z)):
+            z, returned = best["z"], best["iteration"]
         terms = problem.objective_terms(z)
         history.append({"round": i + 1, "status": int(info["status"]),
                         "message": info["status_msg"].decode() if isinstance(info["status_msg"], bytes) else str(info["status_msg"]),
-                        "iterations": problem.iterations, "seconds": round(time.time() - start, 1),
+                        "iterations": iterations, "best_iteration": returned,
+                        "final_dual_infeasibility": (float(f"{problem.log[-1][3]:.3g}") if len(problem.log) > logged else None),
+                        "seconds": round(time.time() - start, 1),
                         "distance_m": round(terms["distance"], 4), "objective": round(terms["total"], 5)})
+        kept = "" if returned == iterations else f", returned its best iterate, iteration {returned}"
         say(f"round {i + 1}: {history[-1]['message']}  distance {terms['distance']:.3f} m  "
-            f"({history[-1]['iterations']} iterations, {history[-1]['seconds']} s)")
+            f"({iterations} iterations{kept}, {history[-1]['seconds']} s)")
     problem.on_iteration = None
     return z, info, history
 
@@ -1503,8 +1715,25 @@ def timing(problem, z):
     return report, between
 
 
+def _inside(p, pts):
+    """How far the 2-D point p lies inside the convex hull of the 2-D points pts, in m (negative:
+    outside, by at least that much); for fewer than three points, or points in a line, minus the
+    distance to the nearest of them."""
+    pts = np.asarray(pts, dtype=float).reshape(-1, 2)
+    if not len(pts):
+        return -math.inf
+    if len(pts) >= 3:
+        try:
+            eq = ConvexHull(pts).equations
+            return float(-(eq[:, :2] @ p + eq[:, 2]).max())
+        except QhullError:
+            pass
+    return -float(np.min(np.linalg.norm(pts - p, axis=1)))
+
+
 def summarize(problem, z):
-    """Plain report of a solution: timing, release, landing, limits, feet and hand usage."""
+    """Plain report of a solution: timing, release, landing, limits, feet and hand usage, the end
+    stance and how the capture point stays on the feet."""
     tm = problem.tm
     X, T, F, L, dur = problem.unpack(z)
     rel = problem.release(X, dur)
@@ -1536,7 +1765,21 @@ def summarize(problem, z):
                      "largest_joint_gaps_deg": {names[j]: round(float(joint_deg[j]), 1)
                                                 for j in np.argsort(-joint_deg)[:4]}})
     end_f = F[-1, :, 2]                      # k = N - 1: the static end stance (x_{N-2} = x_{N-1} = x_N)
-    end = {"left_share": round(float(end_f[:problem.per_foot].sum() / max(end_f.sum(), 1e-9)), 3)}
+    d = tm.fk(X[problem.N])
+    width = problem.stance_width(X[problem.N], [tm.soles.center_world(d, side) for side in ("left", "right")])
+    end = {"left_share": round(float(end_f[:problem.per_foot].sum() / max(end_f.sum(), 1e-9)), 3),
+           "stance_width_m": round(width, 3)}
+    capture = None                           # how well the capture point stays on the feet
+    if problem.capture_knots:
+        KT = problem._kinematic_terms(X, False)
+        inside = []
+        for k in problem.capture_knots:      # inside the shrunk soles' vertices within 1 mm of the floor
+            S = KT[k]["S"]
+            inside.append(_inside(problem.capture_point(k, KT, dur)[0], S[S[:, 2] < 1e-3, :2]))
+        tight = problem.capture_knots[int(np.argmin(inside))]
+        capture = {"from_s": round(float(t[problem.capture_knots[0]]), 3),
+                   "after_release_s": round(float(t[problem.capture_knots[0]] - t[problem.r]), 3),
+                   "least_inside_m": round(float(min(inside)), 4), "least_inside_at_s": round(float(t[tight]), 3)}
     phases_timing, between = timing(problem, z)
     return {
         "timing": phases_timing,
@@ -1558,6 +1801,7 @@ def summarize(problem, z):
         "feet_loaded_corners": phases[::max(1, problem.N // 18)],
         "keyframe_gaps": gaps,
         "end": end,
+        **({"capture": capture} if capture else {}),
         "objective": {k: round(v, 5) for k, v in problem.objective_terms(z).items()},
         "violations": {k: float(f"{v:.3g}") for k, v in problem.violations(z).items()},
     }

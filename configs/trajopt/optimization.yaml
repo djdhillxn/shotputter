@@ -180,6 +180,17 @@ finish:
   # k = N - 1 to [min_foot_share, 1 - min_foot_share].
   recovery_knots: 24               # [N_rec] last follow steps with two-foot load share (0: off)
   min_foot_share: 0.30             # [kappa_2f] minimum share of the robot's weight on each foot then
+  # Over the last capture_knots knots the capture point [p_cap = c + cdot sqrt(z_c / g)] stays on
+  # the feet that are on the floor, each sole's outline shrunk by capture_margin_m: from there on the
+  # robot could stop where it stands. 28 of the 40 follow knots, as in the runs that all stood
+  # (docs/runs/rock_solid_finish): the 12 fine steps right after release, while the arm brakes and
+  # the swing foot comes down, are left free.
+  capture_knots: 28                # [N_cap] last knots with the capture point on the feet (0: off)
+  capture_margin_m: 0.025          # [delta_cap] each sole's outline shrunk by this (the sole is 81 mm wide)
+  # The end stance's sole centres are at least this far apart sideways (in the pelvis's heading
+  # frame): a normal stance, like the end keyframe's 0.326 m with the feet under the hips. The plans
+  # whose feet ended under 0.25 m apart all fell in physics. null: off.
+  min_stance_width_m: 0.30         # [d_feet]
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -207,17 +218,29 @@ rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
   # (solution and multipliers). The keyframes first steer the solve, then let go [w_kf]; the
   # contact conditions tighten: complementarity [eps_c] (force x height, in weight x m) and slip
-  # [eps_s] (force x squared sliding step, in weight x m^2). max_iter and tol go to IPOPT.
-  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 250, tol: 1.0e-4}
-  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, max_iter: 300, tol: 1.0e-4}
-  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 400, tol: 1.0e-4}
+  # [eps_s] (the load at both ends of a step x its sliding distance, in weight x m: at 1e-4 a point
+  # carrying the full weight at both knots slides at most 0.05 mm a step, at 30 % of it 0.17 mm;
+  # before 2026-11-27 slip was in weight x m^2, and 1e-6, 1e-7, 1e-8 there are about 1e-3, 3e-4, 1e-4
+  # here). max_iter and tol go to IPOPT, and a round also ends once it stalls (solver: acceptable_*).
+  # The last round returns the best feasible iterate it met, which need not be where IPOPT stopped
+  # (summary.json, rounds: best_iteration and final_dual_infeasibility).
+  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-3, max_iter: 250, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 3.0e-4, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 400, tol: 1.0e-4}
 
 solver:
   ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)
     hessian_approximation: limited-memory
     limited_memory_max_history: 12
-    acceptable_tol: 1.0e-3
-    acceptable_iter: 10
+    # A round ends at its max_iter or once it stalls: acceptable_iter iterations in a row within
+    # acceptable_constr_viol_tol of feasible, with the objective changing by less than
+    # acceptable_obj_change_tol (relative) at each. IPOPT asks the same of its optimality error
+    # (acceptable_tol); with the quasi-Newton Hessian that error stays high (every round of the runs
+    # before 2026-11-27 ended at its max_iter with it at 1e2-1e5), so that part is set out of the way.
+    acceptable_tol: 1.0e+10
+    acceptable_constr_viol_tol: 1.0e-4
+    acceptable_obj_change_tol: 1.0e-5
+    acceptable_iter: 40
     constr_viol_tol: 1.0e-4
     mu_strategy: adaptive
     nlp_scaling_method: gradient-based

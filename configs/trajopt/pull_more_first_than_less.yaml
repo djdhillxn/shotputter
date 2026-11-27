@@ -1,0 +1,4 @@
+extends: optimization.yaml
+rounds:
+  - {keyframe_scale: 1.0, complementarity: 3.0e-3, slip: 1.0e-3, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 1200, tol: 1.0e-4}
