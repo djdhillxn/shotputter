@@ -12,7 +12,7 @@ from src.shot import ContactPhysicsError, ShotPlacementError
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PILOT = ROOT / "configs/experiments/the_pilot.json"
+PILOT = ROOT / "configs/waypoints/the_pilot.json"
 
 
 def pilot(**posture):
@@ -50,7 +50,7 @@ class ShotContactTests(unittest.TestCase):
         self.assertGreater(len(contact.hand_geoms), 12)
 
     def test_reset_every_keyframe_pose_without_overlap(self):
-        for path in sorted((ROOT / "configs/experiments").glob("*.json")):
+        for path in sorted((ROOT / "configs/waypoints").glob("*.json")):
             with self.subTest(config=path.name):
                 params = ThrowTrajectoryParams.from_config(path)
                 self.ctrl.reset(params)

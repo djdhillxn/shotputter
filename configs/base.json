@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Shared defaults of the keyframe pose files in experiments/. A pose file states only what differs.",
+  "description": "Shared defaults of the keyframe pose files in waypoints/. A pose file states only what differs.",
   "controller": "controller/default.json",
   "start_pose": {
     "planted_foot": "right",

@@ -19,7 +19,7 @@ while the shot hops and rolls on over the landing ground (the scene's shot-floor
 stops. The run goes on until after_s after the plan ends and the shot has stopped.
 
 Every number (timing, gains, the tracker, the finish, what counts as landed or fallen, pictures) is
-in the playback section of the run's config.yaml (from configs/throw/optimization.yaml or the
+in the playback section of the run's config.yaml (from configs/trajopt/optimization.yaml or the
 variant it was solved with), and each play writes the settings it used back there; the plan's own
 model (scene, start keyframe, sole points, the hand's cradle) comes from the rest of that file and
 cradle.json.
@@ -27,8 +27,6 @@ cradle.json.
     python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, filmstrip.png, throw.gif
     mjpython -m src.traj_opt --view RUN_DIR     # watch the rollout (loops)
     ... --config FILE                           # with FILE's playback section instead
-    ... --bucky                                 # the Bucky Badger logo on the chest (src/looks.py;
-                                                # pictures and viewer only, never the physics)
 
 A knot of the plan becomes a keyframe pose file in the pose-file schema (configs/README.md): the
 planted foot's ankle point and heading as the plan has them, all 51 joint angles of that knot,
@@ -37,7 +35,7 @@ plan's own left-foot share at that knot, so the pose is settled into a stance th
 (turn it off in the file for an in-motion snapshot). It never overwrites a file unless asked to.
 
     python -m src.traj_opt --list RUN_DIR       # every knot: time, feet, loads
-    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
+    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/waypoints/MY_POSE.json
 """
 
 import json
@@ -49,7 +47,6 @@ import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
-from . import looks
 from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_config
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
@@ -63,11 +60,11 @@ BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers
 
 
 def playback_settings(config, where):
-    """The playback section of a full config: a configs/throw YAML, or a run's config.yaml,
+    """The playback section of a full config: a configs/trajopt YAML, or a run's config.yaml,
     with any newer default playback keys filled in from optimization.yaml."""
     if "playback" not in config:
         raise ValueError(f"{where} has no playback section; play the run once with --config "
-                         "configs/throw/optimization.yaml, which also writes those settings into its config.yaml")
+                         "configs/trajopt/optimization.yaml, which also writes those settings into its config.yaml")
     return merge_config(load_optimization()["playback"], config["playback"])
 
 
@@ -843,26 +840,24 @@ class PlanFollower:
 
 
 # ------------------------------------------------------------------------------ pictures
-def save_pictures(follower, out_dir, label="MuJoCo physics", model=None):
+def save_pictures(follower, out_dir, label="MuJoCo physics"):
     """filmstrip.png (still frames with times; the last one from pictures.landing_camera, which
-    takes in the landing mark) and throw.gif (the whole rollout). model: the one that draws the
-    frames (src/looks.py; default: the simulated one)."""
+    takes in the landing mark) and throw.gif (the whole rollout)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from PIL import Image
     out_dir = Path(out_dir)
-    model = follower.model if model is None else model
     pics = follower.config["pictures"]
     times, frames = follower.times - follower.hold_s, follower.frames
     t_rel = follower.t_release
     landing = None if follower.landing is None else (follower.landing, follower.landing_time)
-    mark = lambda sel: _marking(model, landing, follower.times[sel])
+    mark = lambda sel: _marking(follower.model, landing, follower.times[sel])
     picks = [0.0, 0.33 * t_rel, 0.66 * t_rel, 0.85 * t_rel, t_rel, t_rel + 0.08, follower.t_end, times[-1]]
     idx = [int(np.argmin(np.abs(times - p))) for p in picks]
     size = tuple(pics["still_size"])
-    images = (render_frames(model, frames[idx[:-1]], size, **pics["camera"], before=mark(idx[:-1]))
-              + render_frames(model, frames[idx[-1:]], size, **pics["landing_camera"], before=mark(idx[-1:])))
+    images = (render_frames(follower.model, frames[idx[:-1]], size, **pics["camera"], before=mark(idx[:-1]))
+              + render_frames(follower.model, frames[idx[-1:]], size, **pics["landing_camera"], before=mark(idx[-1:])))
     fig, axes = plt.subplots(2, 4, figsize=(16, 7.4), dpi=110)
     for k, (ax, i, img) in enumerate(zip(axes.flat, idx, images)):
         ax.imshow(img)
@@ -875,15 +870,14 @@ def save_pictures(follower, out_dir, label="MuJoCo physics", model=None):
     plt.close(fig)
     step = max(1, int(round(pics["gif_frame_s"] / (times[1] - times[0])))) if len(times) > 1 else 1
     sel = list(range(0, len(frames), step))
-    gif = render_frames(model, frames[sel], tuple(pics["gif_size"]), **pics["camera"], before=mark(sel))
+    gif = render_frames(follower.model, frames[sel], tuple(pics["gif_size"]), **pics["camera"], before=mark(sel))
     Image.fromarray(gif[0]).save(out_dir / "throw.gif", save_all=True,
                                  append_images=[Image.fromarray(g) for g in gif[1:]],
                                  duration=pics["gif_frame_ms"], loop=0)
 
 
-def render_plan(run_dir, out_name="plan_filmstrip.png", config=None, bucky=False):
-    """The optimized plan itself (poses set directly, shot in the hand then on its ballistic path);
-    bucky: with the logo on the chest (src/looks.py)."""
+def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
+    """The optimized plan itself (poses set directly, shot in the hand then on its ballistic path)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -891,7 +885,7 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None, bucky=False
     plan = np.load(run_dir / "plan.npz")
     plan_config, cradle = load_run(run_dir)
     pics = (config or playback_settings(plan_config, run_dir / "config.yaml"))["pictures"]
-    model = looks.render_model(scene_path(plan_config), bucky)
+    model = mujoco.MjModel.from_xml_path(scene_path(plan_config))
     data = mujoco.MjData(model)
     kin_shot = model.jnt_qposadr[model.joint("shot_free_joint").id]
     wrist = model.body("right_wrist_yaw_link").id
@@ -924,14 +918,12 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None, bucky=False
 
 
 # ------------------------------------------------------------------------------ entry points
-def play(run_dir, config=None, pictures=True, bucky=False):
+def play(run_dir, config=None, pictures=True):
     """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, the pictures, and the
     playback settings used written into the run's config.yaml (config: those settings; default:
-    the ones already there). bucky: the pictures show the logo on the chest (src/looks.py); the
-    simulation is the plain scene's either way."""
+    the ones already there)."""
     follower = PlanFollower(run_dir, config)
     config = follower.config
-    look = looks.render_model(scene_path(follower.plan_config), True) if bucky and pictures else None
     metrics = follower.run()
     summary_path = Path(run_dir) / "summary.json"
     if summary_path.exists():
@@ -944,24 +936,23 @@ def play(run_dir, config=None, pictures=True, bucky=False):
              landing_time=follower.landing_time if landed else np.nan)
     dump_yaml(dict(follower.plan_config, playback=config), Path(run_dir) / "config.yaml")
     if pictures:
-        save_pictures(follower, run_dir, model=look)
-        render_plan(run_dir, config=config, bucky=bucky)
+        save_pictures(follower, run_dir)
+        render_plan(run_dir, config=config)
     print(json.dumps(metrics, indent=2))
     return metrics
 
 
-def view(run_dir, config=None, bucky=False):
-    """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping;
-    bucky: with the logo on the chest (src/looks.py)."""
+def view(run_dir, config=None):
+    """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping."""
     import time
     import mujoco.viewer
     run_dir = Path(run_dir)
     config = config or playback_settings(load_run(run_dir)[0], run_dir / "config.yaml")
     speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
-    model = looks.render_model(scene_path(load_run(run_dir)[0]), bucky)
     if not (run_dir / "rollout.npz").exists():
         play(run_dir, config, pictures=False)
     roll = np.load(run_dir / "rollout.npz")
+    model = mujoco.MjModel.from_xml_path(scene_path(load_run(run_dir)[0]))
     data = mujoco.MjData(model)
     frames, times = roll["qpos"], roll["times"]
     landing = None                                # a rollout made before the landing mark has none

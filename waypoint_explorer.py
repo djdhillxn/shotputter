@@ -5,7 +5,7 @@ waypoint_explorer.py
 Local HTTP Server and CLI Launcher for the Unitree H1-2 Shotput Waypoint Explorer.
 
 Serves the interactive standalone UI (`waypoint_explorer.html`) and provides REST endpoints
-to list, load, and directly save experiment waypoint configurations to disk in `configs/experiments/`.
+to list, load, and directly save the keyframe pose files (waypoint configurations) to disk in `configs/waypoints/`.
 """
 
 import argparse
@@ -25,8 +25,8 @@ from src.configuration import CONFIG_DIR, _read_inherited, merge_config
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-EXPERIMENTS_DIR = PROJECT_ROOT / "configs" / "experiments"
-DEFAULT_CONFIG_PATH = EXPERIMENTS_DIR / "the_pilot.json"
+WAYPOINTS_DIR = PROJECT_ROOT / "configs" / "waypoints"
+DEFAULT_CONFIG_PATH = WAYPOINTS_DIR / "the_pilot.json"
 HTML_FILE = PROJECT_ROOT / "waypoint_explorer.html"
 
 
@@ -89,7 +89,7 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
 
         if path == "/api/config":
             query = urllib.parse.parse_qs(parsed.query)
-            file_param = query.get("file", ["configs/experiments/the_pilot.json"])[0]
+            file_param = query.get("file", ["configs/waypoints/the_pilot.json"])[0]
             self._handle_load_config(file_param)
             return
 
@@ -114,7 +114,7 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Endpoint not found")
 
     def _handle_create_config(self):
-        """Create a NEW config file in configs/experiments/ (never overwrites)."""
+        """Create a NEW config file in configs/waypoints/ (never overwrites)."""
         try:
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -127,13 +127,13 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError as e:
                 self._send_json({"error": str(e)}, status_code=400)
                 return
-            target = EXPERIMENTS_DIR / filename
+            target = WAYPOINTS_DIR / filename
             rel_path = str(target.relative_to(PROJECT_ROOT))
             if target.exists():
                 self._send_json({"error": f"{rel_path} already exists; pick another name.",
                                  "path": rel_path}, status_code=409)
                 return
-            EXPERIMENTS_DIR.mkdir(parents=True, exist_ok=True)
+            WAYPOINTS_DIR.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Created new config {target}")
             self._send_json({"status": "ok", "path": rel_path, "name": filename})
@@ -177,8 +177,8 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_list_configs(self):
         configs = []
-        if EXPERIMENTS_DIR.exists():
-            for f in sorted(EXPERIMENTS_DIR.glob("*.json")):
+        if WAYPOINTS_DIR.exists():
+            for f in sorted(WAYPOINTS_DIR.glob("*.json")):
                 rel_path = f.relative_to(PROJECT_ROOT)
                 has_waypoints = False
                 desc = ""
@@ -196,7 +196,7 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
                     "description": desc,
                     "is_default": (f.resolve() == DEFAULT_CONFIG_PATH.resolve()),
                 })
-        self._send_json({"configs": configs, "default": "configs/experiments/the_pilot.json"})
+        self._send_json({"configs": configs, "default": "configs/waypoints/the_pilot.json"})
 
     def _resolve_safe_path(self, rel_or_abs):
         candidate = (PROJECT_ROOT / rel_or_abs).resolve()
@@ -223,7 +223,7 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
             raw_body = self.rfile.read(length)
             payload = json.loads(raw_body.decode("utf-8"))
 
-            rel_path = payload.get("filePath", "configs/experiments/the_pilot.json")
+            rel_path = payload.get("filePath", "configs/waypoints/the_pilot.json")
             data = payload.get("data")
             if data is None:
                 self._send_json({"error": "Missing 'data' in request body"}, status_code=400)
@@ -304,7 +304,7 @@ def main():
     print("=" * 80)
     print(f"  Project Root       : {PROJECT_ROOT}")
     print(f"  Explorer URL       : {url}")
-    print(f"  Default Experiment : configs/experiments/the_pilot.json")
+    print(f"  Default File       : configs/waypoints/the_pilot.json")
     print(f"  Live Disk Saving   : ENABLED (overwrites file and writes .bak backup)")
     print("=" * 80)
     print("Serving HTTP. Press Ctrl+C to terminate the server.\n")

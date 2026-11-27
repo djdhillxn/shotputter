@@ -269,7 +269,7 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def with_end_keyframe(config):
-        config["keyframes"].append({"file": "configs/experiments/the_final_resting_one.json", "knot": "end",
+        config["keyframes"].append({"file": "configs/waypoints/the_final_resting_one.json", "knot": "end",
                                     "weight": 1.0, "placement": "free"})
         return config
 
@@ -594,7 +594,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         d.time = f.hold_s + 0.5 * f.t_end
         f.torques()
         self.assertIsNone(f.finish_report)
-        stance = keyframe_poses(m, ["configs/experiments/the_final_resting_one.json"])[0]
+        stance = keyframe_poses(m, ["configs/waypoints/the_final_resting_one.json"])[0]
         f.plan["qpos"][-1][kin.act_qpos_adr[:T.BODY]] = stance[kin.act_qpos_adr[:T.BODY]]
         d.qpos[:] = stance                              # two flat feet, moved 4 cm and turned 0.2 rad
         d.qpos[0] += 0.04
@@ -721,39 +721,6 @@ class ThrowOptimizationTests(unittest.TestCase):
             mujoco.mj_step(m, d)
         self.assertLess(np.linalg.norm(d.qpos[a:a + 2] - [4.0, 0.0]), 1.0)          # it rolled a short way
         self.assertLess(np.linalg.norm(d.qvel[v:v + 3]), 0.05)                       # and stopped
-
-    def test_the_bucky_logo_changes_the_pictures_not_the_physics(self):
-        """--bucky draws with a copy of the scene that wears the logo (src/looks.py): a massless mesh
-        on the chest that touches nothing. Same coordinates, masses and inertias as the scene, and
-        the same simulation step for step (the robot standing, the shot falling past its hand)."""
-        import tempfile
-        from pathlib import Path
-        from PIL import Image
-        from src import looks
-        scene = T.scene_path(self.problem.cfg)
-        rows, cols = np.mgrid[:60, :40]
-        card = np.zeros((60, 40, 4), np.uint8)                 # a stand-in logo: a red disk, clear around it
-        card[((rows - 30) / 28) ** 2 + ((cols - 20) / 18) ** 2 <= 1] = [197, 5, 12, 255]
-        with tempfile.TemporaryDirectory() as tmp:
-            Image.fromarray(card).save(Path(tmp) / "logo.png")
-            spec = mujoco.MjSpec.from_file(scene)
-            looks.add_logo(spec, Path(tmp) / "logo.png", **looks.CHEST)
-            dressed = spec.compile()
-        plain = mujoco.MjModel.from_xml_path(scene)
-        for count in ("nq", "nv", "nu", "nbody", "njnt"):
-            self.assertEqual(getattr(dressed, count), getattr(plain, count))
-        for field in ("body_mass", "body_inertia", "body_ipos", "dof_armature", "actuator_ctrlrange"):
-            np.testing.assert_array_equal(getattr(dressed, field), getattr(plain, field))
-        logo = dressed.geom("bucky").id
-        self.assertEqual((dressed.geom_contype[logo], dressed.geom_conaffinity[logo]), (0, 0))
-        self.assertEqual(dressed.geom_bodyid[logo], dressed.body("torso_link").id)
-        ends = []
-        for m in (plain, dressed):
-            d = mujoco.MjData(m)
-            for _ in range(400):
-                mujoco.mj_step(m, d)
-            ends.append(np.r_[d.qpos, d.qvel])
-        np.testing.assert_array_equal(ends[0], ends[1])
 
 
 if __name__ == "__main__":

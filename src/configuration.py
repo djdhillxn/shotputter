@@ -3,11 +3,11 @@ configuration.py
 ----------------
 Every config file of the project.
 
-JSON keyframe pose files (configs/base.json, configs/experiments/): loading, inheritance,
+JSON keyframe pose files (configs/base.json, configs/waypoints/): loading, inheritance,
 validation and reproducible snapshots. Paths in extends/controller are relative to the file
 declaring them. Objects merge recursively; lists and individual values replace their parents.
 
-YAML files of the trajectory optimization and its physics playback (configs/throw/: the solve's
+YAML files of the trajectory optimization and its physics playback (configs/trajopt/: the solve's
 settings and, in the section playback, the playback's): a file may begin with `extends: <file>`
 (a path relative to itself). It then states only what differs from that file: every key it
 states must already exist there (a misspelt key is an error, not a silently ignored setting), a
@@ -28,7 +28,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "configs"
-OPTIMIZATION_YAML = CONFIG_DIR / "throw" / "optimization.yaml"
+OPTIMIZATION_YAML = CONFIG_DIR / "trajopt" / "optimization.yaml"
 WAYPOINT_KEYS = ("name", "duration_s", "hold_duration_s", "transition_duration_s", "posture", "solved")
 
 
@@ -92,14 +92,14 @@ def _read_inherited(path, stack=()):
 
 
 def config_path(name_or_path):
-    """A pose file's path, from a path or a bare name in configs/experiments (e.g. the_pilot)."""
+    """A pose file's path, from a path or a bare name in configs/waypoints (e.g. the_pilot)."""
     candidate = Path(name_or_path)
     if candidate.suffix or candidate.exists():
         return candidate.resolve()
-    exp_file = CONFIG_DIR / "experiments" / f"{name_or_path}.json"
-    if not exp_file.exists():
+    pose_file = CONFIG_DIR / "waypoints" / f"{name_or_path}.json"
+    if not pose_file.exists():
         raise ValueError(f"Unknown pose file: {name_or_path}")
-    return exp_file.resolve()
+    return pose_file.resolve()
 
 
 def _number(value, label):
@@ -211,7 +211,7 @@ def validate_config(config):
 
 
 def load_config(name_or_path):
-    """Load a JSON pose file (a path, or a bare name in configs/experiments) with everything it inherits."""
+    """Load a JSON pose file (a path, or a bare name in configs/waypoints) with everything it inherits."""
     defaults = _read_inherited(CONFIG_DIR / "base.json")
     resolved = merge_config(defaults, _read_inherited(config_path(name_or_path)))
     return validate_config(resolved)

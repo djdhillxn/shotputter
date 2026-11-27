@@ -1144,15 +1144,15 @@
     </div>
 
     <div class="top-actions">
-      <!-- Experiment Config Dropdown -->
+      <!-- Waypoints File Dropdown -->
       <label style="display:flex; align-items:center; gap:6px; font-weight:600; font-size:12px;">
         Config:
-        <select id="configSelect" class="input-select" title="Select Experiment Configuration">
-          <option value="configs/experiments/the_pilot.json" selected>the_pilot.json</option>
+        <select id="configSelect" class="input-select" title="Select a waypoints file">
+          <option value="configs/waypoints/the_pilot.json" selected>the_pilot.json</option>
         </select>
       </label>
 
-      <button id="btnNewFile" class="btn" title="Create a new JSON config in configs/experiments/ (e.g. a keyframe like power_position)">
+      <button id="btnNewFile" class="btn" title="Create a new JSON config in configs/waypoints/ (e.g. a keyframe like power_position)">
         ＋ New File
       </button>
 
@@ -1442,7 +1442,7 @@
   <div id="jsonModal" class="modal-backdrop">
     <div class="modal-box">
       <div class="modal-header">
-        <div class="modal-title">Raw Experiment Configuration JSON</div>
+        <div class="modal-title">Raw Waypoints File JSON</div>
         <button id="btnCloseModal" class="btn btn-icon">✕</button>
       </div>
       <div class="modal-body">
@@ -1466,7 +1466,7 @@
         <label style="display:flex; flex-direction:column; gap:4px; font-weight:600;">
           Name
           <input type="text" id="newFileName" class="base-num-input" style="width:100%; text-align:left;" placeholder="power position" />
-          <span style="font-weight:400; color:#64748b;">Saved as <code id="newFilePreview">configs/experiments/….json</code> (never overwrites an existing file)</span>
+          <span style="font-weight:400; color:#64748b;">Saved as <code id="newFilePreview">configs/waypoints/….json</code> (never overwrites an existing file)</span>
         </label>
         <label style="display:flex; flex-direction:column; gap:4px; font-weight:600;">
           Start from
@@ -1645,7 +1645,7 @@
     // APPLICATION STATE
     // =========================================================================
     let currentConfig = JSON.parse(JSON.stringify(STARTER_TEMPLATE));
-    let currentFilePath = "configs/experiments/the_pilot.json";
+    let currentFilePath = "configs/waypoints/the_pilot.json";
     let isServerConnected = false;
     let selectedCategory = "active";
     let searchQuery = "";
@@ -2704,7 +2704,7 @@
     }
     function updateNewFilePreview() {
       const fn = sanitizeConfigName(document.getElementById("newFileName").value);
-      document.getElementById("newFilePreview").textContent = `configs/experiments/${fn || "….json"}`;
+      document.getElementById("newFilePreview").textContent = `configs/waypoints/${fn || "….json"}`;
     }
     function buildNewConfig(sourceChoice, description) {
       let cfg;

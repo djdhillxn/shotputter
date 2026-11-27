@@ -2,11 +2,11 @@
 """
 run_shotput.py
 --------------
-Look at a keyframe pose file (configs/experiments/*.json) in MuJoCo: the pose as reset() puts it
+Look at a keyframe pose file (configs/waypoints/*.json) in MuJoCo: the pose as reset() puts it
 and, for a balance-solved pose, its hold under full physics.
 
-  mjpython run_shotput.py --config configs/experiments/the_pilot.json --preview   # viewer, paused at t = 0
-  mjpython run_shotput.py --config configs/experiments/the_pilot.json             # viewer, holding the pose
+  mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview   # viewer, paused at t = 0
+  mjpython run_shotput.py --config configs/waypoints/the_pilot.json             # viewer, holding the pose
   python run_shotput.py --config FILE --preview --headless --output-dir DIR       # pictures at t = 0
   python run_shotput.py --config FILE --headless --duration 5 --output-dir DIR    # hold: metrics, telemetry, plot
 
@@ -164,7 +164,7 @@ def save_run_info(output_dir, experiment):
 def main():
     parser = argparse.ArgumentParser(description="Preview a keyframe pose file in MuJoCo, or hold it under physics")
     parser.add_argument("--config", type=Path, required=True,
-                        help="Keyframe pose file (configs/experiments/*.json), or a saved resolved_config.json")
+                        help="Keyframe pose file (configs/waypoints/*.json), or a saved resolved_config.json")
     parser.add_argument("--headless", action="store_true", help="Save results without opening the viewer")
     parser.add_argument("--preview", action="store_true", help="Only the pose at t=0; headless saves t=0 images")
     parser.add_argument("--paused", action="store_true", default=None, help="Open the viewer paused (P to play)")

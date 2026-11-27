@@ -1,7 +1,9 @@
-# another one bites the dust
+<!-- # another one bites the dust -->
+# Configuration guide
 
 
-#### what we dowe have here
+<!-- #### what we dowe have here -->
+## The robot and the scene
 
 In our standing technique, we can see that the
 body initially faces world −y, sideways to the +x sector, with an untwisted torso.
@@ -31,14 +33,14 @@ hold under physics. [Saved preview](../docs/standing_sideways_preview/phases/pha
 | `<visual>`, lights, materials | Appearance/render settings | Improve inspection images |
 
 We refer to the [XML readthedocs](https://mujoco.readthedocs.io/en/stable/XMLreference.html) by MuJoCo
-while defines these elements and contact-filter bitmasks.
+which defines these elements and contact-filter bitmasks.
 We obtain the following details for our scene.
 <!-- [MuJoCo XML reference](https://mujoco.readthedocs.io/en/stable/XMLreference.html) -->
 - The shot is a free body. All palm/finger and robot collision meshes accept shot contact; collisions remain enabled after separation. Visual duplicates remain non-colliding.
 - `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
 - The scene has no equality constraint: nothing holds the shot (or the pelvis).
-- The physics playback of a planned throw opens the right fingers over 80 ms at the planned release. `release_time_s` in results is measured separation; early separation is `grip_loss`, in a hold too.
-- Each physics step is checked against a 1 mm penetration limit. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](../README.md#numerical-tolerance-and-failure-handling).
+- The physics playback of a planned throw opens the right fingers over 60 ms, starting 5 ms before the planned release. `release_time_s` in results is measured separation; early separation is `grip_loss`, in a hold too.
+- Each physics step is checked against penetration limits of 1 mm into the robot and 10 mm into the floor. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](../README.md#numerical-tolerance-and-failure-handling).
 - The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
 - The dynamics and ballistics code reads the shot's mass and radius and gravity from the loaded model. `src/shot.py` rejects a shot that breaks the rules (7.26 kg, 110–130 mm diameter).
 
@@ -151,10 +153,11 @@ To inspect, visualize, and edit trajectory waypoints (such as `the_pilot.json`) 
 ```bash
 python waypoint_explorer.py
 ```
-This serves a standalone browser visualizer at `http://localhost:8050/waypoint_explorer.html` (with a pure white background, color-coded positive/zero/negative values, change-detection badges, inline angle/stepper editors, and 1-click direct saving to `configs/experiments/`).
+This serves a standalone browser visualizer at `http://localhost:8050/waypoint_explorer.html` (with a pure white background, color-coded positive/zero/negative values, change-detection badges, inline angle/stepper editors, and 1-click direct saving to `configs/waypoints/`). Its **New File**
+button starts a new pose file in `configs/waypoints/` (it never overwrites one).
 You can also open [waypoint_explorer.html](../waypoint_explorer.html) directly in any browser.
 
-We also follow other artices/websitres for more reference such as follows.
+We also follow other articles/websites for more reference such as follows.
 - <https://www.docs.quadruped.de/projects/h1/html/h1-2_overview.html>
 - <https://marketing.unitree.com/article/en/H1-2/User_Manual.html>
 
@@ -166,17 +169,17 @@ about what we can do to modify it.
 Copy a keyframe file into the same directory, so its relative parent path still works:
 
 ```bash
-cp -n configs/experiments/the_pilot.json configs/experiments/my_pose.json
-mjpython run_shotput.py --config configs/experiments/my_pose.json --preview
+cp -n configs/waypoints/the_pilot.json configs/waypoints/my_pose.json
+mjpython run_shotput.py --config configs/waypoints/my_pose.json --preview
 ```
 
-Edit `my_pose.json`, then close and rerun the viewer to load your changes. `--preview` opens at **t=0, paused, with the shot attached**. Use the mouse to inspect the body and hand. Press **P** to simulate a hold under physics; **R** restores the initial pose and pauses. Preview holds the initial joint reference and prevents throwing.
+Edit `my_pose.json` and save it: the open viewer reloads it by itself (`--no-watch` turns that off). `--preview` opens at **t=0, paused, with the shot in the hand**. Use the mouse to inspect the body and hand. Press **P** to simulate a hold under physics; **R** reloads the file, restores the initial pose and pauses. Preview holds the initial joint reference and prevents throwing.
 
-Here is the shape of a small custom file saved in `configs/experiments/`:
+Here is the shape of a small custom file saved in `configs/waypoints/`:
 
 ```json
 {
-  "extends": "../experiments/the_pilot.json",
+  "extends": "../waypoints/the_pilot.json",
   "description": "The pilot with less weight on the left foot",
   "balance_solve": {
     "left_foot_weight": 0.25
@@ -193,7 +196,7 @@ child file replaces the pilot's pose, so edit the pose in a copy of the file.
 
 Angles are **radians**, positions meters, and durations seconds. As a first experiment, change both knees together and keep `hip_pitch + knee + ankle_pitch = 0` for each leg to keep its foot approximately level in this simplified sagittal posture. These illustrative values do not certify balance.
 
-Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../README.md#the-shot).
+Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../README.md#the-shot-in-the-hand-the-contact-model).
 
 ## Make a pose stand: the `balance_solve` section
 
@@ -224,7 +227,7 @@ With `start_pose.other_foot_xy_m` and `other_foot_heading_deg` set, both feet ar
 Print what the solve changed, joint by joint:
 
 ```bash
-python -m src.stance configs/experiments/the_pilot.json
+python -m src.stance configs/waypoints/the_pilot.json
 ```
 
 `python -m src.stance FILE --write-solved` (and every `run_shotput.py` run) writes a read-only `"solved"` entry into each waypoint: all 51 joint angles and, for the balance-solved waypoint 0, the solved world yaw of the pelvis, chest and both feet, the weight share and the floating base. The explorer shows these in each waypoint header; a waypoint that was never solved shows "—", and editing a joint clears the stale values. The controller ignores `solved`.
@@ -240,16 +243,16 @@ python -m src.stance configs/experiments/the_pilot.json
 
 ```bash
 # Save initial geometry and a hand close-up.
-python run_shotput.py --config configs/experiments/my_pose.json \
+python run_shotput.py --config configs/waypoints/my_pose.json \
   --preview --headless --output-dir docs/runs/my_pose_picture_001
 
 # Let gravity and the controller test the pose. This can reveal an unstable pose.
-python run_shotput.py --config configs/experiments/my_pose.json \
+python run_shotput.py --config configs/waypoints/my_pose.json \
   --headless --duration 5 --render \
   --output-dir docs/runs/my_pose_hold_001
 
 # Hold the pose in the viewer.
-mjpython run_shotput.py --config configs/experiments/my_pose.json
+mjpython run_shotput.py --config configs/waypoints/my_pose.json
 ```
 
 ## Files and their responsibilities
@@ -257,14 +260,14 @@ mjpython run_shotput.py --config configs/experiments/my_pose.json
 ```text
 configs/
 ├── base.json                      shared defaults of the keyframe pose files
-├── experiments/                   the keyframe pose files
+├── waypoints/                     the keyframe pose files
 │   ├── the_pilot.json             the balanced start, both feet where they stay
 │   ├── the_one_after_the_initial_stance.json   turned toward the sector
 │   ├── the_release_position.json  the instant before the shot leaves the hand
 │   ├── the_final_resting_one.json the finish after the throw, without the shot
 │   └── an_intermediate_position.json  an intermediate keyframe (two waypoints)
 ├── controller/default.json        named joint gains, finger grip, balance gains, diagnostics, shot contact
-└── throw/                         the trajectory optimization and its physics playback (YAML)
+└── trajopt/                       the trajectory optimization and its physics playback (YAML)
     ├── optimization.yaml          every setting of the solve, and of the playback (its playback: section)
     └── *.yaml                     variants: extends it and states what differs
 ```
@@ -295,7 +298,7 @@ Example: change one gain for this experiment while inheriting all other tuning:
 
 ```json
 {
-  "extends": "../experiments/the_pilot.json",
+  "extends": "../waypoints/the_pilot.json",
   "controller": {
     "joint_gains": {
       "right_elbow_joint": {"kp": 140.0, "kd": 6.0}
@@ -339,7 +342,7 @@ Preview snapshots retain their preview flag. To hold the pose under physics, use
 
 ## Optimization and remaining constants
 
-The trajectory optimization of the throw and its physics playback have their own YAML configs in `throw/` (`optimization.yaml` and its variants); the main [README](../README.md) shows how to run them. They start from the keyframe pose files listed in `optimization.yaml`.
+The trajectory optimization of the throw and its physics playback have their own YAML configs in `trajopt/`; the main [README](../README.md) shows how to run them. Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, and the keyframe pose files it starts from) is in [trajopt/optimization.yaml](trajopt/optimization.yaml), the default, and every setting of the physics playback (timing, gains, tracker, what counts as landed or fallen) in its `playback:` section. A variant file starts with `extends: optimization.yaml` and states only what differs; pass it with `--config FILE` (also for `--play`/`--view`, which otherwise use the run's own `config.yaml`). Each start of a run saves the config it used as `config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it.
 
 Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The ballistics and dynamics code reads the shot's mass and radius and gravity from it. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
 
@@ -364,11 +367,11 @@ On macOS:
 
 | Keyframe | Config file | The pose | Primary interactive viewer command |
 | :--- | :--- | :--- | :--- |
-| **The pilot** | [`experiments/the_pilot.json`](experiments/the_pilot.json) | The balanced start: both feet where they stay through the throw (no step), shot in the cradled palm | `mjpython run_shotput.py --config configs/experiments/the_pilot.json --preview` |
-| **Turned** | [`experiments/the_one_after_the_initial_stance.json`](experiments/the_one_after_the_initial_stance.json) | Turned toward the sector, weight on the left foot, right foot on its toe | `mjpython run_shotput.py --config configs/experiments/the_one_after_the_initial_stance.json --preview` |
-| **Release** | [`experiments/the_release_position.json`](experiments/the_release_position.json) | The instant before the shot leaves the hand | `mjpython run_shotput.py --config configs/experiments/the_release_position.json --preview` |
-| **Finish** | [`experiments/the_final_resting_one.json`](experiments/the_final_resting_one.json) | The finish after the throw, balanced without the shot | `mjpython run_shotput.py --config configs/experiments/the_final_resting_one.json --preview` |
-| **Intermediate** | [`experiments/an_intermediate_position.json`](experiments/an_intermediate_position.json) | An intermediate keyframe (two waypoints) | `mjpython run_shotput.py --config configs/experiments/an_intermediate_position.json --preview` |
+| **The pilot** | [`waypoints/the_pilot.json`](waypoints/the_pilot.json) | The balanced start: both feet where they stay through the throw (no step), shot in the cradled palm | `mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview` |
+| **Turned** | [`waypoints/the_one_after_the_initial_stance.json`](waypoints/the_one_after_the_initial_stance.json) | Turned toward the sector, weight on the left foot, right foot on its toe | `mjpython run_shotput.py --config configs/waypoints/the_one_after_the_initial_stance.json --preview` |
+| **Release** | [`waypoints/the_release_position.json`](waypoints/the_release_position.json) | The instant before the shot leaves the hand | `mjpython run_shotput.py --config configs/waypoints/the_release_position.json --preview` |
+| **Finish** | [`waypoints/the_final_resting_one.json`](waypoints/the_final_resting_one.json) | The finish after the throw, balanced without the shot | `mjpython run_shotput.py --config configs/waypoints/the_final_resting_one.json --preview` |
+| **Intermediate** | [`waypoints/an_intermediate_position.json`](waypoints/an_intermediate_position.json) | An intermediate keyframe (two waypoints) | `mjpython run_shotput.py --config configs/waypoints/an_intermediate_position.json --preview` |
 
 The turned and release keyframes are snapshots of a pose passed through in motion: they have no balance solve, so they can be previewed but not held.
 
@@ -379,24 +382,24 @@ The turned and release keyframes are snapshots of a pose passed through in motio
 #### 1. Inspecting starting poses (Interactive preview)
 Open paused at $t=0$ with the shot initialized without overlap near the hand. Use the mouse to rotate, pan, and inspect joint angles:
 ```bash
-mjpython run_shotput.py --config configs/experiments/the_pilot.json --preview
+mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview
 ```
 
 #### 2. Testing static balance under physics (5-second hold)
 Let gravity and joint feedback act without releasing the shot to see if the pose balances or falls:
 ```bash
 # Interactive viewer hold (press P to unpause and watch)
-mjpython run_shotput.py --config configs/experiments/the_pilot.json --paused
+mjpython run_shotput.py --config configs/waypoints/the_pilot.json --paused
 
 # Headless hold evaluation with saved telemetry and GRF diagnostics
-python run_shotput.py --config configs/experiments/the_pilot.json \
+python run_shotput.py --config configs/waypoints/the_pilot.json \
   --headless --duration 5.0 --output-dir docs/runs/pilot_hold_001
 ```
 
 #### 3. Measuring a hold and exporting diagnostic figures (Headless)
 Save `metrics.json`, `telemetry.npz`, `motion_diagnostics.png` and body/hand snapshots:
 ```bash
-python run_shotput.py --config configs/experiments/the_pilot.json \
+python run_shotput.py --config configs/waypoints/the_pilot.json \
   --headless --render --output-dir docs/runs/pilot_render_001
 ```
 
@@ -409,6 +412,14 @@ The throw itself is planned by the trajectory optimization and played back in ph
 **`P`** for Playing / Pausing physics simulation,
 **`N`** to advance physics by one timestep ($0.0005\text{ s}$).
 **`F`** advances physics by approximately $0.05\text{ s}$.
-**`G`** allows for jumping to the next inspection phase checkpoint.
-Finally, we have **`R`** to reset simulation to $t=0$ initial posture and pause. **`Esc`** is to exit the MuJoCo viewer.
+**`G`** allows for jumping to the next inspection phase checkpoint (after the last one, it advances $0.25\text{ s}$).
+Finally, we have **`R`** to reload the pose file and reset simulation to $t=0$ initial posture and pause. **`Esc`** is to exit the MuJoCo viewer.
+
+The viewer opens frozen at **t = 0** with the shot in the hand. Pausing freezes time; it does not
+test whether the pose balances, so press **P** to let gravity and the controller act. Use the mouse
+to orbit, pan, and zoom; the overlay shows the time, the controller interval and the measured shot
+contact. The viewer displays a copy of the simulation state: mouse perturbations and state sliders
+on that copy do not drive the controller's physics. These keys are `run_shotput.py`'s viewer; the
+`--view` of a solved throw (`src.traj_opt`) simply loops its rollout. See
+[MuJoCo's viewer documentation](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer).
 

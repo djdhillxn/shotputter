@@ -11,7 +11,7 @@ import numpy as np
 from src.configuration import CONFIG_DIR
 from src.controller import SHOT_PARKED_XY_M, ThrowTrajectoryParams, WholeBodyShotPutController
 
-FINISH = CONFIG_DIR / "experiments" / "the_final_resting_one.json"
+FINISH = CONFIG_DIR / "waypoints" / "the_final_resting_one.json"
 
 
 class HoldingShotTests(unittest.TestCase):

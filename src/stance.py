@@ -25,8 +25,8 @@ The controller runs solve_stance from reset() when the pose file's "balance_solv
 (configs/README.md). Run this file for a report of a pose file's solve, or to store its "solved"
 entries:
 
-    python -m src.stance configs/experiments/the_pilot.json
-    python -m src.stance configs/experiments/the_pilot.json --write-solved
+    python -m src.stance configs/waypoints/the_pilot.json
+    python -m src.stance configs/waypoints/the_pilot.json --write-solved
 """
 
 import copy
@@ -1118,7 +1118,7 @@ if __name__ == "__main__":
 
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Stance solve report of a keyframe pose file, or store its solved postures.")
-    parser.add_argument("config", nargs="?", default=str(root / "configs/experiments/the_pilot.json"))
+    parser.add_argument("config", nargs="?", default=str(root / "configs/waypoints/the_pilot.json"))
     parser.add_argument("--write-solved", action="store_true",
                         help="Store every waypoint's solved posture (all 51 joints) in the config's \"solved\" entries")
     args = parser.parse_args()

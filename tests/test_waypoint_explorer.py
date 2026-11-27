@@ -45,13 +45,14 @@ class TestWaypointExplorer(unittest.TestCase):
         self.assertIn("the_pilot.json", names)
 
     def test_load_config_endpoint(self):
-        url = f"{self.base_url}/api/config?file=configs/experiments/the_pilot.json"
+        url = f"{self.base_url}/api/config?file=configs/waypoints/the_pilot.json"
         req = urllib.request.urlopen(url)
         self.assertEqual(req.status, 200)
         data = json.loads(req.read().decode())
         self.assertIn("data", data)
         self.assertIn("waypoints", data["data"])
-        self.assertEqual(len(data["data"]["waypoints"]), 1)
+        on_disk = json.loads((PROJECT_ROOT / "configs/waypoints/the_pilot.json").read_text())
+        self.assertEqual(data["data"]["waypoints"], on_disk["waypoints"])          # the file as it is
         pose = data["data"]["start_pose"]
         self.assertEqual(pose["planted_foot"], "right")
         self.assertEqual(len(pose["planted_foot_xy_m"]), 2)
@@ -59,7 +60,7 @@ class TestWaypointExplorer(unittest.TestCase):
         self.assertEqual(data["inherited"]["start_pose"]["planted_foot"], "right")   # from base.json
 
     def test_load_intermediate_position(self):
-        url = f"{self.base_url}/api/config?file=configs/experiments/an_intermediate_position.json"
+        url = f"{self.base_url}/api/config?file=configs/waypoints/an_intermediate_position.json"
         data = json.loads(urllib.request.urlopen(url).read().decode())
         self.assertNotIn("initial_base", data["data"])
         self.assertEqual(data["data"]["start_pose"]["planted_foot"], "right")
@@ -103,7 +104,7 @@ class TestWaypointExplorer(unittest.TestCase):
 
     def test_save_config_creates_backup_and_updates(self):
         # Test save to a temporary experiment file
-        test_rel_path = "configs/experiments/_test_tmp_experiment.json"
+        test_rel_path = "configs/waypoints/_test_tmp_experiment.json"
         test_file = PROJECT_ROOT / test_rel_path
         initial_data = {"description": "Initial test", "waypoints": []}
         test_file.write_text(json.dumps(initial_data))
@@ -154,12 +155,12 @@ class TestWaypointExplorer(unittest.TestCase):
             sanitize_config_name("  ../ ")
 
     def test_create_config_new_file_and_no_overwrite(self):
-        target = PROJECT_ROOT / "configs/experiments/zz_test_tmp_create.json"
+        target = PROJECT_ROOT / "configs/waypoints/zz_test_tmp_create.json"
         data = {"description": "created", "waypoints": [{"name": "wp1", "hold_duration_s": 1.0}]}
         try:
             status, res = self._post("/api/create", {"name": "ZZ Test Tmp Create", "data": data})
             self.assertEqual(status, 200, res)
-            self.assertEqual(res["path"], "configs/experiments/zz_test_tmp_create.json")
+            self.assertEqual(res["path"], "configs/waypoints/zz_test_tmp_create.json")
             self.assertEqual(json.loads(target.read_text()), data)
             # A second create with the same name must not overwrite
             status, res = self._post("/api/create", {"name": "zz_test_tmp_create.json", "data": {"x": 1}})
@@ -177,10 +178,10 @@ class TestWaypointExplorer(unittest.TestCase):
         self.assertEqual(status, 400)
         status, _ = self._post("/api/create", {"name": "ok_name"})
         self.assertEqual(status, 400)
-        self.assertFalse((PROJECT_ROOT / "configs/experiments/ok_name.json").exists())
+        self.assertFalse((PROJECT_ROOT / "configs/waypoints/ok_name.json").exists())
 
     def test_timing_endpoint(self):
-        files = ["configs/experiments/the_pilot.json", "configs/experiments/the_one_after_the_initial_stance.json"]
+        files = ["configs/waypoints/the_pilot.json", "configs/waypoints/the_one_after_the_initial_stance.json"]
         status, res = self._post("/api/timing", {"files": files, "mode": "kinematic", "points": 10})
         self.assertEqual(status, 200)
         self.assertEqual(res["keyframes"], files)
@@ -190,7 +191,7 @@ class TestWaypointExplorer(unittest.TestCase):
         self.assertGreater(res["kinematic"]["segments"][0]["duration_s"], 0)
         status, _ = self._post("/api/timing", {"files": files[:1]})
         self.assertEqual(status, 400)
-        status, _ = self._post("/api/timing", {"files": files + ["configs/experiments/nope.json"]})
+        status, _ = self._post("/api/timing", {"files": files + ["configs/waypoints/nope.json"]})
         self.assertEqual(status, 404)
         html = urllib.request.urlopen(f"{self.base_url}/waypoint_explorer.html").read().decode()
         for element_id in ("btnTiming", "timingModal", "timingFiles", "btnRunTiming"):

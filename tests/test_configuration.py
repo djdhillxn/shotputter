@@ -17,11 +17,11 @@ from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PILOT = CONFIG_DIR / "experiments/the_pilot.json"
+PILOT = CONFIG_DIR / "waypoints/the_pilot.json"
 
 
 class PoseFileTests(unittest.TestCase):
-    """The JSON keyframe pose files: configs/base.json and configs/experiments/."""
+    """The JSON keyframe pose files: configs/base.json and configs/waypoints/."""
 
     def write_config(self, folder, updates, name="pose.json"):
         document = {"extends": str(PILOT), **updates}
@@ -125,7 +125,7 @@ class PoseFileTests(unittest.TestCase):
             self.assertNotEqual(repeated.returncode, 0)
             self.assertIn("Results already exist", repeated.stderr)
             unsolved = subprocess.run([sys.executable, "run_shotput.py", "--config",
-                                       str(CONFIG_DIR / "experiments/the_release_position.json"), "--headless",
+                                       str(CONFIG_DIR / "waypoints/the_release_position.json"), "--headless",
                                        "--output-dir", str(folder / "release")], cwd=ROOT, capture_output=True, text=True)
             self.assertNotEqual(unsolved.returncode, 0)
             self.assertIn("can only be previewed", unsolved.stderr)
@@ -144,7 +144,7 @@ class PoseFileTests(unittest.TestCase):
 
 
 class YamlConfigTests(unittest.TestCase):
-    """The YAML configs of the trajectory optimization and playback (configs/throw/)."""
+    """The YAML configs of the trajectory optimization and playback (configs/trajopt/)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

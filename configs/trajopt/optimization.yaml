@@ -8,7 +8,7 @@
 #  final_paper/cs580_robotics_the_final_one.tex; [symbols] in the comments below are its symbols.
 #
 #  Solve:     python -m src.traj_opt                                    # this file
-#             python -m src.traj_opt --config configs/throw/MY_VARIANT.yaml
+#             python -m src.traj_opt --config configs/trajopt/MY_VARIANT.yaml
 #  Play:      python -m src.traj_opt --play RUN_DIR/start_00             # physics, see playback: below
 #
 #  A variant is a file that begins with "extends: optimization.yaml" and states only what differs:
@@ -54,15 +54,15 @@ keyframes:
   # still stances, see finish: below), not by a stronger pull. All are placement free, so the rules
   # (circle, sector) decide where the robot stands and faces; the files' foot spots only seed the
   # initial guess. The end keyframe is a plain upright stance on two feet.
-  - file: configs/experiments/the_pilot.json
+  - file: configs/waypoints/the_pilot.json
     knot: start
     weight: 1.0
     placement: free
-  - file: configs/experiments/the_one_after_the_initial_stance.json
+  - file: configs/waypoints/the_one_after_the_initial_stance.json
     knot: end_of_turn
     weight: 1.0
     placement: free
-  - file: configs/experiments/the_release_position.json
+  - file: configs/waypoints/the_release_position.json
     knot: release
     weight: 1.0
     placement: free
@@ -70,7 +70,7 @@ keyframes:
       right_wrist_roll_joint: 0.1
       right_wrist_pitch_joint: 0.1
       right_wrist_yaw_joint: 0.1
-  - file: configs/experiments/the_final_resting_one.json
+  - file: configs/waypoints/the_final_resting_one.json
     knot: end
     weight: 1.0
     placement: free

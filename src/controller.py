@@ -31,7 +31,7 @@ SHOT_PARKED_XY_M = (4.0, 0.0)   # where the shot lies in a pose without it (star
 
 
 class ThrowTrajectoryParams:
-    """A keyframe pose file (configs/experiments/*.json) as loaded, with every inherited value.
+    """A keyframe pose file (configs/waypoints/*.json) as loaded, with every inherited value.
     settings holds its sections: start_pose, balance_solve, waypoints, controller and run."""
 
     def __init__(self, settings, source=None):

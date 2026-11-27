@@ -18,8 +18,8 @@ from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, foot_targets, hold_tor
 from src.utils import heading, world_vertices
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPERIMENTS = ROOT / "configs/experiments"
-PILOT = EXPERIMENTS / "the_pilot.json"
+WAYPOINTS = ROOT / "configs/waypoints"
+PILOT = WAYPOINTS / "the_pilot.json"
 
 
 class StanceSolveTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class StanceSolveTests(unittest.TestCase):
     def test_the_planted_foot_is_flat_on_its_spot(self):
         """Without the balance solve the pose hangs from its planted foot: that sole flat on z = 0 at
         the file's ankle point and heading. Such a pose can be previewed but not held."""
-        params = ThrowTrajectoryParams.from_config(EXPERIMENTS / "the_release_position.json")
+        params = ThrowTrajectoryParams.from_config(WAYPOINTS / "the_release_position.json")
         self.ctrl.reset(params)
         self.assertIsNone(self.ctrl.stance_solution)
         pose, kin = params.settings["start_pose"], self.ctrl.kinematics
@@ -51,7 +51,7 @@ class StanceSolveTests(unittest.TestCase):
 
     def test_the_other_foot_touches_the_floor_with_its_toe(self):
         """start_pose.other_foot toe: the other foot's ankle bends until its toe touches the floor."""
-        self.ctrl.reset(ThrowTrajectoryParams.from_config(EXPERIMENTS / "the_one_after_the_initial_stance.json"))
+        self.ctrl.reset(ThrowTrajectoryParams.from_config(WAYPOINTS / "the_one_after_the_initial_stance.json"))
         kin = self.ctrl.kinematics
         verts = world_vertices(self.model, self.data, kin.right_foot_geom_id)
         local = (verts - self.data.xpos[kin.right_foot_body_id]) @ self.data.xmat[kin.right_foot_body_id].reshape(3, 3)
@@ -159,7 +159,7 @@ class StanceSolveTests(unittest.TestCase):
         self.assertAlmostEqual(left_share, params.settings["balance_solve"]["left_foot_weight"], delta=0.1)
 
     def test_finish_stance_with_share_band_and_free_upper(self):
-        params = ThrowTrajectoryParams.from_config(EXPERIMENTS / "the_final_resting_one.json")
+        params = ThrowTrajectoryParams.from_config(WAYPOINTS / "the_final_resting_one.json")
         self.ctrl.reset(params)
         feet = foot_targets(self.ctrl.soles, self.data)
         feet["left"]["anchor"] = feet["left"]["anchor"] + np.array([0.15, -0.05])

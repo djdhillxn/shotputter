@@ -58,7 +58,7 @@ the others as the config lists them.
               x_0 holds the shot
 
 Every number (knots, bounds, margins, weights, rounds, solver options, keyframe files) is in
-configs/throw/optimization.yaml; the problem in equations is the section "Trajectory Optimization"
+configs/trajopt/optimization.yaml; the problem in equations is the section "Trajectory Optimization"
 of final_paper/cs580_robotics_the_final_one.tex. Velocities and accelerations are central
 differences of the poses, and no step may grow past time.max_step_ms, so that nothing can happen
 unseen between knots (summary.json's between_knots check catches a plan that hides motion there
@@ -72,9 +72,8 @@ measured cradle). The physics playback and the pose-file export of a run are in 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
     python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
-    mjpython -m src.traj_opt --view RUN_DIR --bucky       # ... with the Bucky Badger logo on the chest
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
-    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
+    python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/waypoints/MY_POSE.json
 """
 
 import argparse
@@ -104,11 +103,11 @@ KEYFRAME_KNOTS = ("start", "end_of_turn", "release", "end")      # the phase end
 KEYFRAME_KEYS = ("file", "knot", "weight", "joint_scale", "placement")   # of one keyframe; the first three needed
 OBJECTIVE_KINDS = ("max_distance", "target_distance")           # objective.kind
 # Everything else (knots, bounds, margins, weights, rounds, solver options, files) is in
-# configs/throw/optimization.yaml.
+# configs/trajopt/optimization.yaml.
 
 
 def default_config():
-    """configs/throw/optimization.yaml"""
+    """configs/trajopt/optimization.yaml"""
     return load_optimization()
 
 
@@ -1941,7 +1940,7 @@ def optimize(out_dir, starts=None, config=None, workers=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Whole-body trajectory optimization of the standing put.")
-    parser.add_argument("--config", help="config, YAML (default: configs/throw/optimization.yaml); with --play / "
+    parser.add_argument("--config", help="config, YAML (default: configs/trajopt/optimization.yaml); with --play / "
                                          "--view, its playback section replaces the run's own")
     solving = parser.add_argument_group("solve")
     solving.add_argument("--out", help="output folder (default: the config's output.dir); "
@@ -1960,12 +1959,7 @@ def main():
     solved.add_argument("--no-balance", action="store_true",
                         help="export with balance_solve.on false (an in-motion snapshot)")
     solved.add_argument("--overwrite", action="store_true", help="let --export replace an existing file")
-    solved.add_argument("--bucky", action="store_true",
-                        help="with --play / --view: the Bucky Badger logo (assets/bucky.png) on the robot's chest "
-                             "in the pictures and the viewer; the physics is the same without it (src/looks.py)")
     args = parser.parse_args()
-    if args.bucky and not (args.play or args.view):
-        parser.error("--bucky goes with --play RUN_DIR or --view RUN_DIR")
     if args.play or args.view or args.list or args.export:
         from . import playback
         if args.list:
@@ -1977,9 +1971,9 @@ def main():
         if args.play or args.view:
             settings = playback.playback_settings(load_optimization(args.config), args.config) if args.config else None
             if args.play:
-                playback.play(args.play, settings, bucky=args.bucky)
+                playback.play(args.play, settings)
             else:
-                playback.view(args.view, settings, bucky=args.bucky)
+                playback.view(args.view, settings)
         return
     config = check_config(load_optimization(args.config))
     timings = config["initial_guess"]["starts"]
