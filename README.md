@@ -3,6 +3,13 @@
 <!-- understand the baseline, then build a glide -->
 We simulate a Unitree H1-2 humanoid robot to put a 7.26 kg shot in MuJoCo. 
 
+The robot plans the whole throw by trajectory optimization, starting from four keyframe poses we
+give it as human priors, and MuJoCo's physics then plays the plan back with nothing holding or
+launching the shot. Our best put so far lands 3.93 m past the rim in physics, with the robot
+standing at the end and both feet inside the circle. The method and the results are written up in
+[our final paper](final_paper/cs580_robotics_the_final_one.pdf) and summed up in
+[the lightning talk's slides](final_paper/lightning_presentation.pdf).
+
 <!-- **It is a useful starting point:**  -->
 
 <!-- the model loads, the robot can hold the shot and remain standing, release does not assign an artificial launch velocity, and the code records measurements for comparing controllers. 
@@ -31,6 +38,19 @@ in a new conda environment `shotputter` which is what we use to run
 commands from the project root directory.
 <!-- `environment.yml` installs the pinned packages from `requirements.txt`.
 All commands below run from this folder with the environment active. -->
+
+With the environment active, a throw from start to finish is three commands, explained in
+[the trajectory optimization section](#maximizing-our-throw-distance-using-trajectory-optimization):
+
+```bash
+python -m src.traj_opt --out docs/runs/my_run               # plan the throw: 3 starts, about 12 minutes
+python -m src.traj_opt --play docs/runs/my_run/start_00     # run start 00's plan in MuJoCo physics
+mjpython -m src.traj_opt --view docs/runs/my_run/start_00   # and watch it
+```
+
+`docs/runs/my_run/best.json` says which start did best (`best_start`); put its number in place of
+`00`. On macOS the MuJoCo viewer needs `mjpython` (it comes with MuJoCo, in the environment);
+everything else runs with plain `python`.
 
 <!-- describing the machine and throwing arena. -->
 ## The Standing Technique
@@ -79,6 +99,15 @@ joint angles and `start_pose.planted_foot_heading_deg` for body heading. The ini
 view shows the face turned toward the right; `run.camera_azimuth_deg` adjusts
 the view independently of the pose. This config holds the shot and has no
 throwing sequence. [See the saved body/hand preview](docs/standing_sideways_preview/phases/phase_sequence.png).
+
+The trajectory optimization below takes these four files from the `keyframes:` list of
+[configs/throw/optimization.yaml](configs/throw/optimization.yaml), one at each phase boundary of
+the throw: `the_pilot` at the start, `the_one_after_the_initial_stance` at the end of the turn,
+`the_release_position` at the release, and `the_final_resting_one` at the end, once the robot has
+come to rest. A file with `balance_solve` on (the pilot and the finish) is first settled into the
+nearest pose that stands. `python -m src.stance configs/experiments/the_pilot.json` reports what
+that solve changes, joint by joint, and with `--write-solved` it also stores the result in the
+file's read-only `solved` records, which the Waypoint Explorer shows.
 
 <!-- ## The Prior Inputs -->
 
@@ -204,6 +233,10 @@ Let us look at how the throwing arena looks like.
 </p>
  <!-- height="100" /> -->
 
+We draw this figure with `python docs/draw_shotput_arena_layout.py`, which writes
+`docs/shotput_arena_layout.svg` and `.png`. The scene draws the same markings in MuJoCo: the stop
+board, the two sector lines, and an arc every metre past the rim (the even metres in colour).
+
 
 ## Maximizing our throw distance using trajectory optimization
 
@@ -261,6 +294,44 @@ feedback; nothing holds or launches the shot. It writes `metrics.json` (release,
 tracking), `filmstrip.png`, `plan_filmstrip.png` and `throw.gif`. IPOPT needs `cyipopt`
 (conda-forge, in `environment.yml`); set `OPENBLAS_NUM_THREADS=1` for speed.
 
+**A run, start to finish.** We give each run its own folder with `--out` (`traj_opt` reuses a
+folder without asking, so a new name for each experiment), then play and watch its best start:
+
+```bash
+python -m src.traj_opt --out docs/runs/my_run                       # solve the starts of optimization.yaml
+cat docs/runs/my_run/best.json                                      # "best_start": the start to look at
+python -m src.traj_opt --play docs/runs/my_run/start_02             # that start in MuJoCo physics: metrics, pictures
+mjpython -m src.traj_opt --view docs/runs/my_run/start_02           # watch it at quarter speed, looping
+mjpython -m src.traj_opt --view docs/runs/my_run/start_02 --bucky   # the same, with the Bucky Badger logo on the chest
+```
+
+The three starts of `optimization.yaml` (three guesses at how long each phase lasts; the solver
+then chooses the durations) solve in parallel, one process and one progress bar each: about 12
+minutes and 3.3 GB of memory together on our 8 GB M1 MacBook Pro, so we run one solve at a time.
+IPOPT's log of each round grows as it goes (`tail -f docs/runs/my_run/start_00/ipopt.round1.txt`).
+`best.json` picks, among the starts that meet every constraint and are trusted between knots, the
+one with the lowest objective. A run folder holds:
+
+| File | What it holds |
+| --- | --- |
+| `best.json` | every start's distance, release time, objective and worst constraint violations; the best start |
+| `start_XX/plan.npz` | the plan: knot times, poses, velocities, torques, floor and cradle forces, the release knot |
+| `start_XX/summary.json` | the plan's release and landing, each phase's duration and saturated motors, keyframe gaps, violations |
+| `start_XX/config.yaml` | the whole config it was solved with (`--config` it to solve the same again) |
+| `start_XX/cradle.json` | the hand's cradle, measured from the pilot's physical hold |
+| `start_XX/ipopt.roundN.txt` | IPOPT's log of round N |
+| `start_XX/metrics.json`, `rollout.npz` | after `--play`: what the physics did (release, landing, tracking, fell or not, feet in the circle) and its frames |
+| `start_XX/filmstrip.png`, `plan_filmstrip.png`, `throw.gif` | after `--play`: stills of the physics rollout, stills of the plan itself, the whole rollout |
+
+`--view` replays `rollout.npz` (if `--play` has not made one, it runs the physics first, without
+pictures), so the viewer shows exactly the throw that `metrics.json` measured. The red disk on the
+floor marks where the shot first landed, the point the throw is measured from. `--bucky` (with
+`--play` or `--view`) draws the Bucky Badger logo on the robot's chest for videos: the pictures and
+the viewer use a copy of the scene that wears it ([src/looks.py](src/looks.py)), and the simulation
+never sees it. It needs the logo as `assets/bucky.png`, a PNG with a transparent background;
+UW–Madison gives the Bucky logo files out on request
+([brand.wisc.edu](https://brand.wisc.edu/visual-identity/logos/), Mascot logo).
+
 **First physically simulated put** ([docs/throw_optimization](docs/throw_optimization), replay with
 `--play docs/throw_optimization`): the shot leaves the hand at the commanded release and MuJoCo's
 own flight lands it **3.29 m past the rim, inside the sector** (−15.1°); the robot stays up through
@@ -282,6 +353,20 @@ optimizer plans up to 5.2–5.3 m, but those plans could not yet be followed in 
 
 Open: after release the robot topples forward (the planned final stance leans too far for soft
 feet), and a foot reaches 2.5 mm past the circle edge, so this put would still be a foul.
+
+**Latest put** (`docs/runs/rock_solid_finish`, its best start `start_02`, solved on 2026-11-26 with
+the default `configs/throw/optimization.yaml` of that day; `docs/runs/` is not in git, so re-solve
+with the commands above): MuJoCo's flight lands the shot **3.93 m past the rim**, inside the sector (−12.4°), and
+it rolls on 0.54 m. The robot does not fall (its pelvis never drops below 0.75 m): the balance
+finish takes over 0.27 s after the release and brings it to rest on both feet, which stay inside
+the circle (at most 1.051 m from its centre; the rim is at 1.0675 m).
+
+| | plan | MuJoCo physics |
+| --- | ---: | ---: |
+| release time | 1.115 s | 1.119 s |
+| release speed / angle | 5.07 m/s / 9.5° | 5.12 m/s / 9.9° |
+| release height | 1.78 m | 1.80 m |
+| distance past the rim | 3.87 m | **3.93 m** |
 
 
 
@@ -414,11 +499,18 @@ it makes use of the shot.py file we just talked about.
 | [playback.py](src/playback.py) | Physics playback of a solved throw, its knots, the pose-file export | Change how a plan is followed in physics |
 | [visualization.py](src/visualization.py) | Viewer, body/hand snapshots, inspection times | Add cameras, overlays, checkpoints |
 | [inspect_h1.py](src/inspect_h1.py) | Model audit, URDF limits | Investigate limits, masses, axes, indexing |
+| [utils.py](src/utils.py) | Rotations and headings, mesh vertices, the min-jerk blend, the camera and offscreen frames | Add a helper more than one file needs |
+| [looks.py](src/looks.py) | What the pictures and the viewer draw besides the physics: the Bucky Badger logo (`--bucky`) | Dress the robot for a video without touching the simulation |
+| [waypoint_explorer.py](waypoint_explorer.py) | The browser editor of the keyframe pose files | Change a pose's joint angles by eye |
 
 
 The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
 
 The controller holds a pose with `tau = kp * angle_error + kd * speed_error + feedforward` (the balance solve's static torques), followed by a CoM-based ankle correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization; the tsid tracker and the finish of the physics playback do (src/playback.py).
+
+The tests are in `tests/`, one file per part: `python -m unittest discover -s tests` runs all 74
+(about 40 s), and while we change one part we run only its file, e.g.
+`python -m unittest tests.test_traj_opt`.
 
 
 
@@ -428,6 +520,9 @@ Keyframe pose files live in [configs/experiments/](configs/README.md). Start fro
 them, or make a new one with the Waypoint Explorer's New File button. The
 [config guide](configs/README.md) covers the file format, inheritance, the balance solve,
 and saved runs.
+
+The Waypoint Explorer is a page in the browser: `python waypoint_explorer.py` serves it at
+<http://localhost:8050/waypoint_explorer.html>, and it saves straight into `configs/experiments/`.
 
 ```bash
 # From 580/shotputter: copy, edit, and preview your own pose.

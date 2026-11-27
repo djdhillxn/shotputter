@@ -72,6 +72,7 @@ measured cradle). The physics playback and the pose-file export of a run are in 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
     python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
+    mjpython -m src.traj_opt --view RUN_DIR --bucky       # ... with the Bucky Badger logo on the chest
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
     python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/experiments/MY_POSE.json
 """
@@ -1959,7 +1960,12 @@ def main():
     solved.add_argument("--no-balance", action="store_true",
                         help="export with balance_solve.on false (an in-motion snapshot)")
     solved.add_argument("--overwrite", action="store_true", help="let --export replace an existing file")
+    solved.add_argument("--bucky", action="store_true",
+                        help="with --play / --view: the Bucky Badger logo (assets/bucky.png) on the robot's chest "
+                             "in the pictures and the viewer; the physics is the same without it (src/looks.py)")
     args = parser.parse_args()
+    if args.bucky and not (args.play or args.view):
+        parser.error("--bucky goes with --play RUN_DIR or --view RUN_DIR")
     if args.play or args.view or args.list or args.export:
         from . import playback
         if args.list:
@@ -1971,9 +1977,9 @@ def main():
         if args.play or args.view:
             settings = playback.playback_settings(load_optimization(args.config), args.config) if args.config else None
             if args.play:
-                playback.play(args.play, settings)
+                playback.play(args.play, settings, bucky=args.bucky)
             else:
-                playback.view(args.view, settings)
+                playback.view(args.view, settings, bucky=args.bucky)
         return
     config = check_config(load_optimization(args.config))
     timings = config["initial_guess"]["starts"]

@@ -134,9 +134,8 @@
       </replicate>
     </frame>
     <!-- The mark the shot makes where it first lands (the throw is measured from it): a red disk
-         and post, invisible (alpha 0) until src/playback.py moves them there. -->
-    <site name="landing_mark" type="cylinder" size="0.08 0.002" pos="0 0 0.002" rgba="0.9 0.05 0.05 0"/>
-    <site name="landing_post" type="capsule" size="0.012 0.2" pos="0 0 0.212" rgba="0.9 0.05 0.05 0"/>
+         on the floor, 8 cm across, invisible (alpha 0) until src/playback.py moves it there. -->
+    <site name="landing_mark" type="cylinder" size="0.04 0.002" pos="0 0 0.002" rgba="0.9 0.05 0.05 0"/>
 
     <!-- Unitree H1-2 Humanoid with Full Dexterous Hands (51 Actuated DOFs) -->
     <body name="pelvis" pos="0 0 1.0282">

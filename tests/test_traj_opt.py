@@ -698,13 +698,15 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertFalse(follower._landing(np.array([4.0, 0.0, floor + 0.003])))
         self.assertTrue(follower._landing(np.array([4.0, 0.0, floor + 0.0015])))
         self.assertTrue(follower._landing(np.array([4.0, 0.0, floor - 0.002])))    # sunk into the ground
-        sites = [m.site(name).id for name in ("landing_mark", "landing_post")]
-        self.assertTrue((m.site_rgba[sites, 3] == 0.0).all())                       # hidden until a landing
+        mark = m.site("landing_mark").id                       # a disk on the floor, nothing standing up
+        self.assertEqual(m.site_type[mark], mujoco.mjtGeom.mjGEOM_CYLINDER)
+        self.assertLessEqual(m.site_size[mark, 1], 0.002)
+        self.assertEqual(m.site_rgba[mark, 3], 0.0)                                  # hidden until a landing
         show_landing_mark(m, np.array([4.2, -1.1]))
-        np.testing.assert_allclose(m.site_pos[sites, :2], [[4.2, -1.1], [4.2, -1.1]])
-        self.assertTrue((m.site_rgba[sites, 3] == 1.0).all())
+        np.testing.assert_allclose(m.site_pos[mark, :2], [4.2, -1.1])
+        self.assertEqual(m.site_rgba[mark, 3], 1.0)
         show_landing_mark(m, None)
-        self.assertTrue((m.site_rgba[sites, 3] == 0.0).all())
+        self.assertEqual(m.site_rgba[mark, 3], 0.0)
         sink = {"robot_penetration_m": 0.0, "floor_penetration_m": 0.004, "worst_robot_geom": None}
         contact.check(sink)
         with self.assertRaises(ContactPhysicsError):
@@ -719,6 +721,39 @@ class ThrowOptimizationTests(unittest.TestCase):
             mujoco.mj_step(m, d)
         self.assertLess(np.linalg.norm(d.qpos[a:a + 2] - [4.0, 0.0]), 1.0)          # it rolled a short way
         self.assertLess(np.linalg.norm(d.qvel[v:v + 3]), 0.05)                       # and stopped
+
+    def test_the_bucky_logo_changes_the_pictures_not_the_physics(self):
+        """--bucky draws with a copy of the scene that wears the logo (src/looks.py): a massless mesh
+        on the chest that touches nothing. Same coordinates, masses and inertias as the scene, and
+        the same simulation step for step (the robot standing, the shot falling past its hand)."""
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from src import looks
+        scene = T.scene_path(self.problem.cfg)
+        rows, cols = np.mgrid[:60, :40]
+        card = np.zeros((60, 40, 4), np.uint8)                 # a stand-in logo: a red disk, clear around it
+        card[((rows - 30) / 28) ** 2 + ((cols - 20) / 18) ** 2 <= 1] = [197, 5, 12, 255]
+        with tempfile.TemporaryDirectory() as tmp:
+            Image.fromarray(card).save(Path(tmp) / "logo.png")
+            spec = mujoco.MjSpec.from_file(scene)
+            looks.add_logo(spec, Path(tmp) / "logo.png", **looks.CHEST)
+            dressed = spec.compile()
+        plain = mujoco.MjModel.from_xml_path(scene)
+        for count in ("nq", "nv", "nu", "nbody", "njnt"):
+            self.assertEqual(getattr(dressed, count), getattr(plain, count))
+        for field in ("body_mass", "body_inertia", "body_ipos", "dof_armature", "actuator_ctrlrange"):
+            np.testing.assert_array_equal(getattr(dressed, field), getattr(plain, field))
+        logo = dressed.geom("bucky").id
+        self.assertEqual((dressed.geom_contype[logo], dressed.geom_conaffinity[logo]), (0, 0))
+        self.assertEqual(dressed.geom_bodyid[logo], dressed.body("torso_link").id)
+        ends = []
+        for m in (plain, dressed):
+            d = mujoco.MjData(m)
+            for _ in range(400):
+                mujoco.mj_step(m, d)
+            ends.append(np.r_[d.qpos, d.qvel])
+        np.testing.assert_array_equal(ends[0], ends[1])
 
 
 if __name__ == "__main__":
