@@ -46,9 +46,25 @@ We obtain the following details for our scene.
 
 `assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
 
-Audit the actual scene separately from the existing robot-only audit:
+### Joints, actuators and coordinates
+
+| Actuator indices | Joints |
+| --- | --- |
+| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
+| 12 | Torso yaw |
+| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
+| 27–38 / 39–50 | Left / right fingers |
+
+For example, actuator 3 is the left knee and actuator 9 the right knee. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
+
+### The model audit
+
+`python -m src.inspect_h1` writes [docs/h1_2_summary.md](../docs/h1_2_summary.md), an overview of the MuJoCo H1-2 model (body masses and inertias, the 51 joints with their actuator limits and velocity bounds, and some comments), and [docs/h1_2_model_audit.json](../docs/h1_2_model_audit.json), which details every aspect of the robot. Audit the actual scene separately from that robot-only audit:
 
 ```bash
+python -m src.inspect_h1
 python -m src.inspect_h1 --xml assets/h1_2_shotput_scene.xml \
   --save-json docs/runs/scene_audit.json
 ```
@@ -101,24 +117,46 @@ With `balance_solve.on`, both feet end flat, so `other_foot` is not used.
 
 ## `balance_solve`: settle the start pose so it can stand
 
+A hand-written pose is a *human prior*: it is usually not in static equilibrium on the robot (a foot tilts, the CoM is outside the feet, or the palm cannot carry a free 7.26 kg ball). Turn on the stance solve and reset replaces the prior with the **nearest pose that stands**:
+
+```json
+"balance_solve": {
+  "on": true,
+  "left_foot_weight": 0.5,
+  "foot_spacing_scale": 1.0,
+  "shot_in_palm": true,
+  "leg_joint_margin_rad": 0.06
+}
+```
+
 Off unless you turn it on. When on, the solver (`src/stance.py`) moves the **legs, the
 base and the throwing arm** as little as it can from your pose until both soles are flat,
 the centre of mass is over the chosen weight split and the shot rests palm-up. The planted
 foot may move too, unless `start_pose.other_foot_xy_m` holds both feet. The result is written back as each waypoint's `solved.posture`.
 With `start_pose.holding_shot: false` it balances the robot without the shot and moves only the
-legs and the base. Check a pose with `python -m src.stance FILE` (report) and store its solve with
-`python -m src.stance FILE --write-solved`.
+legs and the base.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `on` | run the solve | `false` |
-| `left_foot_weight` | share of body weight on the left foot, 0 to 1 (0.15 = 15% left, 85% right) | `0.5` |
+| `on` | run the solve (`the_pilot.json`, `the_final_resting_one.json` and `an_intermediate_position.json` turn it on) | `false` |
+| `left_foot_weight` | share of body weight on the left foot, 0 to 1 (0.15 = 15% left, 85% right); the CoM is placed on that point between the sole centres | `0.5` |
 | `foot_spacing_scale` | scale the distance between the feet (1 = as posed) | `1.0` |
-| `shot_in_palm` | also turn the right hand palm-up under the shot | `true` |
+| `shot_in_palm` | also turn the right hand palm-up under the shot, the ball clear of the body (without it the ball rolls off any hand that is not palm-up) | `true` |
 | `leg_joint_margin_rad` | keep leg joints this far inside their limits | `0.06` |
 | `max_torque_fraction` | every body motor holds the stance within this share of its torque limit | `0.7` |
 | `pelvis_heading_deg` | turn the pelvis to this heading; `null`: wherever the solve leaves it | `null` |
 | `max_trunk_tilt_deg` | keep the pelvis and the torso within this of upright (otherwise, when the hip yaw limits bind, the solve may get a turn by leaning the trunk over); `null`: no limit | `null` |
+
+With `start_pose.other_foot_xy_m` and `other_foot_heading_deg` set, both feet are held flat where the file puts them (the no-step start, `the_pilot.json`). What it changes: the floating base, the 12 leg joints (both soles flat on z = 0, foot yaw and placement near the prior), and, with `shot_in_palm`, the right arm. Torso, left arm and fingers stay at the prior. Later waypoints that inherited a joint from waypoint 0 inherit the solved value; joints a waypoint sets explicitly are kept. The left-foot toe brace (`start_pose.other_foot: "toe"`) is skipped, since both feet end flat. While holding the initial pose the controller's balance loop holds the solved CoM.
+
+Print what the solve changed, joint by joint, and store it:
+
+```bash
+python -m src.stance configs/waypoints/the_pilot.json
+python -m src.stance configs/waypoints/the_pilot.json --write-solved
+```
+
+`--write-solved` (and every `run_shotput.py` run) writes a read-only `"solved"` entry into each waypoint: all 51 joint angles and, for the balance-solved waypoint 0, the solved world yaw of the pelvis, chest and both feet, the weight share and the floating base. The explorer shows these in each waypoint header; a waypoint that was never solved shows "—", and editing a joint clears the stale values. The controller ignores `solved`.
 
 ## `waypoints`
 
@@ -198,40 +236,6 @@ Angles are **radians**, positions meters, and durations seconds. As a first expe
 
 Reset fits the shot near the hand site without intersecting any robot collision surface. Impossible starting poses are rejected. You do not enter ball coordinates separately. After reset only MuJoCo contact and gravity move the shot; see [the contact model](../README.md#the-shot-in-the-hand-the-contact-model).
 
-## Make a pose stand: the `balance_solve` section
-
-A hand-written pose is a *human prior*: it is usually not in static equilibrium on the robot (a foot tilts, the CoM is outside the feet, or the palm cannot carry a free 7.26 kg ball). Turn on the stance solve and reset replaces the prior with the **nearest pose that stands**:
-
-```json
-"balance_solve": {
-  "on": true,
-  "left_foot_weight": 0.5,
-  "foot_spacing_scale": 1.0,
-  "shot_in_palm": true,
-  "leg_joint_margin_rad": 0.06
-}
-```
-
-| Key | Meaning |
-| --- | --- |
-| `on` | Off by default. `the_pilot.json`, `the_final_resting_one.json` and `an_intermediate_position.json` turn it on. |
-| `left_foot_weight` | Fraction of body weight on the **left** foot (0 = all on the right/back foot). The CoM is placed on that point between the sole centres. |
-| `foot_spacing_scale` | Scales the distance between the feet relative to the prior (1.0 keeps the prior's foot spacing). |
-| `shot_in_palm` | Also adjust the right shoulder/elbow/wrist so the palm faces up, the ball clears the body, and every arm joint's static load stays under 60% of its actuator limit. Without this the ball rolls off any non-palm-up hand. |
-| `leg_joint_margin_rad` | Leg joints stay at least this far inside their limits. |
-| `pelvis_heading_deg` | Turns the pelvis to this heading (`null`: free). |
-| `max_trunk_tilt_deg` | Keeps the pelvis and torso within this of upright (`null`: no limit). |
-
-With `start_pose.other_foot_xy_m` and `other_foot_heading_deg` set, both feet are held flat where the file puts them (the no-step start, `the_pilot.json`). What it changes: the floating base, the 12 leg joints (both soles flat on z = 0, foot yaw and placement near the prior), and, with `shot_in_palm`, the right arm. Torso, left arm and fingers stay at the prior. Later waypoints that inherited a joint from waypoint 0 inherit the solved value; joints a waypoint sets explicitly are kept. The left-foot toe brace (`start_pose.other_foot: "toe"`) is skipped, since both feet end flat. While holding the initial pose the controller's balance loop holds the solved CoM.
-
-Print what the solve changed, joint by joint:
-
-```bash
-python -m src.stance configs/waypoints/the_pilot.json
-```
-
-`python -m src.stance FILE --write-solved` (and every `run_shotput.py` run) writes a read-only `"solved"` entry into each waypoint: all 51 joint angles and, for the balance-solved waypoint 0, the solved world yaw of the pelvis, chest and both feet, the weight share and the floating base. The explorer shows these in each waypoint header; a waypoint that was never solved shows "—", and editing a joint clears the stale values. The controller ignores `solved`.
-
 ## Three ways to inspect the same file
 
 | Goal | Command / config setting | What happens |
@@ -246,14 +250,18 @@ python -m src.stance configs/waypoints/the_pilot.json
 python run_shotput.py --config configs/waypoints/my_pose.json \
   --preview --headless --output-dir docs/runs/my_pose_picture_001
 
-# Let gravity and the controller test the pose. This can reveal an unstable pose.
+# Let gravity and the controller test the pose: metrics.json, telemetry.npz, motion_diagnostics.png
+# and body/hand pictures. This can reveal an unstable pose.
 python run_shotput.py --config configs/waypoints/my_pose.json \
   --headless --duration 5 --render \
   --output-dir docs/runs/my_pose_hold_001
 
-# Hold the pose in the viewer.
-mjpython run_shotput.py --config configs/waypoints/my_pose.json
+# Hold the pose in the viewer (--paused: it waits for P).
+mjpython run_shotput.py --config configs/waypoints/my_pose.json --paused
 ```
+
+Any keyframe file works in place of `my_pose.json`, e.g. `configs/waypoints/the_pilot.json`. On
+macOS the viewer needs `mjpython`; headless runs, metrics and pictures use plain `python`.
 
 ## Files and their responsibilities
 
@@ -271,6 +279,9 @@ configs/
     ├── optimization.yaml          every setting of the solve, and of the playback (its playback: section)
     └── *.yaml                     variants: extends it and states what differs
 ```
+
+The turned and release keyframes are snapshots of a pose passed through in motion: they have no
+balance solve, so they can be previewed but not held.
 
 | Section in a pose file | What to change |
 | --- | --- |
@@ -342,7 +353,7 @@ Preview snapshots retain their preview flag. To hold the pose under physics, use
 
 ## Optimization and remaining constants
 
-The trajectory optimization of the throw and its physics playback have their own YAML configs in `trajopt/`; the main [README](../README.md) shows how to run them. Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, and the keyframe pose files it starts from) is in [trajopt/optimization.yaml](trajopt/optimization.yaml), the default, and every setting of the physics playback (timing, gains, tracker, what counts as landed or fallen) in its `playback:` section. A variant file starts with `extends: optimization.yaml` and states only what differs; pass it with `--config FILE` (also for `--play`/`--view`, which otherwise use the run's own `config.yaml`). Each start of a run saves the config it used as `config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it.
+The trajectory optimization of the throw and its physics playback have their own YAML configs in `trajopt/`; the main [README](../README.md) shows how to run them. Every setting of the solve (knots, bounds, margins, weights, rounds, IPOPT options, and the keyframe pose files it starts from) is in [trajopt/optimization.yaml](trajopt/optimization.yaml), the default, and every setting of the physics playback (timing, gains, the finish, what counts as landed or fallen) in its `playback:` section. A variant file starts with `extends: optimization.yaml` and states only what differs; pass it with `--config FILE` (also for `--play`/`--view`, which otherwise use the run's own `config.yaml`). Each start of a run saves the config it used as `config.yaml`, so `--config RUN_DIR/start_00/config.yaml` repeats it.
 
 Physical masses, joint axes/limits, friction, geometry, grip offset, and timestep belong in XML. The ballistics and dynamics code reads the shot's mass and radius and gravity from it. Mathematical interpolation coefficients, array indexing, and visual formatting remain in Python. Experiment and controller tuning numbers have moved to config files.
 
@@ -356,56 +367,8 @@ Validation reports unknown fields/joints, duplicate JSON keys, inheritance cycle
 python -m unittest discover -s tests -v
 ``` -->
 
-## Complete experiments catalog and runner guide
-
-Run these commands from `580/shotputter` with the `shotputter` conda environment active.
-On macOS:
-- Use **`mjpython`** for interactive viewer playback (`P` to play/pause, `N` for single step, `G` for checkpoint, `R` to reset).
-- Use **`python`** for `--headless` physics rollouts, quantitative metrics, and saved telemetry plots.
-
-### The keyframe files
-
-| Keyframe | Config file | The pose | Primary interactive viewer command |
-| :--- | :--- | :--- | :--- |
-| **The pilot** | [`waypoints/the_pilot.json`](waypoints/the_pilot.json) | The balanced start: both feet where they stay through the throw (no step), shot in the cradled palm | `mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview` |
-| **Turned** | [`waypoints/the_one_after_the_initial_stance.json`](waypoints/the_one_after_the_initial_stance.json) | Turned toward the sector, weight on the left foot, right foot on its toe | `mjpython run_shotput.py --config configs/waypoints/the_one_after_the_initial_stance.json --preview` |
-| **Release** | [`waypoints/the_release_position.json`](waypoints/the_release_position.json) | The instant before the shot leaves the hand | `mjpython run_shotput.py --config configs/waypoints/the_release_position.json --preview` |
-| **Finish** | [`waypoints/the_final_resting_one.json`](waypoints/the_final_resting_one.json) | The finish after the throw, balanced without the shot | `mjpython run_shotput.py --config configs/waypoints/the_final_resting_one.json --preview` |
-| **Intermediate** | [`waypoints/an_intermediate_position.json`](waypoints/an_intermediate_position.json) | An intermediate keyframe (two waypoints) | `mjpython run_shotput.py --config configs/waypoints/an_intermediate_position.json --preview` |
-
-The turned and release keyframes are snapshots of a pose passed through in motion: they have no balance solve, so they can be previewed but not held.
-
----
-
-### Command quick-reference by task
-
-#### 1. Inspecting starting poses (Interactive preview)
-Open paused at $t=0$ with the shot initialized without overlap near the hand. Use the mouse to rotate, pan, and inspect joint angles:
-```bash
-mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview
-```
-
-#### 2. Testing static balance under physics (5-second hold)
-Let gravity and joint feedback act without releasing the shot to see if the pose balances or falls:
-```bash
-# Interactive viewer hold (press P to unpause and watch)
-mjpython run_shotput.py --config configs/waypoints/the_pilot.json --paused
-
-# Headless hold evaluation with saved telemetry and GRF diagnostics
-python run_shotput.py --config configs/waypoints/the_pilot.json \
-  --headless --duration 5.0 --output-dir docs/runs/pilot_hold_001
-```
-
-#### 3. Measuring a hold and exporting diagnostic figures (Headless)
-Save `metrics.json`, `telemetry.npz`, `motion_diagnostics.png` and body/hand snapshots:
-```bash
-python run_shotput.py --config configs/waypoints/the_pilot.json \
-  --headless --render --output-dir docs/runs/pilot_render_001
-```
-
-The throw itself is planned by the trajectory optimization and played back in physics with `python -m src.traj_opt` (see the main README).
-
-#### 4. Handy viewer shortcuts (While inside `mjpython`)
+<!-- #### 4. Handy viewer shortcuts (While inside `mjpython`) -->
+## The viewer's keys
 
 <!-- | Key | Action | -->
 

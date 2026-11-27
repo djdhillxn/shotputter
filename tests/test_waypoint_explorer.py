@@ -180,23 +180,6 @@ class TestWaypointExplorer(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse((PROJECT_ROOT / "configs/waypoints/ok_name.json").exists())
 
-    def test_timing_endpoint(self):
-        files = ["configs/waypoints/the_pilot.json", "configs/waypoints/the_one_after_the_initial_stance.json"]
-        status, res = self._post("/api/timing", {"files": files, "mode": "kinematic", "points": 10})
-        self.assertEqual(status, 200)
-        self.assertEqual(res["keyframes"], files)
-        self.assertEqual(res["path_length"], 1)
-        self.assertTrue(res["kinematic"]["feasible"])
-        self.assertNotIn("dynamic", res)
-        self.assertGreater(res["kinematic"]["segments"][0]["duration_s"], 0)
-        status, _ = self._post("/api/timing", {"files": files[:1]})
-        self.assertEqual(status, 400)
-        status, _ = self._post("/api/timing", {"files": files + ["configs/waypoints/nope.json"]})
-        self.assertEqual(status, 404)
-        html = urllib.request.urlopen(f"{self.base_url}/waypoint_explorer.html").read().decode()
-        for element_id in ("btnTiming", "timingModal", "timingFiles", "btnRunTiming"):
-            self.assertIn(f'id="{element_id}"', html)
-
 
 if __name__ == "__main__":
     unittest.main()

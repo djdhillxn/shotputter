@@ -182,8 +182,6 @@ class ThrowOptimizationTests(unittest.TestCase):
         unknown_placement["keyframes"][-1]["placement"] = "anywhere"
         no_heel = T.default_config()
         no_heel["feet"]["points"] = ["tip+y", "tip-y", "tip"]
-        behind_the_toe = T.default_config()                      # the sole points earlier runs were solved with
-        behind_the_toe["feet"]["points"] = ["toe+y", "toe-y", "heel+y", "heel-y", "ball"]
         T.check_config(self.with_target(T.default_config(), 2.0))
         no_target = self.with_target(T.default_config(), None)
         behind_the_rim = self.with_target(T.default_config(), -1.0)
@@ -209,7 +207,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         zero_rest["finish"]["rest_knots"] = 0
         bad_joint_margin = self.bare(T.default_config())
         bad_joint_margin["limits"]["joint_margin_rad_by_joint"] = [["hip_yaw", -0.01]]
-        for bad in (swapped, twice, only_start_and_end, misspelt, unknown_placement, no_heel, behind_the_toe,
+        for bad in (swapped, twice, only_start_and_end, misspelt, unknown_placement, no_heel,
                     no_target, behind_the_rim, unknown_kind, capture_too_long, capture_without_margin,
                     capture_by_word, lift_half_said, no_slide, two_feet_too_long, two_feet_bad_share,
                     bad_end_share, zero_rest, bad_joint_margin):
@@ -721,6 +719,25 @@ class ThrowOptimizationTests(unittest.TestCase):
             mujoco.mj_step(m, d)
         self.assertLess(np.linalg.norm(d.qpos[a:a + 2] - [4.0, 0.0]), 1.0)          # it rolled a short way
         self.assertLess(np.linalg.norm(d.qvel[v:v + 3]), 0.05)                       # and stopped
+
+
+class KeyframePathTests(unittest.TestCase):
+    """The spline path through the keyframes that seeds the initial guess (src/dynamics.py)."""
+
+    def test_anchor_foot_stays_flat_and_passes_through_keyframes(self):
+        from src.dynamics import KeyframePath, keyframe_poses
+        from src.kinematics import H1Kinematics
+        config = T.default_config()
+        model = mujoco.MjModel.from_xml_path(T.scene_path(config))
+        data = mujoco.MjData(model)
+        kin = H1Kinematics(model, data)
+        path = KeyframePath(model, data, kin, keyframe_poses(model, T.keyframe_files(config)[:3]))
+        for s in np.linspace(0, path.length, 9):                 # the anchor (left) foot stays flat
+            path.qpos(s)
+            self.assertAlmostEqual(data.xmat[kin.left_foot_body_id][8], 1.0)
+        for k, (x, y, z, yaw) in enumerate(path.foot_poses):     # and passes through each keyframe's spot
+            path.qpos(k)
+            np.testing.assert_allclose(data.xpos[kin.left_foot_body_id], [x, y, z], atol=1e-9)
 
 
 if __name__ == "__main__":

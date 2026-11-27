@@ -107,11 +107,7 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_create_config()
             return
 
-        if path == "/api/timing":
-            self._handle_timing()
-            return
-
-        self.send_error(404, "Endpoint not found")
+        self._send_json({"error": f"no such endpoint: {path}"}, status_code=404)
 
     def _handle_create_config(self):
         """Create a NEW config file in configs/waypoints/ (never overwrites)."""
@@ -140,32 +136,6 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             print(f"Error creating config: {e}", file=sys.stderr)
             self._send_json({"error": str(e)}, status_code=500)
-
-    def _handle_timing(self):
-        """Fastest timing along the path through keyframe files (src.dynamics.time_keyframes).
-        Body: {"files": [paths in order], "mode": "kinematic"|"both", "hand": "push"|"grip", "points": int}."""
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            files = [self._resolve_safe_path(f) for f in payload.get("files", [])]
-            if len(files) < 2:
-                self._send_json({"error": "Pick at least two keyframe files, in order."}, status_code=400)
-                return
-            missing = [str(f) for f in files if not f.is_file()]
-            if missing:
-                self._send_json({"error": f"File not found: {missing[0]}"}, status_code=404)
-                return
-            modes = ("kinematic",) if payload.get("mode") == "kinematic" else ("kinematic", "dynamic")
-            hand = "grip" if payload.get("hand") == "grip" else "push"
-            points = max(10, min(120, int(payload.get("points", 40))))
-            from src.dynamics import time_keyframes
-            with TIMING_LOCK:   # one MuJoCo model, one run at a time
-                report = time_keyframes(files, points, modes, hand, model=_timing_model())
-            report["keyframes"] = [str(f.relative_to(PROJECT_ROOT)) for f in files]
-            self._send_json(report)
-        except Exception as e:
-            print(f"Error timing keyframes: {e}", file=sys.stderr)
-            self._send_json({"error": f"{type(e).__name__}: {e}"}, status_code=500)
 
     def _send_json(self, data, status_code=200):
         body = json.dumps(data, indent=2).encode("utf-8")
@@ -250,18 +220,6 @@ class WaypointExplorerHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             print(f"Error saving config: {e}", file=sys.stderr)
             self._send_json({"error": str(e)}, status_code=500)
-
-
-TIMING_LOCK = threading.Lock()
-_TIMING_MODEL = []
-
-
-def _timing_model():
-    """The MuJoCo scene, loaded once on the first timing request."""
-    if not _TIMING_MODEL:
-        import mujoco
-        _TIMING_MODEL.append(mujoco.MjModel.from_xml_path(str(PROJECT_ROOT / "assets/h1_2_shotput_scene.xml")))
-    return _TIMING_MODEL[0]
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

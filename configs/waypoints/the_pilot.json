@@ -1,6 +1,6 @@
 {
   "extends": "../base.json",
-  "description": "Start stance (keyframe 1): the no-step start. Both feet stay where they are through the throw: right foot flat at (0.194, -0.098) heading -110.6 deg, left foot flat at (0.876, -0.107) heading -37 deg with 30% of the weight; pelvis heading -68 deg, pelvis and torso within 15 deg of upright; shot cradled palm-up. The posture is the starting guess (the earlier pilot's arms, torso_joint -1.0, the legs of knot 10 of docs/throw_optimization); the balance solve makes the stance and waypoints[0].solved records it (python -m src.stance configs/waypoints/the_pilot.json --write-solved).",
+  "description": "Start stance (keyframe 1): the no-step start. Both feet stay where they are through the throw: right foot flat at (0.194, -0.098) heading -110.6 deg, left foot flat at (0.876, -0.107) heading -37 deg with 30% of the weight; pelvis heading -68 deg, pelvis and torso within 15 deg of upright; shot cradled palm-up. The posture is the starting guess (the earlier pilot's arms, torso_joint -1.0, the legs of knot 10 of an earlier solved throw); the balance solve makes the stance and waypoints[0].solved records it (python -m src.stance configs/waypoints/the_pilot.json --write-solved).",
   "start_pose": {
     "planted_foot": "right",
     "planted_foot_xy_m": [

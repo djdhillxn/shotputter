@@ -1,0 +1,299 @@
+{
+  "timing": {
+    "release_s": 1.1153,
+    "turn": {
+      "duration_s": 0.9277,
+      "set_by": "objective",
+      "steps_ms": [
+        12.0,
+        31.1
+      ],
+      "one_leg_s": 0.621,
+      "motors_at_cap": [
+        "right_ankle_pitch",
+        "right_wrist_yaw"
+      ]
+    },
+    "strike": {
+      "duration_s": 0.1876,
+      "set_by": "objective",
+      "steps_ms": [
+        9.4,
+        9.4
+      ],
+      "one_leg_s": 0.113,
+      "motors_at_cap": [
+        "right_shoulder_pitch",
+        "right_shoulder_roll",
+        "right_elbow",
+        "right_wrist_yaw"
+      ]
+    },
+    "follow": {
+      "duration_s": 1.1426,
+      "set_by": "knots",
+      "steps_ms": [
+        11.4,
+        40.0
+      ],
+      "one_leg_s": 0.152,
+      "motors_at_cap": []
+    },
+    "largest_neighbour_ratio": 1.28
+  },
+  "between_knots": {
+    "dynamics_error": {
+      "turn": 0.045,
+      "strike": 0.046,
+      "follow": 0.136
+    },
+    "largest_step_cm": {
+      "left_foot": 8.9,
+      "right_foot": 8.2,
+      "shot": 11.5
+    },
+    "trusted": true
+  },
+  "release": {
+    "pos_m": [
+      1.452,
+      -0.487,
+      1.781
+    ],
+    "vel_m_s": [
+      4.943,
+      -0.723,
+      0.835
+    ],
+    "speed_m_s": 5.065,
+    "elevation_deg": 9.5,
+    "azimuth_deg": -8.3,
+    "flight_s": 0.684
+  },
+  "landing": {
+    "xy_m": [
+      4.834,
+      -0.982
+    ],
+    "sector_angle_deg": -11.48,
+    "distance_past_rim_m": 3.866
+  },
+  "torque_integral_s": 4.3668,
+  "busiest_motors": {
+    "right_wrist_yaw_joint": 1.0,
+    "right_elbow_joint": 0.999,
+    "right_shoulder_pitch_joint": 0.999,
+    "right_ankle_pitch_joint": 0.999,
+    "right_shoulder_yaw_joint": 0.999,
+    "right_shoulder_roll_joint": 0.999
+  },
+  "fastest_joints": {
+    "right_shoulder_roll_joint": 1.0,
+    "right_shoulder_pitch_joint": 1.0,
+    "left_shoulder_pitch_joint": 0.999,
+    "right_knee_joint": 0.998,
+    "right_ankle_pitch_joint": 0.993,
+    "right_hip_yaw_joint": 0.811
+  },
+  "palm_force_n": [
+    29.6,
+    33.2,
+    48.9,
+    64.7,
+    76.4,
+    79.5,
+    80.6,
+    81.0,
+    80.3,
+    79.8,
+    79.4,
+    79.3,
+    79.6,
+    80.1,
+    80.4,
+    80.7,
+    79.5,
+    75.5,
+    71.9,
+    70.1,
+    72.8,
+    76.6,
+    82.1,
+    80.9,
+    94.9,
+    104.0,
+    93.7,
+    87.6,
+    85.1,
+    81.7,
+    81.4,
+    84.3,
+    87.8,
+    89.8,
+    91.5,
+    93.1,
+    94.8,
+    95.8,
+    95.2,
+    93.4,
+    91.5,
+    88.8,
+    85.7,
+    82.4,
+    80.5,
+    79.8,
+    77.2,
+    73.4,
+    71.0,
+    70.2,
+    68.9,
+    60.3
+  ],
+  "feet_loaded_corners": [
+    "0.000s L[.......] R[....HH.]",
+    "0.155s L[.......] R[...THH.]",
+    "0.311s L[.......] R[...THH.]",
+    "0.466s L[.......] R[.F.THHP]",
+    "0.621s L[.......] R[FFTTHHP]",
+    "0.777s L[FFTTHHP] R[......P]",
+    "0.900s L[....HH.] R[FF....P]",
+    "0.956s L[FFTTHHP] R[FF....P]",
+    "1.003s L[FFTTHHP] R[.......]",
+    "1.050s L[FFTTHHP] R[.......]",
+    "1.097s L[FFTTHHP] R[.......]",
+    "1.150s L[FFTTHHP] R[.......]",
+    "1.207s L[FFTTHHP] R[.......]",
+    "1.267s L[FFTTHHP] R[.......]",
+    "1.388s L[FFTTHHP] R[FFTT..P]",
+    "1.578s L[FFTTHHP] R[FFTTHHP]",
+    "1.778s L[FFTTHHP] R[FFTTHHP]",
+    "1.978s L[FFTTHHP] R[FFTTHHP]",
+    "2.178s L[FFTTHHP] R[FFTTHHP]"
+  ],
+  "keyframe_gaps": [
+    {
+      "file": "configs/experiments/the_pilot.json",
+      "knot": "start",
+      "k": 0,
+      "pelvis_xy_m": 0.405,
+      "pelvis_height_m": -0.012,
+      "joints_rms_deg": 5.9,
+      "largest_joint_gaps_deg": {
+        "right_ankle_roll_joint": 14.5,
+        "right_hip_yaw_joint": 14.2,
+        "right_hip_roll_joint": 14.1,
+        "left_hip_roll_joint": 8.3
+      }
+    },
+    {
+      "file": "configs/experiments/the_one_after_the_initial_stance.json",
+      "knot": "end_of_turn",
+      "k": 32,
+      "pelvis_xy_m": 0.204,
+      "pelvis_height_m": 0.052,
+      "joints_rms_deg": 9.9,
+      "largest_joint_gaps_deg": {
+        "right_ankle_roll_joint": 25.7,
+        "torso_joint": 17.2,
+        "left_ankle_pitch_joint": 16.0,
+        "right_ankle_pitch_joint": 14.8
+      }
+    },
+    {
+      "file": "configs/experiments/the_release_position.json",
+      "knot": "release",
+      "k": 52,
+      "pelvis_xy_m": 0.197,
+      "pelvis_height_m": 0.037,
+      "joints_rms_deg": 10.8,
+      "largest_joint_gaps_deg": {
+        "torso_joint": 27.6,
+        "right_wrist_roll_joint": 23.2,
+        "right_shoulder_roll_joint": 18.4,
+        "right_elbow_joint": 17.3
+      }
+    },
+    {
+      "file": "configs/experiments/the_final_resting_one.json",
+      "knot": "end",
+      "k": 92,
+      "pelvis_xy_m": 0.548,
+      "pelvis_height_m": -0.002,
+      "joints_rms_deg": 1.3,
+      "largest_joint_gaps_deg": {
+        "right_ankle_pitch_joint": 3.3,
+        "left_ankle_pitch_joint": 2.6,
+        "right_hip_yaw_joint": 2.6,
+        "left_hip_yaw_joint": 2.3
+      }
+    }
+  ],
+  "end": {
+    "left_share": 0.524
+  },
+  "objective": {
+    "distance": 3.86557,
+    "prior": 0.19671,
+    "rate": 0.10671,
+    "torque_integral": 0.0,
+    "time": 0.16866,
+    "total": -3.3935
+  },
+  "violations": {
+    "dynamics": 7.11e-06,
+    "shot in hand": 7.9e-06,
+    "vel": 0.0,
+    "feet z": 6.34e-08,
+    "feet circle": 0.0,
+    "feet friction": 2.17e-06,
+    "feet comp": 0.0,
+    "feet support": 0.0,
+    "feet margin": 0.0,
+    "feet slip": 3.1e-07,
+    "feet lift": 0.0,
+    "feet share": 0.0,
+    "clear": 0.0,
+    "put": 0.0,
+    "hold": 4.83e-07,
+    "settle": 1.68e-07,
+    "end share": 0.0,
+    "rest": 3.47e-18,
+    "release": 0.0,
+    "capture": 1.29e-07
+  },
+  "start": 2,
+  "start_durations_s": {
+    "turn": 0.75,
+    "strike": 0.34,
+    "follow": 1.0
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "status": -1,
+      "message": "Maximum number of iterations exceeded (can be specified by an option).",
+      "iterations": 250,
+      "seconds": 175.6,
+      "distance_m": 3.125,
+      "objective": -2.40668
+    },
+    {
+      "round": 2,
+      "status": -1,
+      "message": "Maximum number of iterations exceeded (can be specified by an option).",
+      "iterations": 300,
+      "seconds": 212.7,
+      "distance_m": 3.2019,
+      "objective": -2.57984
+    },
+    {
+      "round": 3,
+      "status": -1,
+      "message": "Maximum number of iterations exceeded (can be specified by an option).",
+      "iterations": 400,
+      "seconds": 269.6,
+      "distance_m": 3.8656,
+      "objective": -3.3935
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "error": null,
+  "release_reason": "commanded_release",
+  "release": {
+    "time_after_start_s": 1.119,
+    "planned_time_s": 1.1153,
+    "pos_m": [
+      1.438,
+      -0.496,
+      1.799
+    ],
+    "vel_m_s": [
+      4.973,
+      -0.837,
+      0.879
+    ],
+    "speed_m_s": 5.119,
+    "elevation_deg": 9.9,
+    "azimuth_deg": -9.6
+  },
+  "landing": {
+    "measured": true,
+    "xy_m": [
+      4.882,
+      -1.075
+    ],
+    "sector_angle_deg": -12.42,
+    "distance_past_rim_m": 3.932,
+    "time_after_start_s": 1.8115,
+    "rolled_to_xy_m": [
+      5.411,
+      -1.169
+    ],
+    "rolled_m": 0.537
+  },
+  "tracking_error_rad": {
+    "right_shoulder_roll_joint": 0.492,
+    "left_hip_yaw_joint": 0.337,
+    "left_shoulder_pitch_joint": 0.315,
+    "left_shoulder_roll_joint": 0.301,
+    "right_shoulder_yaw_joint": 0.256
+  },
+  "finish": {
+    "mode": "balance",
+    "from_s": 1.3895,
+    "stance_solved": true
+  },
+  "lowest_pelvis_m": 0.756,
+  "fell": false,
+  "feet_max_radius_m": 1.051,
+  "feet_inside_circle": true,
+  "planned": {
+    "release": {
+      "pos_m": [
+        1.452,
+        -0.487,
+        1.781
+      ],
+      "vel_m_s": [
+        4.943,
+        -0.723,
+        0.835
+      ],
+      "speed_m_s": 5.065,
+      "elevation_deg": 9.5,
+      "azimuth_deg": -8.3,
+      "flight_s": 0.684
+    },
+    "landing": {
+      "xy_m": [
+        4.834,
+        -0.982
+      ],
+      "sector_angle_deg": -11.48,
+      "distance_past_rim_m": 3.866
+    }
+  }
+}

@@ -96,7 +96,7 @@ from .utils import azimuth_deg, descends, elevation_deg, heading, skew
 
 ROOT = Path(__file__).resolve().parents[1]
 POINT_MARKS = {"tip+y": "F", "tip-y": "F", "toe+y": "T", "toe-y": "T", "heel+y": "H", "heel-y": "H",
-               "tip": "P", "ball": "B"}                          # summary.json: F(ront) T(oe) H(eel) P(ivot) B(all)
+               "tip": "P"}                                       # summary.json: F(ront) T(oe) H(eel) P(ivot)
 SOLVE_POINTS = (("tip+y", "tip-y", "heel+y", "heel-y"), ("toe+y", "toe-y", "tip"))   # required, optional
 SEGMENTS = ("turn", "strike", "follow")                          # the three phases, each with its duration
 KEYFRAME_KNOTS = ("start", "end_of_turn", "release", "end")      # the phase ends: k = 0, N_1, r, N
@@ -130,8 +130,7 @@ def check_config(config):
     points = list(config["feet"]["points"])
     required, optional = SOLVE_POINTS
     if len(set(points)) != len(points) or not set(required) <= set(points) <= set(required + optional):
-        raise ValueError(f"feet.points: {list(required)} and optionally {list(optional)}, each once ('ball' sits "
-                         f"38 mm behind the real toe; it is only there to read runs solved with it)")
+        raise ValueError(f"feet.points: {list(required)} and optionally {list(optional)}, each once")
     objective = config["objective"]
     if objective["kind"] not in OBJECTIVE_KINDS:
         raise ValueError(f"objective.kind {objective['kind']!r}: one of {list(OBJECTIVE_KINDS)}")

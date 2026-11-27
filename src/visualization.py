@@ -33,11 +33,10 @@ def inspect_state(ctrl):
     mujoco.mj_copyData(data, ctrl.model, ctrl.data)
     mujoco.mj_forward(ctrl.model, data)
     from .kinematics import H1Kinematics
-    from .dynamics import H1Dynamics
+    from .dynamics import foot_contact_summary
 
     kin = H1Kinematics(ctrl.model, data)
-    dyn = H1Dynamics(ctrl.model, data, kin)
-    feet = dyn.get_foot_contact_summary()
+    feet = foot_contact_summary(ctrl.model, data, kin)
     shot_pos, shot_vel = kin.get_shot_state()
     return data, {
         "time_s": float(data.time),
@@ -54,8 +53,8 @@ def inspect_state(ctrl):
         "pelvis_pos_m": data.qpos[:3].tolist(),
         "left_foot_pos_m": data.xpos[kin.left_foot_body_id].tolist(),
         "right_foot_pos_m": data.xpos[kin.right_foot_body_id].tolist(),
-        "left_foot_grf_n": feet.left_foot_normal_force_n,
-        "right_foot_grf_n": feet.right_foot_normal_force_n,
+        "left_foot_grf_n": feet["left_n"],
+        "right_foot_grf_n": feet["right_n"],
         "com_pos_m": kin.get_whole_body_com(include_shot=ctrl.contact_info["hand_normal_force_n"] > 1e-3).tolist(),
         "shot_pos_m": shot_pos.tolist(),
         "shot_speed_m_s": float(np.linalg.norm(shot_vel)),

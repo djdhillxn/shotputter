@@ -98,7 +98,7 @@ mjpython run_shotput.py --config configs/waypoints/the_pilot.json --preview
 <!-- or use --paused as the parameter instead of preview to start the robot demonstration at your own pace -->
 
 It opens paused for inspection and tweaking: **P** runs the physics, **R** resets, and saving the
-file reloads it ([every key](configs/README.md#4-handy-viewer-shortcuts-while-inside-mjpython)). Edit the first waypoint's `posture` for the
+file reloads it ([every key](configs/README.md#the-viewers-keys)). Edit the first waypoint's `posture` for the
 joint angles and `start_pose.planted_foot_heading_deg` for body heading. The initial
 view shows the face turned toward the right; `run.camera_azimuth_deg` adjusts
 the view independently of the pose. This config holds the shot and has no
@@ -163,16 +163,8 @@ The keyframes or poses that we develop lie in the `configs/waypoints` folder.
 <!-- see [the planar leg IK explainer](docs/planar_leg_ik.md). -->
 
 
-| Actuator indices | Joints |
-| --- | --- |
-| 0–5 | Left hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 6–11 | Right hip yaw/pitch/roll, knee, ankle pitch/roll |
-| 12 | Torso yaw |
-| 13–19 | Left shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 20–26 | Right shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw |
-| 27–38 / 39–50 | Left / right fingers |
-
-For example, actuator 3 is the left knee and actuator 9 the right knee. These indices refer to **actuator-order arrays**, not raw `data.qpos`. Use `act_qpos_adr` and `act_dof_adr` for simulation addresses. The scene has **65 position coordinates, 63 velocity coordinates, 51 actuators**. Robot and ball each have a floating base; a quaternion uses four coordinates for three rotational degrees of freedom. The 51 count is actuated joints, not all generalized motion.
+The actuator index of each of the 51 joints and the model's coordinates are in
+[configs/README.md](configs/README.md#joints-actuators-and-coordinates).
 
 
 
@@ -204,11 +196,12 @@ joint limits and speeds; it does not run in the simulation.
 After having seen a demonstration of the standing technique, we want to first provide an overview of the humanoid bot that we use, the Unitree H1-2, so as to 
 then describe the latter techniques that we have tried that require knowledge of the joints and more of the robot.
 
-```bash
+<!-- ```bash
 python -m src.inspect_h1
 ```
 This summary overview markdown file [h1_2_summary.md](docs/h1_2_summary.md) is created using above script having details we obtain from MuJoCo H1-2 model for body mass, inertia, the 51 joints and their corresponding actuator limits, velocity bounds, and some comments.
-This script also creates the file [h1_2_model_audit.json](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot.
+This script also creates the file [h1_2_model_audit.json](docs/h1_2_model_audit.json) that rigorously details about every aspect of the robot. -->
+<!-- (moved 2026-11-27 to configs/README.md, "The model audit") -->
 
 We describe in rigorous detail about the humanoid and its joints here in the 
 [configs/README.md](configs/README.md).
@@ -325,9 +318,10 @@ floor marks where the shot first landed, the point the throw is measured from. `
 every knot of the plan, and `--export` writes one knot as a pose file (feet where the plan has
 them, balance solve on), e.g. to start the next solve from where the optimizer put the feet.
 
-**Latest put** (`docs/runs/rock_solid_finish`, its best start `start_02`, solved on 2026-11-26 with
-the default `configs/trajopt/optimization.yaml` of that day; `docs/runs/` is not in git, so re-solve
-with the commands above): MuJoCo's flight lands the shot **3.93 m past the rim**, inside the sector (−12.4°), and
+**Latest put** ([docs/latest_put](docs/latest_put): the best start of a run solved on 2026-11-26 with
+the default `configs/trajopt/optimization.yaml`, kept in git with its plan, IPOPT logs, physics
+results and pictures; `python -m src.traj_opt --play docs/latest_put` replays it and
+`mjpython -m src.traj_opt --view docs/latest_put` shows it): MuJoCo's flight lands the shot **3.93 m past the rim**, inside the sector (−12.4°), and
 it rolls on 0.54 m. The robot does not fall (its pelvis never drops below 0.75 m): the balance
 finish takes over 0.27 s after the release and brings it to rest on both feet, which stay inside
 the circle (at most 1.051 m from its centre; the rim is at 1.0675 m).
@@ -339,21 +333,21 @@ the circle (at most 1.051 m from its centre; the rim is at 1.0675 m).
 | release height | 1.78 m | 1.80 m |
 | distance past the rim | 3.87 m | **3.93 m** |
 
-<!-- the filmstrip of the latest put goes here -->
+<img src="./docs/latest_put/filmstrip.png" width="100%"/>
 
 
 
 <!-- ## We gots to fix the stuff below onwards -->
 ## The shot in the hand: the contact model
 <!-- ### What was wrong -->
-### The mechanism that was wrong earlier on
+<!-- ### The mechanism that was wrong earlier on
 
 The old shot was welded to the wrist. Its collision mask excluded robot geometry,
 so even the hand's existing collision meshes could not push it back. The starting
 shot intersected several hand parts; the standing-technique starting pose also
 placed it inside the torso. A weld can preserve an impossible relative pose and
 cannot model a physical grasp. Historical plots and distance fixtures from that
-model are not evidence of contact-valid throws.
+model are not evidence of contact-valid throws. -->
 
 
 ### Current behavior
@@ -469,7 +463,7 @@ Each file of the code, what to read it for, and when to change it:
 | `run_rollout()` | Logging and approximate success checks | Add contact events, sole clearance, slip, tracking error, legality |
 | [stance.py](src/stance.py) | Balance solve of a pose, the shot's cradle, static forces and torques, ankle feedback, the "solved" records | Change how a pose is made to stand |
 | [kinematics.py](src/kinematics.py) | Joint addresses, CoM, shot state, grounding on the planted foot | Inspect the shot or the stance foot |
-| [dynamics.py](src/dynamics.py) | Contacts/GRF/CoP, keyframe poses, URDF speed limits, path timing (TOPP-RA) | Inspect ground reaction forces or time the keyframe path |
+| [dynamics.py](src/dynamics.py) | Floor forces and centre of pressure of a pose hold; for the trajectory optimization, the keyframe poses, their spline path and the URDF speed limits | Inspect ground reaction forces or change the initial guess's path |
 | [shot.py](src/shot.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
 | [traj_opt.py](src/traj_opt.py) | The whole-body trajectory optimization and its CLI | Change the optimization problem |
 | [playback.py](src/playback.py) | Physics playback of a solved throw, its knots, the pose-file export | Change how a plan is followed in physics |
@@ -481,10 +475,10 @@ Each file of the code, what to read it for, and when to change it:
 
 The loop is: **choose target → compute torques → clip to limits → advance MuJoCo → record the actual result**. A target angle is not guaranteed to be reached, especially during fast motion or saturation.
 
-The controller holds a pose with `tau = kp * angle_error + kd * speed_error + feedforward` (the balance solve's static torques), followed by a CoM-based ankle correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization; the tsid tracker and the finish of the physics playback do (src/playback.py).
+The controller holds a pose with `tau = kp * angle_error + kd * speed_error + feedforward` (the balance solve's static torques), followed by a CoM-based ankle correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization; the finish of the physics playback does (src/playback.py).
 
-The tests are in `tests/`, one file per part: `python -m unittest discover -s tests` runs all 73
-(about a minute), and while we change one part we run only its file, e.g.
+The tests are in `tests/`, one file per part: `python -m unittest discover -s tests` runs all 69
+(under a minute), and while we change one part we run only its file, e.g.
 `python -m unittest tests.test_traj_opt`.
 
 

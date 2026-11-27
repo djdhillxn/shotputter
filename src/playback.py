@@ -18,7 +18,7 @@ measured from it, and the pictures and the viewer show it (a red disk on the flo
 while the shot hops and rolls on over the landing ground (the scene's shot-floor contact) until it
 stops. The run goes on until after_s after the plan ends and the shot has stopped.
 
-Every number (timing, gains, the tracker, the finish, what counts as landed or fallen, pictures) is
+Every number (timing, gains, the finish, what counts as landed or fallen, pictures) is
 in the playback section of the run's config.yaml (from configs/trajopt/optimization.yaml or the
 variant it was solved with), and each play writes the settings it used back there; the plan's own
 model (scene, start keyframe, sole points, the hand's cradle) comes from the rest of that file and
@@ -313,10 +313,8 @@ class WholeBodyTracker:
 
 class PlanFollower:
     """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback,
-    centre-of-mass feedback through the ankles and heading feedback through the hips (mode "pd",
-    default; it follows the plans best so far), or whole-body inverse dynamics around the plan
-    (mode "tsid": holds a stance perfectly, still loses dynamic motions). While the plan carries
-    the shot, the right fingers push it with the plan's own wall forces. At the end whole-body
+    centre-of-mass feedback through the ankles and heading feedback through the hips. While the
+    plan carries the shot, the right fingers push it with the plan's own wall forces. At the end whole-body
     balance takes over (finish), toward the end stance solved again for where the feet actually
     are. config: the playback settings (default: the playback section of the run's config.yaml);
     the scene, start keyframe and sole points are the plan's own."""
@@ -356,13 +354,10 @@ class PlanFollower:
         self.ctrl._set_cupped_finger_angles(self.fingers_held)
         self.fingers_open = self.fingers_held.copy()
         self.ctrl._apply_named_pose(self.fingers_open, postures["right_fingers_open"])
-        self.mode = mode = config["tracker"]
-        if mode not in ("pd", "tsid"):
-            raise ValueError(f"playback tracker {mode!r}: pd or tsid")
-        self.balance = config["pd"]["com_feedback"] and mode == "pd"
-        self.heading = config["pd"]["heading_feedback"] if mode == "pd" else 0.0
-        self.hip_balance = config["pd"]["hip_balance_gain"] if mode == "pd" else 0.0
-        self.step_gain = config["pd"]["step_gain"] if mode == "pd" else 0.0
+        self.balance = config["pd"]["com_feedback"]
+        self.heading = config["pd"]["heading_feedback"]
+        self.hip_balance = config["pd"]["hip_balance_gain"]
+        self.step_gain = config["pd"]["step_gain"]
         self.step_damping = config["pd"]["step_ik_damping"]
         names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
         self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
@@ -374,9 +369,7 @@ class PlanFollower:
         self.q_lo, self.q_hi = self.model.jnt_range[ids, 0].copy(), self.model.jnt_range[ids, 1].copy()
         self.control_every = config["tsid"]["control_every_steps"]
         self._plan_references(t)
-        self.tracker = None
-        if mode == "tsid":
-            self.tracker = self._whole_body_tracker()
+        self.tracker = None                       # the finish's whole-body balance (_begin_balance)
         self._grip_walls(cradle)
         self.finish = config["finish"]
         if self.finish["before_end_s"] < 0:
@@ -724,7 +717,7 @@ class PlanFollower:
             target[:BODY], ff = self.ref(0.0), self.plan["hold_tau"]
         elif t <= self.t_end:
             target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
-            if self.finish_report is None and self.mode == "pd":
+            if self.finish_report is None:
                 target[:BODY] = np.clip(target[:BODY] + self._swing_step_delta(t, support),
                                         self.q_lo + 0.02, self.q_hi - 0.02)
             ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
@@ -743,7 +736,7 @@ class PlanFollower:
         tau = self.kp * (target - q) + self.kd * (speed - dq)
         if pushing:
             tau += self._grip_torques(t)
-        if self.mode == "tsid" or self.finish_report is not None:
+        if self.finish_report is not None:
             if self._held is None or self._steps % self.control_every == 0:
                 self._held = self.tracker.torques(t)
             self._steps += 1

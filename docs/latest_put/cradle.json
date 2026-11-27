@@ -1,0 +1,75 @@
+{
+  "center_in_wrist_m": [
+    0.16472697270697403,
+    0.07197307444709104,
+    -0.013536455895528042
+  ],
+  "walls": [
+    {
+      "body": "right_wrist_yaw_link",
+      "normal": [
+        0.20030973231297058,
+        0.978743610801485,
+        -0.04401085611505498
+      ],
+      "cap_n": null,
+      "settled_load_n": 42.02548375415909
+    },
+    {
+      "body": "R_ring_intermediate",
+      "normal": [
+        -0.9653009496304146,
+        0.26111360935416217,
+        0.003709400580167315
+      ],
+      "cap_n": 7.943922773129515,
+      "settled_load_n": 8.934946222417016
+    },
+    {
+      "body": "R_thumb_proximal",
+      "normal": [
+        0.1481481813256882,
+        0.4641866604874044,
+        -0.8732599043786704
+      ],
+      "cap_n": 15.49677979037125,
+      "settled_load_n": 6.992845232653251
+    },
+    {
+      "body": "R_middle_intermediate",
+      "normal": [
+        -0.922358793361778,
+        0.20982590070096482,
+        -0.32438765035561423
+      ],
+      "cap_n": 8.181391374599006,
+      "settled_load_n": 5.611006070874675
+    },
+    {
+      "body": "R_pinky_intermediate",
+      "normal": [
+        -0.8870654929864926,
+        0.30989733819604054,
+        0.3421672850107707
+      ],
+      "cap_n": 8.584590697521595,
+      "settled_load_n": 4.85060310178496
+    }
+  ],
+  "finger_qpos": {
+    "R_thumb_proximal_yaw_joint": 0.5491842672864172,
+    "R_thumb_proximal_pitch_joint": 0.38420381877261717,
+    "R_thumb_intermediate_joint": 0.44999698606997174,
+    "R_thumb_distal_joint": 0.44999939665962274,
+    "R_index_proximal_joint": 0.7200068818288096,
+    "R_index_intermediate_joint": 0.7200015564382877,
+    "R_middle_proximal_joint": 0.6817551032076561,
+    "R_middle_intermediate_joint": 0.7029005214602455,
+    "R_ring_proximal_joint": 0.6410859517397123,
+    "R_ring_intermediate_joint": 0.6849709446930403,
+    "R_pinky_proximal_joint": 0.6869955700446411,
+    "R_pinky_intermediate_joint": 0.7064317419141224
+  },
+  "settle_s": 0.6,
+  "strength_fraction": 0.5
+}

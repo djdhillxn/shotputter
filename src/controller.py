@@ -22,7 +22,7 @@ import mujoco
 import numpy as np
 
 from .configuration import load_config, load_defaults, validate_config
-from .dynamics import H1Dynamics
+from .dynamics import foot_contact_summary
 from .kinematics import H1Kinematics
 from .shot import ContactPhysicsError, ReleaseState, ShotContact
 from .stance import FOOT_ORIGIN_HEIGHT_M, StanceModel, ankle_feedback, apply_stance, hold_torques, solve_stance
@@ -102,7 +102,6 @@ class WholeBodyShotPutController:
         self.model = model
         self.data = data
         self.kinematics = H1Kinematics(model, data)
-        self.dynamics = H1Dynamics(model, data, self.kinematics)
         defaults = load_defaults()["controller"]
         self.shot_contact = ShotContact(model, data, self.kinematics, defaults["shot_contact"])
         self.statics = StanceModel(model)       # the static model of a still stance: its solve, forces, torques
@@ -476,7 +475,7 @@ class WholeBodyShotPutController:
             s_pos, s_vel = self.kinematics.get_shot_state()
             wb_com = self.kinematics.get_whole_body_com(
                 include_shot=self.contact_info["hand_normal_force_n"] > 1e-3)
-            foot_info = self.dynamics.get_foot_contact_summary()
+            feet = foot_contact_summary(self.model, self.data, self.kinematics)
             q_act, dq_act = self.kinematics.get_actuated_q_dq()
 
             lf_x = float(self.data.xpos[self.kinematics.left_foot_body_id][0])
@@ -487,15 +486,15 @@ class WholeBodyShotPutController:
             time_log.append(t)
             pelvis_log.append(self.data.qpos[0:3].copy())
             com_log.append(wb_com)
-            cop_log.append(foot_info.cop_xy_m)
+            cop_log.append(feet["cop_xy_m"])
             shot_pos_log.append(s_pos)
             shot_vel_log.append(s_vel)
             ctrl_log.append(self.data.ctrl.copy())
             q_log.append(q_act)
             dq_log.append(dq_act)
-            grf_log.append(foot_info.total_normal_force_n)
-            l_grf_log.append(foot_info.left_foot_normal_force_n)
-            r_grf_log.append(foot_info.right_foot_normal_force_n)
+            grf_log.append(feet["total_n"])
+            l_grf_log.append(feet["left_n"])
+            r_grf_log.append(feet["right_n"])
             shot_penetration_log.append(self.step_shot_penetration_m)
             shot_robot_penetration_log.append(self.step_shot_robot_penetration_m)
             shot_hand_force_log.append(self.contact_info["hand_normal_force_n"])

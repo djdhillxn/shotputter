@@ -211,7 +211,7 @@ finish:
   capture_margin_m: 0.025          # [delta_cap] less than 0.04 (the sole is 81 mm wide)
   two_feet_knots: 26               # [N_2f] last follow steps where both feet must share load (0: off)
   min_foot_share: 0.20             # [kappa_2f] minimum share of the robot's weight on each foot then
-  end_left_share: [0.35, 0.65]     # [s_lo, s_hi] left-foot load share in the end stance x_N (null: free)
+  end_left_share: [0.35, 0.65]     # [kappa_end_min, kappa_end_max] left-foot load share in the end stance x_N (null: free)
   rest_knots: 2                    # [N_rest] last steps held at x_N (1: v_N = 0; 2: a_N-1 = 0 too)
 
 objective:
@@ -320,7 +320,7 @@ output:
 #
 #  A run plays with the playback section of its own config.yaml, the one it was solved with;
 #  --config FILE plays it with FILE's playback section instead (a variant changes these settings
-#  like any other, e.g. "playback: {tracker: tsid}"). Each play writes the section it used back into
+#  like any other, e.g. "playback: {pd: {gain_scale: 1.5}}"). Each play writes the section it used back into
 #  RUN_DIR/config.yaml, so that file always matches the run's metrics.json and pictures.
 #
 #  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
@@ -339,11 +339,6 @@ playback:
   release:
     finger_open_s: 0.06              # the right fingers open over this long (quintic blend)
     open_lead_s: 0.005               # start opening just before the planned release time
-
-  tracker: pd                        # pd:   planned torques + joint PD + CoM feedback at the ankles
-                                     #       (transfers the plans best so far)
-                                     # tsid: whole-body inverse dynamics around the plan (holds a
-                                     #       stance perfectly, still loses dynamic motions)
 
   finish:
     # How the robot comes to rest once both feet have landed after release (or before_end_s before

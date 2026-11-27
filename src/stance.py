@@ -41,7 +41,6 @@ from .utils import descends, euler_to_quat, heading, mesh_vertices, quat_to_eule
 
 FOOT_ORIGIN_HEIGHT_M = 0.045   # the ankle-roll body origin above the flat sole (both feet; the mesh: 44.9999998 mm)
 SOLE_POINTS = ("tip+y", "tip-y", "toe+y", "toe-y", "heel+y", "heel-y", "tip")   # a foot's contact points (Soles)
-POINT_NAMES = SOLE_POINTS + ("ball",)                                          # every named sole point
 LEG_INDICES = np.arange(12)
 # Cradle tilt: world 'up' in the wrist-yaw link frame. A perfectly level palm lets the
 # free 7.26 kg ball roll at 2-3 deg of wobble (the 1 Nm fingers cannot grip it), so
@@ -61,14 +60,11 @@ class Soles:
         center           the mean of the outline's vertices: where a foot standing still pushes
         toe              the middle of the front edge: where a foot on its toes pivots, and where a
                          pose file's foot spot is held
-        named points     POINT_NAMES, the contact points of the stance and the trajectory optimization:
+        named points     SOLE_POINTS, the contact points of the stance and the trajectory optimization:
             tip+y, tip-y     the ends of the front edge
             tip              its middle (the toe)
             toe+y, toe-y     the front ends of the full width, where the taper starts
             heel+y, heel-y   the back ends of the full width
-            ball             the middle of toe+y and toe-y. Earlier runs (their config lists it) pivot on
-                             it and stand on toe+y/toe-y; on a raised heel that put the real foot up to
-                             34 mm into the floor. Kept only to read those runs.
     points: the named points that are contact points, per foot; point_body and point_local list them,
     the left foot's first."""
 
@@ -87,6 +83,8 @@ class Soles:
             self.toe[side] = np.array([poly[:, 0].max(), front[:, 1].mean(), self.center[side][2]])
             named[side] = self._named(poly, self.center[side][2], self.toe[side])
         self.points = tuple(points)
+        if not set(self.points) <= set(SOLE_POINTS):     # e.g. 'ball', which runs solved before 2026-11-27 list
+            raise ValueError(f"sole points {sorted(set(self.points) - set(SOLE_POINTS))}: not among {list(SOLE_POINTS)}")
         self.per_foot = len(self.points)
         self.nc = 2 * self.per_foot
         self.point_body = [self.body[side] for side in SIDES for _ in self.points]
@@ -107,7 +105,7 @@ class Soles:
 
     @staticmethod
     def _named(poly, z, toe):
-        """Every point of POINT_NAMES on the outline poly, at the sole plane z."""
+        """Every point of SOLE_POINTS on the outline poly, at the sole plane z."""
         lo, hi = poly[:, :2].min(axis=0), poly[:, :2].max(axis=0)
         mid, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
         named = {}
@@ -115,8 +113,6 @@ class Soles:
             for sy, sign in ((1.0, "+y"), (-1.0, "-y")):
                 i = int(np.argmax(sx * (poly[:, 0] - mid[0]) / half[0] + sy * (poly[:, 1] - mid[1]) / half[1]))
                 named[edge + sign] = [poly[i, 0], poly[i, 1], z]
-        toe_l, toe_r = named["toe+y"], named["toe-y"]
-        named["ball"] = [0.5 * (toe_l[0] + toe_r[0]), 0.5 * (toe_l[1] + toe_r[1]), z]
         front = poly[poly[:, 0] > hi[0] - 0.001]     # the straight front edge (its ends round off within 1 mm)
         named["tip+y"], named["tip-y"] = [hi[0], front[:, 1].max(), z], [hi[0], front[:, 1].min(), z]
         named["tip"] = [toe[0], toe[1], z]
