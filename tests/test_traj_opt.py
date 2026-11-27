@@ -30,10 +30,11 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def bare(config):
-        """The throw without the end keyframe and the capture rows (it still starts and ends at rest in
-        still stances). The tests switch each on from here."""
+        """The throw without the end keyframe and the follow-through's finish options (it still starts
+        and ends at rest in still stances). The tests switch each on from here."""
         config["keyframes"] = [kf for kf in config["keyframes"] if kf["knot"] != "end"]
-        config["finish"].update(capture_knots=0, capture_margin_m=None)
+        config["finish"].update(capture_knots=0, capture_margin_m=None, two_feet_knots=0,
+                                min_foot_share=None, end_left_share=None, rest_knots=1)
         return config
 
     @staticmethod
@@ -198,9 +199,20 @@ class ThrowOptimizationTests(unittest.TestCase):
         del lift_half_said["feet"]["lift_to_move"]["per_height"]
         no_slide = T.default_config()                             # the lift rows are divided by s_0
         no_slide["feet"]["lift_to_move"]["slide_m"] = 0.0
+        two_feet_too_long = self.bare(T.default_config())
+        two_feet_too_long["finish"].update(two_feet_knots=41, min_foot_share=0.2)
+        two_feet_bad_share = self.bare(T.default_config())
+        two_feet_bad_share["finish"].update(two_feet_knots=4, min_foot_share=0.6)
+        bad_end_share = self.bare(T.default_config())
+        bad_end_share["finish"]["end_left_share"] = [0.7, 0.3]
+        zero_rest = self.bare(T.default_config())
+        zero_rest["finish"]["rest_knots"] = 0
+        bad_joint_margin = self.bare(T.default_config())
+        bad_joint_margin["limits"]["joint_margin_rad_by_joint"] = [["hip_yaw", -0.01]]
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_placement, no_heel, behind_the_toe,
                     no_target, behind_the_rim, unknown_kind, capture_too_long, capture_without_margin,
-                    capture_by_word, lift_half_said, no_slide):
+                    capture_by_word, lift_half_said, no_slide, two_feet_too_long, two_feet_bad_share,
+                    bad_end_share, zero_rest, bad_joint_margin):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
         too_wide = self.stoppable(self.bare(T.default_config()))   # nothing of an 81 mm sole is 45 mm inside it
@@ -612,6 +624,50 @@ class ThrowOptimizationTests(unittest.TestCase):
         q1, v1, a1 = f.tracker.reference(t0 + f.finish["ease_s"] + 0.5)
         np.testing.assert_allclose(q1[:kin.shot_qpos_adr], q[:kin.shot_qpos_adr], atol=1e-6)
         np.testing.assert_array_equal(np.r_[v1, a1], 0.0)
+        # Exponentially braked settle path caps initial velocity coasting well below old Hermite 0.148 * T * v0
+        q_mid, _, _ = f.tracker.reference(t0 + 0.3 * f.finish["ease_s"])
+        self.assertLess(q_mid[0] - q0[0], 0.05)
+
+    def test_two_foot_recovery_balanced_end_and_joint_margins(self):
+        """finish.two_feet_knots, min_foot_share, end_left_share, rest_knots and
+        limits.joint_margin_rad_by_joint: bounds, values and exact analytical Jacobians."""
+        config = self.with_end_keyframe(self.bare(T.default_config()))
+        self.few_knots(config, follow=6)
+        config["finish"].update(two_feet_knots=3, min_foot_share=0.2, end_left_share=[0.35, 0.65], rest_knots=2)
+        p = T.ThrowProblem(T.ThrowModel(self.cradle, config), config)
+        N = p.N
+        margins = p.joint_margins()
+        for j, name in enumerate(p.tm.names):
+            expected = 0.08 if "hip_yaw" in name else (0.05 if "ankle_roll" in name else 0.02)
+            self.assertAlmostEqual(margins[j], expected, places=12)
+            self.assertAlmostEqual(p.lb[p.ix(0)[6 + j]], p.tm.q_lo[j] + expected, places=12)
+            self.assertAlmostEqual(p.ub[p.ix(0)[6 + j]], p.tm.q_hi[j] - expected, places=12)
+        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "rest"], [N - 1, N])
+        z = T.initial_guess(p)
+        X, _, F, _, _, _ = p.unpack(z)
+        np.testing.assert_allclose(X[N], X[N - 1], atol=1e-12)
+        np.testing.assert_allclose(X[N - 1], X[N - 2], atol=1e-12)
+        F[:, :, 2] += 0.04
+        z[p.isettle()[1][2::3]] += 0.05
+        for k in range(N):
+            kinds = [kind for kind, _ in p._feet_columns(k)[2]]
+            self.assertEqual(kinds.count("share"), 2 if k >= N - 3 else 0)
+        rows_, cols_ = p.jacobianstructure()
+        dense = np.zeros((p.m_rows, p.n))
+        np.add.at(dense, (rows_, cols_), p.jacobian(z))
+        checked = np.zeros(p.m_rows, dtype=bool)
+        for b in p.blocks:
+            if b["kind"] in ("rest", "end share") or (b["kind"] == "feet" and b["k"] >= N - 3):
+                checked[b["start"]:b["start"] + b["size"]] = True
+        cols_check = np.r_[p.ix(N - 2)[[0, 7]], p.ix(N - 1)[[1, 8]], p.ix(N)[[2, 9]],
+                           p.iforce(N - 3)[2::6], p.iforce(N - 1)[2::6], p.isettle()[1][2::5]]
+        for c in cols_check:
+            zp, zm = z.copy(), z.copy()
+            zp[c] += 1e-6
+            zm[c] -= 1e-6
+            fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
+            err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
+            self.assertLess(err[checked].max(), 1e-8, f"column {c}")
 
     def test_progress_reports_leave_the_solve_unchanged(self):
         """With one BLAS thread (as optimize runs its starts) the two solves are bit-identical; with

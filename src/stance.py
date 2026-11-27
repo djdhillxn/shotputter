@@ -193,8 +193,9 @@ ARM = ("right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulde
 WRIST = ("right_wrist_roll_joint", "right_wrist_pitch_joint", "right_wrist_yaw_joint")
 ARM_MARGIN_RAD = 0.03       # the throwing arm's joints stay this far inside their range
 GRIP_CLEARANCE_M = 0.015    # the shot and the throwing hand clear the rest of the body by this much
-STANCE_WEIGHTS = {"prior": 0.5, "arm_prior": 0.5, "wrist_prior": 0.05, "level": 0.5, "palm": 10.0,
-                  "placement": 5.0, "yaw": 3.0, "centre": 50.0, "spread": 0.03}   # solve_stance's residuals
+STANCE_WEIGHTS = {"prior": 0.5, "arm_prior": 0.5, "wrist_prior": 0.05, "upper_prior": 1.0,
+                  "level": 0.5, "palm": 10.0, "placement": 5.0, "yaw": 3.0,
+                  "centre": 50.0, "share": 1.0, "spread": 0.03}   # solve_stance's residuals
 BIG = 1e19                  # IPOPT's infinity
 
 BODY = 27                 # actuators 0..26: legs, torso, arms. The fingers keep the grip they settle into.
@@ -682,9 +683,10 @@ class StanceProblem:
     the pose x (33; the joints that are not free are held at the prior by their bounds), the 27 body
     motors' torques (per tau_max) and the sole points' forces (per total weight)."""
 
-    def __init__(self, sm, x_prior, weights, share, with_shot, grip, feet, max_tilt_deg, place, yaw_prior):
+    def __init__(self, sm, x_prior, weights, share, with_shot, grip, feet, max_tilt_deg, place, yaw_prior,
+                 share_band=None):
         self.sm, self.x_prior, self.wp = sm, x_prior, weights
-        self.share, self.grip, self.feet, self.max_tilt_deg = share, grip, feet, max_tilt_deg
+        self.share, self.share_band, self.grip, self.feet, self.max_tilt_deg = share, share_band, grip, feet, max_tilt_deg
         self.place, self.yaw_prior = place, yaw_prior
         self.n = NX + BODY + 3 * sm.nc
         self.push = -sm.shot_mass * sm.gravity if with_shot else None      # the hand holding the shot up
@@ -698,11 +700,14 @@ class StanceProblem:
         static = NX + sm.nc + len(self.margin)
         lo = np.r_[np.zeros(NX), np.full(sm.nc, -BIG), np.zeros(len(self.margin))]
         hi = np.r_[np.zeros(NX + sm.nc), np.full(len(self.margin), BIG)]
-        rest = len(g) - static - len(self.clear) - (2 if max_tilt_deg is not None else 0) - 1
+        n_share = 2 if share_band is not None else 1
+        rest = len(g) - static - len(self.clear) - (2 if max_tilt_deg is not None else 0) - n_share
+        share_lo = np.array([0.0, -BIG]) if share_band is not None else np.array([0.0])
+        share_hi = np.array([BIG, 0.0]) if share_band is not None else np.array([0.0])
         self.cl = np.r_[lo, np.zeros(rest), np.zeros(2 if max_tilt_deg is not None else 0),
-                        np.full(len(self.clear), GRIP_CLEARANCE_M), 0.0]
+                        np.full(len(self.clear), GRIP_CLEARANCE_M), share_lo]
         self.cu = np.r_[hi, np.zeros(rest), np.full(2 if max_tilt_deg is not None else 0, BIG),
-                        np.full(len(self.clear), BIG), 0.0]
+                        np.full(len(self.clear), BIG), share_hi]
         self.m = len(self.cl)
 
     def _heading(self, d, body, E):
@@ -752,13 +757,26 @@ class StanceProblem:
                     row = sm.to_pose(normal @ (sm.point_jacobians(d, bb, pb)[0] - sm.point_jacobians(d, ba, pa)[0]), E)
                 g.append([dist[i]])
                 J.append(pose(row))
-        share = np.zeros(n)                                                        # the left foot's share
-        fz = NX + BODY + 2
-        share[fz:fz + 3 * sm.per_foot:3], share[fz + 3 * sm.per_foot::3] = 1.0 - self.share, -self.share
-        g.append([float(share @ z)])
-        J.append(share[None])
+        fz = NX + BODY + 2                                                         # the left foot's share
+        if self.share_band is None:
+            share_row = np.zeros(n)
+            share_row[fz:fz + 3 * sm.per_foot:3], share_row[fz + 3 * sm.per_foot::3] = 1.0 - self.share, -self.share
+            g.append([float(share_row @ z)])
+            J.append(share_row[None])
+        else:
+            for bound in self.share_band:
+                row = np.zeros(n)
+                row[fz:fz + 3 * sm.per_foot:3], row[fz + 3 * sm.per_foot::3] = 1.0 - bound, -bound
+                g.append([float(row @ z)])
+                J.append(row[None])
         # objective: sum of squared residuals r (weights included) with their Jacobians R
         r, R = [self.wp * (x - self.x_prior)], [pose(np.diag(self.wp))]
+        if self.share_band is not None:                                            # pull toward preferred share
+            pref = np.zeros(n)
+            pref[fz:fz + 3 * sm.per_foot:3] = w["share"] * (1.0 - self.share) / self.total
+            pref[fz + 3 * sm.per_foot::3] = -w["share"] * self.share / self.total
+            r.append([float(pref @ z)])
+            R.append(pref[None])
         axis, Jz = self._axis(d, sm.pelvis, 2, E)
         r.append(w["level"] * axis[:2])
         R.append(pose(w["level"] * Jz[:2]))
@@ -776,7 +794,7 @@ class StanceProblem:
                 r += [w["placement"] * (center[:2] - self.place[side]), [w["yaw"] * _wrap(heading - self.yaw_prior[side])]]
                 R += [pose(w["placement"] * sm.to_pose(sm.point_jacobians(d, body, center)[0], E)[:2]), pose(w["yaw"] * Jh)]
         for foot, (side, s) in enumerate(zip(SIDES, self.slices)):                # each foot pushes through its middle
-            load = self.total * (self.share if foot == 0 else 1.0 - self.share)
+            load = self.total * (0.5 if self.share_band is not None else (self.share if foot == 0 else 1.0 - self.share))
             if load <= 1e-9:
                 continue
             offset = (sm.corner_local[s, :2] - sm.soles.center[side][:2]) / load
@@ -823,12 +841,14 @@ class StanceProblem:
 
 
 def solve_stance(statics, prior, share=0.5, spacing=1.0, leg_margin=0.06, grip=False, with_shot=True,
-                 pelvis_yaw=None, feet=None, max_tilt_deg=None, torque_fraction=0.7, start=None):
+                 pelvis_yaw=None, feet=None, max_tilt_deg=None, torque_fraction=0.7, start=None,
+                 share_band=None, free_upper=False):
     """The stance nearest a human prior that holds still in the static model (StanceModel.static_rows:
     the equations of motion at rest with the floor's point forces, each within friction, the centre
     of pressure inside each sole, the motors within torque_fraction of their limits), with both soles
-    flat on the floor and share of the weight on the left foot. Free: the floating base and the 12
-    leg joints, and with grip the throwing arm; every other joint stays as in the prior. Nearest is
+    flat on the floor and share (or a share inside share_band, pulled toward share) of the weight on
+    the left foot. Free: the floating base and the 12 leg joints, with grip the throwing arm, and with
+    free_upper the torso and arms; every other joint stays as in the prior. Nearest is
     the prior's joints (STANCE_WEIGHTS), the pelvis level, each foot pushing through the middle of its
     sole, and with grip the palm up (GRIP_UP, the cupped hand tipped into the finger corner so the free
     shot stays in it) with the shot and the hand clear of the body.
@@ -850,11 +870,16 @@ def solve_stance(statics, prior, share=0.5, spacing=1.0, leg_margin=0.06, grip=F
     free = np.zeros(NX, dtype=bool)
     free[:18] = True                                          # the base and the legs
     margin = np.full(NX, leg_margin)
+    if free_upper:
+        free[18:] = True
+        margin[18:] = ARM_MARGIN_RAD
     if grip:
         free[arm] = True
         margin[arm] = ARM_MARGIN_RAD
     weights = np.zeros(NX)
     weights[6:18] = STANCE_WEIGHTS["prior"]
+    if free_upper:
+        weights[18:] = STANCE_WEIGHTS["upper_prior"]
     if grip:
         weights[arm] = [STANCE_WEIGHTS["arm_prior"]] * len(ARM) + [STANCE_WEIGHTS["wrist_prior"]] * len(WRIST)
     lo = np.r_[-BIG, -BIG, -BIG, -BIG, -0.6, -0.6, sm.q_lo + margin[6:]]
@@ -867,7 +892,8 @@ def solve_stance(statics, prior, share=0.5, spacing=1.0, leg_margin=0.06, grip=F
     middle = 0.5 * (place["left"] + place["right"])
     place = {side: middle + spacing * (xy - middle) for side, xy in place.items()}
     yaw_prior = {side: heading(d.xmat[sm.soles.body[side]].reshape(3, 3)) for side in SIDES}
-    problem = StanceProblem(sm, x_prior, weights, share, with_shot, grip, feet, max_tilt_deg, place, yaw_prior)
+    problem = StanceProblem(sm, x_prior, weights, share, with_shot, grip, feet, max_tilt_deg, place, yaw_prior,
+                            share_band=share_band)
     f_hi = np.tile([2.0, 2.0, 3.0], sm.nc)
     z_lo = np.r_[lo, np.full(BODY, -torque_fraction), -f_hi * np.tile([1.0, 1.0, 0.0], sm.nc)]
     z_hi = np.r_[hi, np.full(BODY, torque_fraction), f_hi]
@@ -911,15 +937,19 @@ def solve_stance(statics, prior, share=0.5, spacing=1.0, leg_margin=0.06, grip=F
     centers = {side: sm.soles.center_world(d, side).copy() for side in SIDES}
     q, q_prior = prior[sm.kin.act_qpos_adr].copy(), prior[sm.kin.act_qpos_adr].copy()
     q[:BODY] = x[6:]
+    forces = z[NX + BODY:].reshape(sm.nc, 3) * sm.weight
+    solved_share = (share if share_band is None
+                    else float(forces[:sm.per_foot, 2].sum() / max(forces[:, 2].sum(), 1e-9)))
     message = info["status_msg"].decode() if isinstance(info["status_msg"], bytes) else str(info["status_msg"])
     return StanceSolution(
-        q=q, base_qpos=qpos[0:7].copy(), support_ratio=share, com_xy=com[:2].copy(),
-        com_target_xy=share * centers["left"][:2] + (1.0 - share) * centers["right"][:2], sole_centers=centers,
+        q=q, base_qpos=qpos[0:7].copy(), support_ratio=solved_share, com_xy=com[:2].copy(),
+        com_target_xy=solved_share * centers["left"][:2] + (1.0 - solved_share) * centers["right"][:2],
+        sole_centers=centers,
         foot_tilt_deg={side: float(np.degrees(np.arccos(np.clip(d.xmat[sm.soles.body[side]][8], -1.0, 1.0))))
                        for side in SIDES},
         max_joint_change_rad=float(np.abs(q[LEG_INDICES] - q_prior[LEG_INDICES]).max()), success=bool(ok),
         message=message, q_prior=q_prior, tau=z[NX:NX + BODY] * sm.tau_max,
-        forces=z[NX + BODY:].reshape(sm.nc, 3) * sm.weight, palm_tilt_deg=palm, with_shot=with_shot)
+        forces=forces, palm_tilt_deg=palm, with_shot=with_shot)
 
 
 def _static_start(sm, x, push, torque_fraction):

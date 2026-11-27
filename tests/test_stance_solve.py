@@ -14,7 +14,7 @@ import mujoco
 import numpy as np
 
 from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
-from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, hold_torques
+from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, foot_targets, hold_torques, solve_stance
 from src.utils import heading, world_vertices
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +157,18 @@ class StanceSolveTests(unittest.TestCase):
         self.assertLess(com_drift, 0.02)
         left_share = np.mean(tel.left_grf_n[-200:]) / np.mean(tel.grf_normal_n[-200:])
         self.assertAlmostEqual(left_share, params.settings["balance_solve"]["left_foot_weight"], delta=0.1)
+
+    def test_finish_stance_with_share_band_and_free_upper(self):
+        params = ThrowTrajectoryParams.from_config(EXPERIMENTS / "the_final_resting_one.json")
+        self.ctrl.reset(params)
+        feet = foot_targets(self.ctrl.soles, self.data)
+        feet["left"]["anchor"] = feet["left"]["anchor"] + np.array([0.15, -0.05])
+        sol = solve_stance(self.ctrl.statics, self.data.qpos.copy(), share=0.5, with_shot=False,
+                           feet=feet, max_tilt_deg=15.0, share_band=(0.2, 0.8), free_upper=True)
+        self.assertTrue(sol.success, sol.message)
+        self.assertGreaterEqual(sol.support_ratio, 0.2 - 1e-5)
+        self.assertLessEqual(sol.support_ratio, 0.8 + 1e-5)
+        self.assertLess(sol.com_error_m, 0.01)
 
 
 if __name__ == "__main__":

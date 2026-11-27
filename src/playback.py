@@ -47,11 +47,11 @@ import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
-from .configuration import CONFIG_DIR, dump_yaml
+from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_config
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import BallisticPlanner
-from .stance import Soles, StanceModel, ankle_feedback, foot_targets, solve_stance
+from .stance import SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, solve_stance
 from .traj_opt import keyframe_files, load_run, scene_path
 from .utils import (azimuth_deg, elevation_deg, euler_to_quat, heading, min_jerk, quat_to_euler, render_frames,
                     world_vertices)
@@ -60,11 +60,12 @@ BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers
 
 
 def playback_settings(config, where):
-    """The playback section of a full config: a configs/throw YAML, or a run's config.yaml."""
+    """The playback section of a full config: a configs/throw YAML, or a run's config.yaml,
+    with any newer default playback keys filled in from optimization.yaml."""
     if "playback" not in config:
         raise ValueError(f"{where} has no playback section; play the run once with --config "
                          "configs/throw/optimization.yaml, which also writes those settings into its config.yaml")
-    return config["playback"]
+    return merge_config(load_optimization()["playback"], config["playback"])
 
 
 def show_landing_mark(model, xy):
@@ -133,25 +134,43 @@ class WholeBodyTracker:
         self._diff = np.zeros(model.nv)
         self._settle = None
 
-    def settle_into(self, q_target, tau_static, t0, ease_s):
-        """From plan time t0 on: follow a smooth path (cubic in the tangent space) from the current
-        state, its velocity included, to the pose q_target, arriving at rest after ease_s, then hold
-        it. q_target's static torques replace the plan's as the torque prior, and the plan's floor
+    @staticmethod
+    def _ease_curve(s, T, tau_b, v0, delta):
+        """C^2 path from (0, v0) at s = 0 to (delta, 0) at s = T, exponentially braking initial drift
+        v0 over tau_b instead of coasting along it over the whole ease window T."""
+        if s >= T:
+            z = np.zeros_like(delta)
+            return delta.copy(), z, z
+        s = max(float(s), 0.0)
+        u = s / T
+        om = 1.0 - u
+        eb = math.exp(-s / tau_b)
+        f = tau_b * (1.0 - eb) * om ** 2
+        df = eb * om ** 2 - (2.0 * tau_b / T) * (1.0 - eb) * om
+        ddf = -(eb / tau_b) * om ** 2 - (4.0 / T) * eb * om + (2.0 * tau_b / T ** 2) * (1.0 - eb)
+        p = f * v0 + (3.0 * u ** 2 - 2.0 * u ** 3) * delta
+        v = df * v0 + (6.0 * u - 6.0 * u ** 2) * delta / T
+        a = ddf * v0 + (6.0 - 12.0 * u) * delta / T ** 2
+        return p, v, a
+
+    def settle_into(self, q_target, tau_static, t0, ease_s, brake_s=0.25):
+        """From plan time t0 on: follow a smooth path (exponentially braked on initial velocity, cubic
+        into q_target) from the current state to the pose q_target, arriving at rest after ease_s, then
+        hold it. q_target's static torques replace the plan's as the torque prior, and the plan's floor
         forces are no longer wished for (the feet are where they are, not where the plan had them)."""
         mujoco.mj_differentiatePos(self.m, self._diff, 1.0, self.d.qpos, q_target)
-        self._settle = {"q0": self.d.qpos.copy(), "v0": self.d.qvel[self.dofs].copy(), "delta": self._diff[self.dofs].copy(),
-                        "t0": float(t0), "T": float(ease_s), "tau": np.asarray(tau_static, dtype=float).copy()}
+        T = max(float(ease_s), 1e-3)
+        tau_b = max(min(float(brake_s), 0.5 * T), 1e-3)
+        self._settle = {"q0": self.d.qpos.copy(), "v0": self.d.qvel[self.dofs].copy(),
+                        "delta": self._diff[self.dofs].copy(), "t0": float(t0), "T": T, "tau_b": tau_b,
+                        "tau": np.asarray(tau_static, dtype=float).copy()}
 
     def _settling(self, t):
         return self._settle is not None and t >= self._settle["t0"]
 
     def _settle_reference(self, t):
         s = self._settle
-        u = float(np.clip((t - s["t0"]) / s["T"], 0.0, 1.0))
-        moving = u < 1.0                           # Hermite basis: v0 at the start, delta at rest at the end
-        p = (u ** 3 - 2 * u ** 2 + u) * s["T"] * s["v0"] + (3 * u ** 2 - 2 * u ** 3) * s["delta"]
-        v = ((3 * u ** 2 - 4 * u + 1) * s["v0"] + (6 * u - 6 * u ** 2) * s["delta"] / s["T"]) if moving else np.zeros_like(p)
-        a = ((6 * u - 4) * s["v0"] / s["T"] + (6 - 12 * u) * s["delta"] / s["T"] ** 2) if moving else np.zeros_like(p)
+        p, v, a = self._ease_curve(t - s["t0"], s["T"], s["tau_b"], s["v0"], s["delta"])
         full = np.zeros(self.m.nv)
         full[self.dofs] = p
         q = s["q0"].copy()
@@ -212,11 +231,14 @@ class WholeBodyTracker:
         shot = self._shot_load()
         # touching corners: Jacobians, Jdot v, pyramid edges
         jac, jdv, f_plan = [], [], []
+        per = len(self.corner_bodies) // 2
+        touched_foot = [False, False]
         k = int(np.clip(np.searchsorted(self.t, t) - 1, 0, len(self.plan_forces) - 1))
         for c, (body, local) in enumerate(zip(self.corner_bodies, self.corner_local)):
             point = d.xpos[body] + d.xmat[body].reshape(3, 3) @ local
             if point[2] > self.TOUCH_M:
                 continue
+            touched_foot[c // per] = True
             f_plan.append(self.plan_forces[k, c])
             jp, jd = np.zeros((3, m.nv)), np.zeros((3, m.nv))
             mujoco.mj_jac(m, d, jp, None, point, body)
@@ -232,6 +254,22 @@ class WholeBodyTracker:
         rows_a, rows_b = [np.c_[np.diag(self.W_TRACK), np.zeros((n, nb))]], [self.W_TRACK * a_des]
         rows_a.append(self.W_BASE * scale * np.c_[M[:6], -Jt_G[:6]])
         rows_b.append(self.W_BASE * scale * (shot[:6] - h[:6]))
+        if self._settling(t):                      # bring any lifted foot gently down onto z = 0
+            for foot_idx in (0, 1):
+                if touched_foot[foot_idx]:
+                    continue
+                sl = slice(foot_idx * per, (foot_idx + 1) * per)
+                body = self.corner_bodies[sl.start]
+                local_mid = self.corner_local[sl].mean(axis=0)
+                pt = d.xpos[body] + d.xmat[body].reshape(3, 3) @ local_mid
+                jp, jd = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+                mujoco.mj_jac(m, d, jp, None, pt, body)
+                mujoco.mj_jacDot(m, d, jd, None, pt, body)
+                vz = float(jp[2] @ d.qvel)
+                az_des = -200.0 * pt[2] - 28.0 * vz - float(jd[2] @ d.qvel)
+                w_down = 25.0
+                rows_a.append(w_down * np.r_[jp[2, self.dofs], np.zeros(nb)][None])
+                rows_b.append(np.array([w_down * az_des]))
         if jac:
             Jc = np.vstack(jac)
             rows_a.append(self.W_CONTACT * np.c_[Jc, np.zeros((len(Jc), nb))])
@@ -287,7 +325,8 @@ class PlanFollower:
     def __init__(self, run_dir, config=None):
         run_dir = Path(run_dir)
         self.plan_config, cradle = load_run(run_dir)
-        self.config = config = config or playback_settings(self.plan_config, run_dir / "config.yaml")
+        self.config = config = (merge_config(load_optimization()["playback"], config) if config is not None
+                                else playback_settings(self.plan_config, run_dir / "config.yaml"))
         plan = np.load(run_dir / "plan.npz")
         self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
         self.model = mujoco.MjModel.from_xml_path(scene_path(self.plan_config))
@@ -301,6 +340,8 @@ class PlanFollower:
         self.plan = {k: plan[k] for k in plan.files}
         self.center = np.array(cradle["center_in_wrist_m"])
         self.circle_r = float(self.model.geom_size[self.model.geom("throwing_circle").id, 0])
+        self.floor_geom = self.model.geom("floor").id
+        self.foot_geoms = {"left": kin.left_foot_geom_id, "right": kin.right_foot_geom_id}
         t = self.plan["t"]
         self.t_end = float(t[-1])
         self.t_release = float(t[int(self.plan["release_knot"])])
@@ -321,8 +362,17 @@ class PlanFollower:
             raise ValueError(f"playback tracker {mode!r}: pd or tsid")
         self.balance = config["pd"]["com_feedback"] and mode == "pd"
         self.heading = config["pd"]["heading_feedback"] if mode == "pd" else 0.0
+        self.hip_balance = config["pd"]["hip_balance_gain"] if mode == "pd" else 0.0
+        self.step_gain = config["pd"]["step_gain"] if mode == "pd" else 0.0
+        self.step_damping = config["pd"]["step_ik_damping"]
         names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
         self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
+        self.hip_pitch = (names.index("left_hip_pitch_joint"), names.index("right_hip_pitch_joint"))
+        self.hip_roll = (names.index("left_hip_roll_joint"), names.index("right_hip_roll_joint"))
+        self.leg_slices = {"left": slice(0, 6), "right": slice(6, 12)}
+        self.leg_dofs = {"left": kin.act_dof_adr[0:6], "right": kin.act_dof_adr[6:12]}
+        ids = kin.act_joint_ids[:BODY]
+        self.q_lo, self.q_hi = self.model.jnt_range[ids, 0].copy(), self.model.jnt_range[ids, 1].copy()
         self.control_every = config["tsid"]["control_every_steps"]
         self._plan_references(t)
         self.tracker = None
@@ -336,6 +386,7 @@ class PlanFollower:
         self.finish_report = None
         self._held = None
         self._steps = 0
+        self._sim_steps = 0
         self._start_state()
 
     def _whole_body_tracker(self):
@@ -381,20 +432,43 @@ class PlanFollower:
 
     def _stance_where_the_feet_are(self):
         """The end stance for the feet where they are now (solve_stance, the static model of the plan's
-        own end stance): each foot flat at its spot and heading (its toe where it is),
-        finish.left_share of the weight on the left foot, the trunk within finish.max_trunk_tilt_deg
-        of upright, and the plan's last joint angles as the prior (the upper body keeps them; the legs
-        and pelvis are solved, from where they are). Returns (qpos, static torques of the body, solved)."""
+        own end stance): each foot flat at its spot and heading (its toe where it is), weight share
+        within finish.left_share_band pulled toward finish.left_share, the trunk within
+        finish.max_trunk_tilt_deg of upright, and the plan's last joint angles as the prior (the legs,
+        pelvis and upper body adjust as needed). Falls back to a relaxed solve and then a grounded CoM-
+        centred hold if IPOPT cannot converge. Returns (qpos, static torques of the body, solved)."""
         d, kin = self.data, self.kin
         prior = d.qpos.copy()
         prior[kin.act_qpos_adr[:BODY]] = self.plan["qpos"][-1][kin.act_qpos_adr[:BODY]]
+        feet = foot_targets(self.soles, d)
+        band = self.finish.get("left_share_band")
+        share_band = tuple(band) if band is not None else None
         solution = solve_stance(self.statics, prior, share=self.finish["left_share"], with_shot=False,
-                                feet=foot_targets(self.soles, d), max_tilt_deg=self.finish["max_trunk_tilt_deg"],
-                                start=d.qpos.copy())
-        q = d.qpos.copy()
-        q[0:7] = solution.base_qpos
-        q[kin.act_qpos_adr] = solution.q
-        return q, solution.tau, solution.success
+                                feet=feet, max_tilt_deg=self.finish["max_trunk_tilt_deg"],
+                                start=d.qpos.copy(), share_band=share_band, free_upper=True)
+        if not solution.success:
+            solution = solve_stance(self.statics, prior, share=self.finish["left_share"], with_shot=False,
+                                    feet=feet, max_tilt_deg=30.0, leg_margin=0.02, torque_fraction=0.95,
+                                    start=d.qpos.copy(), share_band=(0.1, 0.9), free_upper=True)
+        if solution.success:
+            q = d.qpos.copy()
+            q[0:7] = solution.base_qpos
+            q[kin.act_qpos_adr] = solution.q
+            return q, solution.tau, True
+        aux = mujoco.MjData(self.model)
+        aux.qpos[:] = d.qpos
+        yaw = quat_to_euler(aux.qpos[3:7])[0]
+        aux.qpos[3:7] = euler_to_quat(yaw, 0.0, 0.0)
+        mujoco.mj_kinematics(self.model, aux)
+        aux.qpos[2] -= self.soles.lowest(self.model, aux)
+        mujoco.mj_kinematics(self.model, aux)
+        mujoco.mj_comPos(self.model, aux)
+        mid = 0.5 * (self.soles.center_world(aux, "left")[:2] + self.soles.center_world(aux, "right")[:2])
+        aux.qpos[:2] += mid - aux.subtree_com[kin.pelvis_id][:2]
+        mujoco.mj_forward(self.model, aux)
+        _, tau_all = hold_torques(self.statics, self.model, aux, False)
+        tau_max = self.model.actuator_ctrlrange[:BODY, 1]
+        return aux.qpos.copy(), np.clip(tau_all[:BODY], -0.85 * tau_max, 0.85 * tau_max), False
 
     def _begin_balance(self, t):
         """The finish: from plan time t whole-body balance (WholeBodyTracker, the tsid settings)
@@ -403,20 +477,19 @@ class PlanFollower:
         q, tau, solved = self._stance_where_the_feet_are()
         if self.tracker is None:
             self.tracker = self._whole_body_tracker()
-        self.tracker.settle_into(q, tau, t, self.finish["ease_s"])
+        self.tracker.settle_into(q, tau, t, self.finish["ease_s"], self.finish["brake_s"])
         self._held = None
         self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved)}
 
     def _plan_references(self, t):
         """The plan's centre of mass of the robot (the shot never counted, before the release or after,
-        as _balance_torques measures it) and its pelvis heading, over the plan's time; and at each
-        knot what each foot stands on in the plan, {side: (load in N, (pitch, roll))}: its ankle can
-        move the foot's centre of pressure fore and aft (pitch) or sideways (roll) only if the sole
-        points the plan loads with more than pd.loaded_point_n span pd.min_support_span_m that way
-        (a foot on the front edge of its sole: roll only; on its tip: neither)."""
+        as _balance_torques measures it), its pelvis heading, each sole's planned world centre and
+        normal over the plan's time, and at each knot what each foot stands on in the plan."""
         m, kin, pd = self.model, self.kin, self.config["pd"]
         d = mujoco.MjData(m)
         com, yaw, yaw_rate = [], [], []
+        sole_pos = {s: [] for s in SIDES}
+        sole_nrm = {s: [] for s in SIDES}
         for k, q in enumerate(self.plan["qpos"]):
             d.qpos[:] = q
             mujoco.mj_kinematics(m, d)
@@ -424,8 +497,15 @@ class PlanFollower:
             com.append(d.subtree_com[kin.pelvis_id][:2].copy())
             yaw.append(quat_to_euler(q[3:7])[0])
             yaw_rate.append(self._yaw_rate(q[3:7], self.plan["vel"][k, 3:6]))
+            for side in SIDES:
+                sole_pos[side].append(self.soles.center_world(d, side).copy())
+                sole_nrm[side].append(d.xmat[self.soles.body[side]].reshape(3, 3)[:, 2].copy())
         self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
         self.yaw_ref = CubicHermiteSpline(t, np.unwrap(yaw), np.array(yaw_rate))
+        self.sole_ref = {s: CubicHermiteSpline(t, np.array(sole_pos[s]), np.gradient(np.array(sole_pos[s]), t, axis=0))
+                         for s in SIDES}
+        self.sole_normal_ref = {s: CubicHermiteSpline(t, np.array(sole_nrm[s]),
+                                                      np.gradient(np.array(sole_nrm[s]), t, axis=0)) for s in SIDES}
         local = self.soles.point_local
         loads = self.plan["forces"][:, :, 2]
         per = loads.shape[1] // 2                      # sole points per foot, the left foot's first
@@ -443,18 +523,145 @@ class PlanFollower:
         """What each foot stands on in the plan at time t (the knot before it, _plan_references)."""
         return self.support[int(np.clip(np.searchsorted(self.support_t, t) - 1, 0, len(self.support) - 1))]
 
+    def _actual_support(self, t):
+        """What each foot stands on at plan time t: before release, the plan's own support directions
+        (so a foot pivoting on its front edge never gets fore-aft or hip-yaw feedback), gated off if
+        the foot has actually left the floor; after release, actual MuJoCo floor loads and flat-sole
+        contact span so airborne feet never receive balance torques and landed feet immediately do."""
+        planned = self._plan_support(t)
+        if self._sim_steps == 0:
+            return planned
+        m, d, pd = self.model, self.data, self.config["pd"]
+        loads = {"left": 0.0, "right": 0.0}
+        force = np.zeros(6)
+        for i in range(d.ncon):
+            con = d.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+            if self.floor_geom not in (g1, g2):
+                continue
+            other = g2 if g1 == self.floor_geom else g1
+            for side, fg in self.foot_geoms.items():
+                if other == fg:
+                    mujoco.mj_contactForce(m, d, i, force)
+                    loads[side] += max(0.0, float(force[0]))
+        if t < self.t_release:
+            return {side: (planned[side] if loads[side] > pd["loaded_point_n"] else (0.0, (False, False)))
+                    for side in SIDES}
+        P = self.soles.points_world(d)
+        local = self.soles.point_local
+        per = self.soles.per_foot
+        feet = {}
+        for side, foot in (("left", slice(0, per)), ("right", slice(per, 2 * per))):
+            if loads[side] > pd["loaded_point_n"]:
+                on = local[foot][P[foot, 2] < 0.008, :2]
+                span = np.ptp(on, axis=0) if len(on) else np.zeros(2)
+                can = (bool(span[0] >= pd["min_support_span_m"]), bool(span[1] >= pd["min_support_span_m"]))
+            else:
+                can = (False, False)
+            feet[side] = (loads[side], can)
+        return feet
+
+    def _ready_for_balance(self, t, support):
+        """Whether whole-body finish balance should take over at plan time t."""
+        if self._sim_steps == 0:
+            return t >= self.t_balance
+        if t >= self.t_end:
+            return True
+        P = self.soles.points_world(self.data)
+        per = self.soles.per_foot
+        both_low = (max(float(P[:per, 2].min()), float(P[per:, 2].min())) < 0.008
+                    and max(float(P[:per, 2].max()), float(P[per:, 2].max())) < 0.015)
+        both_loaded = support["left"][0] >= 80.0 and support["right"][0] >= 80.0
+        early = self.finish.get("early_after_release_s")
+        if early is not None and t >= self.t_release + early and both_low and both_loaded:
+            mujoco.mj_subtreeVel(self.model, self.data)
+            v_com = float(np.linalg.norm(self.data.subtree_linvel[self.kin.pelvis_id][:2]))
+            if v_com <= self.finish["early_com_speed_m_s"]:
+                return True
+        return t >= self.t_balance and both_low and both_loaded
+
+    def _swing_step_delta(self, t, support):
+        """Post-release Cartesian swing-foot grounding and capture-point step adjustment: while one
+        foot carries the robot and the other swings or lands, shift the landing foot's world xy target
+        toward the capture-point error (staying inside the circle and clear of the stance foot) and
+        hold its world sole height and levelness to the plan's so pelvis tilt never lifts it away from
+        the floor."""
+        out = np.zeros(BODY)
+        if self.step_gain <= 0.0 or self._sim_steps == 0 or not (self.t_release < t <= self.t_end):
+            return out
+        m, d, kin = self.model, self.data, self.kin
+        loads = {s: support[s][0] for s in SIDES}
+        if min(loads.values()) >= 120.0 or max(loads.values()) < 60.0:
+            return out
+        swing = "right" if loads["left"] >= loads["right"] else "left"
+        planted = "left" if swing == "right" else "right"
+        alpha = float(np.clip((t - self.t_release) / 0.12, 0.0, 1.0))
+        fade = float(np.clip(1.0 - loads[swing] / 120.0, 0.0, 1.0))
+        gain = alpha * fade
+        if gain <= 1e-4:
+            return out
+        mujoco.mj_subtreeVel(m, d)
+        com = d.subtree_com[kin.pelvis_id]
+        vel = d.subtree_linvel[kin.pelvis_id]
+        tc = math.sqrt(max(float(com[2]), 0.3) / 9.81)
+        cap_err = (com[:2] - self.com_ref(t)) + tc * (vel[:2] - self.com_ref(t, 1))
+        p_plan = self.sole_ref[swing](t).copy()
+        p_des = p_plan.copy()
+        p_des[:2] += np.clip(self.step_gain * cap_err, -0.22, 0.22)
+        p_stance = self.soles.center_world(d, planted)[:2]
+        rot_st = d.xmat[self.soles.body[planted]].reshape(3, 3)[:2, :2]
+        loc = rot_st.T @ (p_des[:2] - p_stance)
+        sign = -1.0 if swing == "right" else 1.0
+        if abs(loc[0]) < 0.22 and sign * loc[1] < 0.13:
+            loc[1] = sign * 0.13
+            p_des[:2] = p_stance + rot_st @ loc
+        rel = p_des[:2] - p_stance
+        dist = float(np.linalg.norm(rel))
+        if dist < 0.16:
+            away = rel / dist if dist > 1e-6 else np.array([0.0, sign])
+            p_des[:2] = p_stance + 0.16 * away
+        r_lim = self.circle_r - 0.14
+        rad = float(np.linalg.norm(p_des[:2]))
+        if rad > r_lim:
+            p_des[:2] *= r_lim / rad
+        if p_plan[2] <= 0.006:
+            p_des[2] = -0.002
+        body = self.soles.body[swing]
+        p_cur = self.soles.center_world(d, swing)
+        rot_cur = d.xmat[body].reshape(3, 3)
+        n_des = self.sole_normal_ref[swing](t)
+        n_des = n_des / max(float(np.linalg.norm(n_des)), 1e-9)
+        if p_plan[2] <= 0.02:
+            n_des = np.array([0.0, 0.0, 1.0])
+        e_rot = np.cross(rot_cur[:, 2], n_des)
+        jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        mujoco.mj_jac(m, d, jp, jr, p_cur, body)
+        dofs = self.leg_dofs[swing]
+        J = np.vstack([jp[:, dofs], 0.35 * jr[:2, dofs]])
+        err = gain * np.r_[p_des - p_cur, 0.35 * e_rot[:2]]
+        dq = J.T @ np.linalg.solve(J @ J.T + (self.step_damping ** 2) * np.eye(5), err)
+        out[self.leg_slices[swing]] = np.clip(dq, -0.35, 0.35)
+        return out
+
     def _balance_torques(self, t, support):
-        """CoM feedback through the ankles (ankle_feedback, as the stance controller holds a stance):
-        each foot in proportion to its planned load and only along the directions its loaded points
-        span. The CoM and its velocity are MuJoCo's, of the robot alone: the shot's pull on the hand is
-        in the planned torques, so the measurement and the reference keep one meaning throughout."""
+        """CoM feedback through the ankles (ankle_feedback, as the stance controller holds a stance),
+        plus post-release trunk rate damping through the hips when both feet share support."""
         kin, d, m = self.kin, self.data, self.model
         mujoco.mj_subtreeVel(m, d)
         com, vel = d.subtree_com[kin.pelvis_id][:2], d.subtree_linvel[kin.pelvis_id][:2]
         total = support["left"][0] + support["right"][0] + 1e-9
-        return ankle_feedback(d, self.soles, com - self.com_ref(t), vel - self.com_ref(t, 1),
-                              {side: support[side][0] / total for side in support}, self.ctrl.control_settings["balance"],
-                              np.zeros(BODY), {side: support[side][1] for side in support})
+        shares = {side: support[side][0] / total for side in support}
+        out = ankle_feedback(d, self.soles, com - self.com_ref(t), vel - self.com_ref(t, 1), shares,
+                             self.ctrl.control_settings["balance"], np.zeros(BODY),
+                             {side: support[side][1] for side in support})
+        if (self.hip_balance > 0.0 and self._sim_steps > 0 and t >= self.t_release
+                and support["left"][0] >= 40.0 and support["right"][0] >= 40.0):
+            omega_body = d.qvel[3:6]               # body-frame angular velocity [wx (roll), wy (pitch), wz (yaw)]
+            kd_h = 0.25 * self.hip_balance
+            for i, side in enumerate(SIDES):
+                out[self.hip_pitch[i]] += shares[side] * kd_h * omega_body[1]
+                out[self.hip_roll[i]] += shares[side] * kd_h * omega_body[0]
+        return out
 
     @staticmethod
     def _yaw_rate(quat, omega):
@@ -500,6 +707,7 @@ class PlanFollower:
         self.ctrl.released = self.ctrl.release_requested = False
         self.ctrl.release_state = None
         self.ctrl.physics_error = None
+        self._sim_steps = 0
 
     def plan_time(self):
         return float(self.data.time) - self.hold_s
@@ -508,7 +716,8 @@ class PlanFollower:
         """Feedforward + joint feedback for the body (whole-body balance once the finish takes
         over); the right fingers hold the shot (with the plan's push), then open."""
         t = self.plan_time()
-        if self.finish_report is None and t >= self.t_balance:
+        support = self._actual_support(t) if 0.0 <= t <= self.t_end else self._plan_support(min(max(t, 0.0), self.t_end))
+        if self.finish_report is None and self._ready_for_balance(t, support):
             self._begin_balance(t)
         q, dq = self.kin.get_actuated_q_dq()
         target, speed = self.fingers_held.copy(), np.zeros(self.model.nu)
@@ -516,6 +725,9 @@ class PlanFollower:
             target[:BODY], ff = self.ref(0.0), self.plan["hold_tau"]
         elif t <= self.t_end:
             target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
+            if self.finish_report is None and self.mode == "pd":
+                target[:BODY] = np.clip(target[:BODY] + self._swing_step_delta(t, support),
+                                        self.q_lo + 0.02, self.q_hi - 0.02)
             ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
         else:                                 # after the plan: its end stance (the finish drives the body)
             target[:BODY], ff = self.ref(self.t_end), self.plan["settle_tau"]
@@ -540,7 +752,6 @@ class PlanFollower:
             return tau
         tau[:BODY] += ff
         if 0.0 <= t <= self.t_end and (self.balance or self.heading):
-            support = self._plan_support(t)
             if self.balance:
                 tau[:BODY] += self._balance_torques(t, support)
             if self.heading:
@@ -565,6 +776,7 @@ class PlanFollower:
                 error = f"{type(exc).__name__}: {exc}"
                 break
             step += 1
+            self._sim_steps = step
             t = self.plan_time()
             shot = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 3].copy()
             if step % cfg["recording"]["every_steps"] == 0:
@@ -686,7 +898,8 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
         mujoco.mj_kinematics(model, data)
         shot.append(data.xpos[wrist] + data.xmat[wrist].reshape(3, 3) @ center)
     shot = np.array(shot)
-    vel = (3.0 * shot[r] - 4.0 * shot[r - 1] + shot[r - 2]) / (t[r] - t[r - 2])   # carried knots only
+    h = float(t[r] - t[r - 1])
+    vel = (shot[r] - shot[r - 1]) / h + 0.5 * h * model.opt.gravity   # matches ThrowProblem.release()
     for k in range(r + 1, len(t)):
         tau = t[k] - t[r]
         shot[k] = shot[r] + vel * tau + 0.5 * model.opt.gravity * tau ** 2

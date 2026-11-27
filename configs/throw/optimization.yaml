@@ -109,7 +109,10 @@ time:
     out_of_strike: 8               # [n_out] and the next 8 grow back
 
 limits:
-  joint_margin_rad: 0.02           # [delta_q] every joint stays this far inside its URDF range
+  joint_margin_rad: 0.02           # [delta_q] every joint not matched below stays this far inside its URDF range
+  joint_margin_rad_by_joint:       # [name fragment, margin in rad]; the first fragment found in the name wins
+    - [hip_yaw, 0.08]              # keeps spinning hips 4.6 deg clear of the +/-0.43 rad hard stop
+    - [ankle_roll, 0.05]           # keeps ankles clear of the +/-0.262 rad roll stop
   joint_speed_fraction: 1.0        # [kappa_v] of each joint's URDF speed limit
   # Share [kappa_tau] of each motor's torque limit the plan may use; the rest is headroom for the
   # feedback that tracks the plan in the simulator. A saturated motor cannot correct anything, and
@@ -196,17 +199,20 @@ finish:
   # torques and floor forces (x_0 also with its cradle pushes, holding the shot), on both soles flat
   # on the floor (three points of each at z = 0, so all of them), each loaded foot's centre of
   # pressure feet.cop_margin_m.still inside its sole, within feet.still_friction. The plan leaves
-  # x_0 at rest (v_0 = 0) and arrives in x_N at rest (x_N = x_N-1).
-  # Being at rest at the end is not enough: the robot must be able to stop at any moment after the
-  # release. Over the last capture_knots knots its capture point [p_cap = c + cdot sqrt(z_c / g)]
-  # (the CoM c plus its velocity times sqrt(CoM height / g): where the CoM would come to rest) stays
-  # on the floor contact of its feet, each sole's outline shrunk by capture_margin_m. With the
-  # whole follow-through covered, the plan cannot throw the robot forward and catch it with a step:
-  # earlier plans covered only the last 24 knots, had the capture point 3-8 cm outside the planted
-  # foot just after the release, and stayed up only by landing the other foot on its toe in time;
-  # in physics that catch came 0.1 s late and the robot fell.
-  capture_knots: 40                # [N_cap] all of the follow-through (at most the follow knots; 0: off)
+  # x_0 at rest (v_0 = 0) and arrives in x_N at rest over the last rest_knots steps (at 2: both
+  # velocity and acceleration are zero at the end), with the weight shared between the two feet
+  # within end_left_share.
+  # After release the free foot comes down promptly: over the last two_feet_knots steps of the
+  # follow-through each foot carries at least min_foot_share of the robot's weight (stopping half-
+  # second one-leg tightropes), and over the last capture_knots knots (once the swing foot lands)
+  # the capture point [p_cap = c + cdot sqrt(z_c / g)] stays on the floor contact of the feet,
+  # each sole's outline shrunk by capture_margin_m.
+  capture_knots: 28                # [N_cap] after the initial swing-foot landing window (0: off)
   capture_margin_m: 0.025          # [delta_cap] less than 0.04 (the sole is 81 mm wide)
+  two_feet_knots: 26               # [N_2f] last follow steps where both feet must share load (0: off)
+  min_foot_share: 0.20             # [kappa_2f] minimum share of the robot's weight on each foot then
+  end_left_share: [0.35, 0.65]     # [s_lo, s_hi] left-foot load share in the end stance x_N (null: free)
+  rest_knots: 2                    # [N_rest] last steps held at x_N (1: v_N = 0; 2: a_N-1 = 0 too)
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -331,8 +337,8 @@ playback:
   max_s: 8.0                         # the simulation stops at this time whatever happens
 
   release:
-    finger_open_s: 0.08              # the right fingers open over this long (quintic blend)
-    open_lead_s: 0.0                 # start opening this much before the planned release time
+    finger_open_s: 0.06              # the right fingers open over this long (quintic blend)
+    open_lead_s: 0.005               # start opening just before the planned release time
 
   tracker: pd                        # pd:   planned torques + joint PD + CoM feedback at the ankles
                                      #       (transfers the plans best so far)
@@ -340,14 +346,19 @@ playback:
                                      #       stance perfectly, still loses dynamic motions)
 
   finish:
-    # How the robot comes to rest once the plan ends: whole-body balance (the tsid settings below)
-    # moves the robot into the end stance solved again for where its feet actually are (solve_stance
-    # in src/stance.py: both feet flat on their spots, the plan's last upper body, the CoM over
-    # left_share), easing in over ease_s, and holds it. Joint angles alone cannot stand: on feet a few
-    # cm off the plan's, the plan's last angles put the robot on the edges of its feet.
-    before_end_s: 0.0                # take over this long before the plan ends
-    ease_s: 1.0                      # move into the re-solved stance over this long
-    left_share: 0.5                  # share of the weight on the left foot in that stance
+    # How the robot comes to rest once both feet have landed after release (or before_end_s before
+    # the plan ends): whole-body balance (the tsid settings below) moves the robot into a still
+    # stance solved for where its feet actually are (solve_stance in src/stance.py: both feet flat
+    # on their spots, the CoM inside left_share_band pulled toward left_share), braking initial
+    # drift over brake_s and easing in over ease_s, then holding it.
+    before_end_s: 0.20               # take over at least this long before the plan ends (in rest_knots)
+    early_after_release_s: 0.25      # or earlier (at least this long after release) once both feet
+                                     # are flat on the floor and the CoM moves slower than early_com_speed_m_s
+    early_com_speed_m_s: 0.25        # horizontal CoM speed below which early two-foot balance takes over
+    ease_s: 0.9                      # move into the re-solved stance over this long
+    brake_s: 0.25                    # exponential braking time constant on initial drift velocity
+    left_share: 0.5                  # preferred share of the weight on the left foot in that stance
+    left_share_band: [0.25, 0.75]    # allowed left-foot share range when re-solving for actual feet
     max_trunk_tilt_deg: 15.0         # pelvis and torso within this of upright in it
 
   pd:
@@ -355,14 +366,16 @@ playback:
     # times gain_scale.
     gain_scale: 2.0                  # (earlier plays used 1.0; the body turned 20 deg less than planned)
     com_feedback: true               # push the robot's CoM (the shot not counted) back toward the plan's
-                                     # through the ankles of the supporting feet, with the controller's
-                                     # balance gains (standing_sagittal, ankle_roll), while the plan runs
+                                     # through the ankles and hips of the supporting feet while the plan runs
     heading_feedback: 1.0            # turn the pelvis back toward the plan's heading through the hip
                                      # yaw of each supporting foot, with this times that joint's own gains
                                      # (0: off; joint feedback alone cannot see the body turn too little)
-    # Which foot supports what comes from the plan's floor forces (the simulation's own contacts were
-    # tried too: on the saved plans they did no better than no gating at all):
-    loaded_point_n: 20.0             # a sole point the plan loads more than this supports its foot
+    hip_balance_gain: 60.0           # post-release trunk rate damping (N m s / rad) through the stance
+                                     # hip pitch and roll when both feet share support (0: off)
+    step_gain: 0.45                  # post-release Cartesian swing-foot grounding and capture-point
+                                     # step adjustment gain (0: off)
+    step_ik_damping: 0.05            # damped-least-squares regularization of the swing-foot leg IK
+    loaded_point_n: 20.0             # a sole point loaded more than this supports its foot
     min_support_span_m: 0.03         # an ankle moves its foot's centre of pressure only along a direction
                                      # its supporting points span by this much: fore-aft for ankle pitch,
                                      # sideways for ankle roll, both for heading feedback (a foot on its
@@ -376,7 +389,7 @@ playback:
     kp_joints: 400.0                 # 1/s^2
     damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp)
     friction: 0.7                    # friction pyramid of each touching sole point
-    touch_height_m: 0.003            # a sole point lower than this touches the floor
+    touch_height_m: 0.004            # a sole point lower than this touches the floor
     weights:
       base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
       contact: 1.0e2                 # touching points do not accelerate

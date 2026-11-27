@@ -161,12 +161,31 @@ def check_config(config):
     prices = [objective[key] for key in ("time_to_release", "recovery_time")]
     if not all(number(v) and v >= 0 for v in prices):
         raise ValueError(f"objective: time_to_release and recovery_time are prices >= 0 (m per s), not {prices}")
+    by_joint = config["limits"].get("joint_margin_rad_by_joint")
+    if by_joint is not None and not (isinstance(by_joint, list)
+                                     and all(isinstance(item, (list, tuple)) and len(item) == 2
+                                             and isinstance(item[0], str) and number(item[1]) and item[1] >= 0
+                                             for item in by_joint)):
+        raise ValueError(f"limits.joint_margin_rad_by_joint: list of [name, rad >= 0], not {by_joint!r}")
     follow, finish = knots["follow"], config["finish"]
     capture, margin = finish["capture_knots"], finish["capture_margin_m"]
     if not (whole(capture) and capture <= follow):
         raise ValueError(f"finish.capture_knots: a whole number from 0 (off) to the follow knots ({follow}), not {capture!r}")
     if capture and not (number(margin) and margin >= 0):
         raise ValueError(f"finish.capture_knots needs finish.capture_margin_m >= 0, not {margin!r}")
+    two_feet, min_share = finish.get("two_feet_knots", 0), finish.get("min_foot_share")
+    if not (whole(two_feet) and two_feet <= follow):
+        raise ValueError(f"finish.two_feet_knots: a whole number from 0 (off) to the follow knots ({follow}), not {two_feet!r}")
+    if two_feet and not (number(min_share) and 0 < min_share < 0.5):
+        raise ValueError(f"finish.two_feet_knots needs 0 < finish.min_foot_share < 0.5, not {min_share!r}")
+    end_share = finish.get("end_left_share")
+    if end_share is not None and not (isinstance(end_share, (list, tuple)) and len(end_share) == 2
+                                      and all(number(v) for v in end_share)
+                                      and 0.0 <= end_share[0] < end_share[1] <= 1.0):
+        raise ValueError(f"finish.end_left_share: null or [low, high] with 0 <= low < high <= 1, not {end_share!r}")
+    rest_knots = finish.get("rest_knots", 1)
+    if not (whole(rest_knots) and 1 <= rest_knots <= follow):
+        raise ValueError(f"finish.rest_knots: a whole number from 1 to the follow knots ({follow}), not {rest_knots!r}")
     neck = config["rules"]["shot_at_neck_m"]
     if neck is not None and not (number(neck) and neck > 0):
         raise ValueError(f"rules.shot_at_neck_m: null (no start rule) or a distance > 0, not {neck!r}")
@@ -350,6 +369,12 @@ class ThrowProblem:
         self.sup_rows = ([(b, np.nonzero(np.array(self.sup_body) == b)[0]) for b in dict.fromkeys(self.sup_body)]
                          if self.capture_knots else [])                 # each foot's support vertices
         self.com_knots = set(range(self.capture_knots[0] - 1, N + 1)) if self.capture_knots else set()   # read by the capture rows
+        two_feet = finish.get("two_feet_knots", 0)
+        self.two_feet_from = N - two_feet
+        self.min_foot_force = ((finish.get("min_foot_share") or 0.0)
+                               * (model.robot_mass / (model.robot_mass + model.shot_mass)))
+        self.end_left_share = None if finish.get("end_left_share") is None else tuple(finish["end_left_share"])
+        self.rest_knots = finish.get("rest_knots", 1)
         lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"])
         # The sole points whose height, circle and lift rows are stated: all but tip, the middle of the
@@ -504,11 +529,18 @@ class ThrowProblem:
         """World positions of the capture support vertices at the kinematics in d."""
         return np.array([d.xpos[b] + d.xmat[b].reshape(3, 3) @ p for b, p in zip(self.sup_body, self.sup_local)])
 
+    def joint_margins(self):
+        """Per-joint URDF range margin (rad): limits.joint_margin_rad_by_joint overrides joint_margin_rad."""
+        lim = self.cfg["limits"]
+        by_joint = lim.get("joint_margin_rad_by_joint") or []
+        return np.array([next((float(m) for key, m in by_joint if key in name), float(lim["joint_margin_rad"]))
+                         for name in self.tm.names])
+
     def _bounds(self):
         tm, N = self.tm, self.N
         lim = self.cfg["limits"]
         lb, ub = np.full(self.n, -np.inf), np.full(self.n, np.inf)
-        margin = lim["joint_margin_rad"]
+        margin = self.joint_margins()
         (z_lo, z_hi), tilt, R = lim["pelvis_height_m"], lim["pelvis_tilt_rad"], tm.circle_r
         x_lo = np.r_[-R, -R, z_lo, -3 * math.pi, -tilt, -tilt, tm.q_lo + margin]      # the yaw is free
         x_hi = np.r_[R, R, z_hi, 3 * math.pi, tilt, tilt, tm.q_hi - margin]
@@ -630,6 +662,10 @@ class ThrowProblem:
                 elif kind == "support":
                     lo.append(self.cfg["feet"]["support_band"][0]), hi.append(self.cfg["feet"]["support_band"][1])
                     pattern += [(row, pos["f"] + 3 * cc + 2) for cc in range(self.nc)]
+                elif kind == "share":
+                    lo.append(self.min_foot_force), hi.append(np.inf)
+                    pattern += [(row, pos["f"] + 3 * cc + 2)
+                                for cc in range(c * self.per_foot, (c + 1) * self.per_foot)]
                 elif kind == "margin":
                     lo.append(0.0), hi.append(np.inf)
                     pattern += [(row, pos["f"] + 3 * cc + 2) for cc in range(self.nc)
@@ -661,8 +697,12 @@ class ThrowProblem:
         it, i_f = self.isettle()
         lo, hi, pattern = self._still_rows(False)
         add("settle", N, lo, hi, np.r_[self.ix(N), it, i_f], pattern)
-        add("rest", N, np.zeros(NX), np.zeros(NX), np.r_[self.ix(N - 1), self.ix(N)],     # x_N - x_N-1 = 0
-            [(i, i) for i in range(NX)] + [(i, NX + i) for i in range(NX)])
+        if self.end_left_share is not None:
+            add("end share", N, [0.0, -np.inf], [np.inf, 0.0], i_f[2::3],
+                [(row, cc) for row in (0, 1) for cc in range(self.nc)])
+        for k in range(N - self.rest_knots + 1, N + 1):
+            add("rest", k, np.zeros(NX), np.zeros(NX), np.r_[self.ix(k - 1), self.ix(k)],   # x_k - x_k-1 = 0
+                [(i, i) for i in range(NX)] + [(i, NX + i) for i in range(NX)])
         lc = self._release_columns()
         nrow = 2 + self.n_sep * self.nw
         lo, hi = np.r_[-np.inf, -np.inf, np.zeros(nrow - 2)], np.r_[0.0, 0.0, np.full(nrow - 2, np.inf)]
@@ -759,6 +799,8 @@ class ThrowProblem:
         if k < self.N:
             spec += [("friction", c) for c in range(self.nc)] + [("comp", c) for c in range(self.nc)]
             spec.append(("support", None))
+            if k >= self.two_feet_from:
+                spec += [("share", 0), ("share", 1)]
             spec += [("margin", i) for i in range(len(self.motion_margin_coef))]
         if k >= 1:
             spec += [("slip", c) for c in range(self.nc)]
@@ -1035,6 +1077,12 @@ class ThrowProblem:
                 if want_jac:
                     jac[row, pos["f"] + 2:pos["f"] + 3 * self.nc:3] = 1.0
                 continue
+            if kind == "share":
+                sl = slice(c * self.per_foot, (c + 1) * self.per_foot)
+                values[row] = float(F[k][sl, 2].sum())
+                if want_jac:
+                    jac[row, pos["f"] + 3 * sl.start + 2:pos["f"] + 3 * sl.stop:3] = 1.0
+                continue
             if kind == "margin":
                 values[row] = float(self.motion_margin_coef[c] @ F[k][:, 2])
                 if want_jac:
@@ -1294,8 +1342,16 @@ class ThrowProblem:
                 tau_s, f_s = self.settle(z)
                 val, jac = self.tm.static_rows(X[self.N], tau_s, f_s, None, KT[self.N], self.cfg["feet"]["still_friction"],
                                                self.margin_coef, self.fd, want_jac)
-            elif kind == "rest":                   # x_N - x_N-1 = 0: the plan arrives at rest
-                val, jac = X[self.N] - X[self.N - 1], (np.c_[-np.eye(NX), np.eye(NX)] if want_jac else None)
+            elif kind == "end share":
+                fz = self.settle(z)[1][:, 2]
+                pf = self.per_foot
+                fl, fr = float(fz[:pf].sum()), float(fz[pf:].sum())
+                lo_s, hi_s = self.end_left_share
+                val = np.array([(1.0 - lo_s) * fl - lo_s * fr, (1.0 - hi_s) * fl - hi_s * fr])
+                jac = (np.vstack([np.r_[np.full(pf, 1.0 - lo_s), np.full(pf, -lo_s)],
+                                  np.r_[np.full(pf, 1.0 - hi_s), np.full(pf, -hi_s)]]) if want_jac else None)
+            elif kind == "rest":                   # x_k - x_k-1 = 0: the plan arrives at rest
+                val, jac = X[k] - X[k - 1], (np.c_[-np.eye(NX), np.eye(NX)] if want_jac else None)
             elif kind == "release":
                 val, jac = self._release_block(X, dur, KT, want_jac)
             elif kind == "put":
@@ -1443,14 +1499,15 @@ def initial_guess(problem, durations=None):
         a = max(0, int(np.searchsorted(knots, k)) - 1)          # k lies between keyframes a and a + 1
         w = steps[knots[a]:knots[a + 1]] / steps[knots[a]]     # evenly in time between them
         X[k] = tm.pose(path.qpos(a + w[:k - knots[a]].sum() / w.sum()))
-    margin = problem.cfg["limits"]["joint_margin_rad"] + 1e-3
+    margin = problem.joint_margins() + 1e-3
     if knots[-1] < N:
         s = float(path.length)                                   # the path's last keyframe
         ends = [KEYFRAME_KNOTS.index(kf["knot"]) for kf in keyframes[len(knots) - 2:len(knots)]]
         last = sum(durations[name] for name in SEGMENTS[ends[0]:ends[1]])    # its last piece, in s
         joints_end, speed, foot = path.joints(s), path.joints(s, 1) / last, path.foot(s)
+        move_end = max(knots[-1] + 1, N - problem.rest_knots)
+        span = max(float(steps[knots[-1]:move_end].sum()), 1e-6)
         if finish:
-            span = sum(durations[name] for name in SEGMENTS[ends[1]:])        # to the end keyframe, in s
             goal = tm.keyframe_qpos[-1]
             foot_goal = foot                                     # placement free: the foot stays put
             if keyframes[-1].get("placement", "pulled") == "pulled":
@@ -1460,7 +1517,7 @@ def initial_guess(problem, durations=None):
                 turn = heading(data.xmat[body].reshape(3, 3)) - foot[3]
                 foot_goal = np.r_[data.xpos[body], foot[3] + math.remainder(turn, 2 * math.pi)]
         for k in range(knots[-1] + 1, N + 1):
-            t = float(steps[knots[-1]:k].sum())                  # time since the path's last keyframe
+            t = min(float(steps[knots[-1]:k].sum()), span)       # time since the path's last keyframe
             if finish:                                           # cubic Hermite: path speed -> at rest
                 u = t / span
                 joints = (joints_end + speed * span * (u - 2 * u ** 2 + u ** 3)
