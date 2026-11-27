@@ -101,6 +101,8 @@ class TestWaypointExplorer(unittest.TestCase):
                            "inputRaise"):
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn("wp-stance-yaw-row", html)
+        self.assertNotIn("timingModal", html)
+        self.assertNotIn("/api/timing", html)
 
     def test_save_config_creates_backup_and_updates(self):
         # Test save to a temporary experiment file

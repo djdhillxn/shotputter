@@ -53,43 +53,8 @@ class ThrowTrajectoryParams:
 class RolloutTelemetry:
     """Time-series telemetry and summary metrics from a simulation rollout."""
 
-    def __init__(
-        self,
-        params,
-        time_s,
-        pelvis_pos_m,
-        com_pos_m,
-        cop_xy_m,
-        shot_pos_m,
-        shot_vel_m_s,
-        ctrl_torques_nm,
-        joint_pos_rad,
-        joint_vel_rad_s,
-        grf_normal_n,
-        left_grf_n,
-        right_grf_n,
-        release_state,
-        robot_remained_standing,
-        toeboard_foul,
-        max_torque_saturation_ratio,
-    ):
-        self.params = params
-        self.time_s = time_s
-        self.pelvis_pos_m = pelvis_pos_m
-        self.com_pos_m = com_pos_m
-        self.cop_xy_m = cop_xy_m
-        self.shot_pos_m = shot_pos_m
-        self.shot_vel_m_s = shot_vel_m_s
-        self.ctrl_torques_nm = ctrl_torques_nm
-        self.joint_pos_rad = joint_pos_rad
-        self.joint_vel_rad_s = joint_vel_rad_s
-        self.grf_normal_n = grf_normal_n
-        self.left_grf_n = left_grf_n
-        self.right_grf_n = right_grf_n
-        self.release_state = release_state
-        self.robot_remained_standing = robot_remained_standing
-        self.toeboard_foul = toeboard_foul
-        self.max_torque_saturation_ratio = max_torque_saturation_ratio
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
 
 
 class WholeBodyShotPutController:
@@ -106,6 +71,7 @@ class WholeBodyShotPutController:
         self.shot_contact = ShotContact(model, data, self.kinematics, defaults["shot_contact"])
         self.statics = StanceModel(model)       # the static model of a still stance: its solve, forces, torques
         self.soles = self.statics.soles
+        self.circle_r = float(model.geom_size[model.geom("throwing_circle").id, 0])
         self.stance_solution = None
         self.stance_palm_tilt_deg = None
         self._previous_data = mujoco.MjData(model)
@@ -461,7 +427,7 @@ class WholeBodyShotPutController:
         shot_hand_force_log = []
         shot_hand_contact_log = []
 
-        max_foot_x = -1e9
+        max_foot_r = 0.0
 
         for _ in range(n_steps):
             try:
@@ -477,11 +443,7 @@ class WholeBodyShotPutController:
                 include_shot=self.contact_info["hand_normal_force_n"] > 1e-3)
             feet = foot_contact_summary(self.model, self.data, self.kinematics)
             q_act, dq_act = self.kinematics.get_actuated_q_dq()
-
-            lf_x = float(self.data.xpos[self.kinematics.left_foot_body_id][0])
-            rf_x = float(self.data.xpos[self.kinematics.right_foot_body_id][0])
-            max_foot_x = max(max_foot_x, lf_x + diagnostics["foot_forward_extent_m"],
-                             rf_x + diagnostics["foot_forward_extent_m"])
+            max_foot_r = max(max_foot_r, float(np.linalg.norm(self.soles.points_world(self.data)[:, :2], axis=1).max()))
 
             time_log.append(t)
             pelvis_log.append(self.data.qpos[0:3].copy())
@@ -506,12 +468,10 @@ class WholeBodyShotPutController:
         ctrl_arr = np.array(ctrl_log)
         lims = self.model.actuator_ctrlrange[:, 1]
         max_sat = float(np.max(np.abs(ctrl_arr) / lims))
-        # These are coarse diagnostics, not a full competition legality check.
-        # The foot bound ignores orientation and the rest of the circular rim.
         remained_standing = bool(np.min(pelvis_arr[:, 2]) > diagnostics["minimum_pelvis_height_m"])
-        toeboard_foul = bool(max_foot_x > diagnostics["circle_radius_m"])
+        toeboard_foul = bool(max_foot_r > self.circle_r)
 
-        telemetry = RolloutTelemetry(
+        return RolloutTelemetry(
             params=params,
             time_s=np.array(time_log),
             pelvis_pos_m=pelvis_arr,
@@ -529,19 +489,18 @@ class WholeBodyShotPutController:
             robot_remained_standing=remained_standing,
             toeboard_foul=toeboard_foul,
             max_torque_saturation_ratio=max_sat,
+            shot_radius_m=self.shot_contact.radius_m,
+            shot_mass_kg=self.shot_contact.mass_kg,
+            shot_penetration_m=np.array(shot_penetration_log),
+            shot_robot_penetration_m=np.array(shot_robot_penetration_log),
+            shot_hand_force_n=np.array(shot_hand_force_log),
+            shot_hand_contact_count=np.array(shot_hand_contact_log),
+            release_command_time_s=self.release_command_time_s,
+            release_reason=self.release_reason,
+            contact_valid=self.physics_error is None,
+            contact_error=self.physics_error,
+            max_shot_penetration_m=self.max_shot_penetration_m,
+            max_shot_robot_penetration_m=self.max_shot_robot_penetration_m,
+            post_release_robot_contact=self.post_release_robot_contact,
+            max_contact_substeps=self.max_contact_substeps,
         )
-        telemetry.shot_radius_m = self.shot_contact.radius_m
-        telemetry.shot_mass_kg = self.shot_contact.mass_kg
-        telemetry.shot_penetration_m = np.array(shot_penetration_log)
-        telemetry.shot_robot_penetration_m = np.array(shot_robot_penetration_log)
-        telemetry.shot_hand_force_n = np.array(shot_hand_force_log)
-        telemetry.shot_hand_contact_count = np.array(shot_hand_contact_log)
-        telemetry.release_command_time_s = self.release_command_time_s
-        telemetry.release_reason = self.release_reason
-        telemetry.contact_valid = self.physics_error is None
-        telemetry.contact_error = self.physics_error
-        telemetry.max_shot_penetration_m = self.max_shot_penetration_m
-        telemetry.max_shot_robot_penetration_m = self.max_shot_robot_penetration_m
-        telemetry.post_release_robot_contact = self.post_release_robot_contact
-        telemetry.max_contact_substeps = self.max_contact_substeps
-        return telemetry

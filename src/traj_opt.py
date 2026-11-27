@@ -87,6 +87,7 @@ from scipy.optimize import lsq_linear
 from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
+from .shot import ballistic_flight
 from .stance import BODY, FLAT_POINTS, NX, StanceModel, static_forces
 from .utils import azimuth_deg, descends, elevation_deg, skew
 
@@ -1026,9 +1027,7 @@ class ThrowProblem:
         p = [tm.shot_point(tm.fk(X[k])) for k in (r - 1, r)]
         h = float(self.C[r - 1] @ dur)                  # the step into the release (the strike's last)
         vel = (p[1] - p[0]) / h + 0.5 * h * tm.gravity
-        height = p[1][2] - tm.shot_radius
-        flight = (vel[2] + math.sqrt(max(vel[2] ** 2 + 2 * tm.g * height, 1e-12))) / tm.g
-        land = p[1][:2] + vel[:2] * flight
+        flight, land = ballistic_flight(p[1], vel, tm.g, tm.shot_radius)
         return {"pos": p[1], "vel": vel, "flight_s": flight, "land": land,
                 "distance": float(np.linalg.norm(land) - tm.circle_r)}
 

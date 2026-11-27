@@ -100,9 +100,7 @@
     "ankle_roll": {"kp": 250.0, "kd": 60.0}
   },
   "diagnostics": {
-    "foot_forward_extent_m": 0.174,
-    "minimum_pelvis_height_m": 0.72,
-    "circle_radius_m": 1.0675
+    "minimum_pelvis_height_m": 0.72
   },
   "shot_contact": {
     "max_physics_timestep_s": 0.0005,

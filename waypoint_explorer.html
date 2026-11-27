@@ -1048,23 +1048,6 @@
       background: #ffffff;
     }
 
-    /* Path timing panel */
-    .timing-files { display:flex; flex-direction:column; gap:6px; }
-    .timing-file-row { display:flex; align-items:center; gap:6px; }
-    .timing-file-row .num { width:18px; color:var(--text-muted); font-weight:700; text-align:right; }
-    .timing-file-row select { flex:1; }
-    .timing-opts { display:flex; flex-wrap:wrap; gap:14px; align-items:center; }
-    .timing-result { border:1px solid var(--border-subtle); border-radius:8px; padding:10px 12px; margin-top:12px; }
-    .timing-result h4 { margin:0 0 6px; font-size:13px; display:flex; justify-content:space-between; gap:8px; }
-    .timing-result table { width:100%; border-collapse:collapse; font-size:11.5px; margin-top:6px; }
-    .timing-result th, .timing-result td { text-align:left; padding:3px 6px; border-bottom:1px solid var(--border-subtle); vertical-align:top; }
-    .timing-result th { color:var(--text-muted); font-weight:600; }
-    .timing-badge { font-size:11px; font-weight:700; padding:1px 8px; border-radius:10px; }
-    .timing-badge.ok { background:#dcfce7; color:#166534; }
-    .timing-badge.bad { background:var(--danger-bg); color:var(--danger-text); }
-    .timing-note { color:var(--text-muted); font-size:11.5px; line-height:1.45; }
-    .timing-strip { width:100%; height:64px; display:block; margin-top:6px; }
-
     textarea.raw-json-editor {
       width: 100%;
       height: 380px;
@@ -1171,10 +1154,6 @@
 
       <button id="btnDownloadConfig" class="btn" title="Download Updated JSON">
         ⬇️ Download
-      </button>
-
-      <button id="btnTiming" class="btn" title="Fastest feasible timing along the path through keyframe files (speed, torque and contact limits)">
-        ⏱ Time it
       </button>
 
       <button id="btnOpenRaw" class="btn" title="View / Edit Raw JSON Document">
@@ -1480,47 +1459,6 @@
       <div class="modal-footer">
         <button id="btnCancelNewFile" class="btn">Cancel</button>
         <button id="btnCreateNewFile" class="btn btn-success">Create &amp; open</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Path Timing Modal -->
-  <div id="timingModal" class="modal-backdrop">
-    <div class="modal-box" style="max-width: 860px;">
-      <div class="modal-header">
-        <div class="modal-title">⏱ Path timing: how fast can the robot go through these keyframes?</div>
-        <button id="btnCloseTiming" class="btn btn-icon">✕</button>
-      </div>
-      <div class="modal-body" style="display:flex; flex-direction:column; gap:12px; font-size:12px;">
-        <div class="timing-note">A smooth path is drawn through the first pose of each file, in order. The left foot stays flat and pivots between the files' left-foot spots; the shot rides in the hand as in the first file. The robot starts at rest and is free to be moving at the last file. Information only: nothing is saved.</div>
-        <div>
-          <div style="font-weight:600; margin-bottom:6px;">Keyframe files, in order</div>
-          <div id="timingFiles" class="timing-files"></div>
-          <button id="btnTimingAddFile" class="btn" style="margin-top:6px; font-size:11px;">＋ Add keyframe</button>
-        </div>
-        <div class="timing-opts">
-          <label style="font-weight:600;">Limits
-            <select id="timingMode" class="input-select">
-              <option value="both">Speed &amp; acceleration, and torque &amp; contact</option>
-              <option value="kinematic">Speed &amp; acceleration only (faster)</option>
-            </select>
-          </label>
-          <label style="font-weight:600;" title="push: the palm can only push the shot, so it can slip off. grip: the hand holds it with any force.">Hand
-            <select id="timingHand" class="input-select">
-              <option value="push">palm can only push the shot</option>
-              <option value="grip">hand grips the shot</option>
-            </select>
-          </label>
-          <label style="font-weight:600;" title="Path points per segment: more is finer and slower">Resolution
-            <input type="number" id="timingPoints" class="base-num-input" value="40" min="10" max="120" step="10" style="width:60px;" />
-          </label>
-        </div>
-        <div id="timingResults"></div>
-      </div>
-      <div class="modal-footer">
-        <span id="timingStatus" class="timing-note" style="margin-right:auto;"></span>
-        <button id="btnCancelTiming" class="btn">Close</button>
-        <button id="btnRunTiming" class="btn btn-primary">Run</button>
       </div>
     </div>
   </div>
@@ -2761,136 +2699,6 @@
     document.getElementById("btnCreateNewFile").addEventListener("click", createNewConfigFile);
     document.getElementById("btnCancelNewFile").addEventListener("click", () => newFileModal.classList.remove("open"));
     document.getElementById("btnCloseNewFile").addEventListener("click", () => newFileModal.classList.remove("open"));
-
-    // =========================================================================
-    // PATH TIMING (POST /api/timing -> src.dynamics.time_keyframes)
-    // =========================================================================
-    const timingModal = document.getElementById("timingModal");
-    const TIMING_DEFAULT_FILES = ["the_pilot.json", "the_one_after_the_initial_stance.json", "the_release_position.json"];
-    let timingFiles = null;
-    const fileLabel = (path) => String(path).split("/").pop().replace(/\.json$/, "");
-
-    function renderTimingFiles() {
-      const opts = serverConfigs.map(c => `<option value="${escapeHtml(c.path)}">${escapeHtml(c.name)}</option>`).join("");
-      document.getElementById("timingFiles").innerHTML = timingFiles.map((f, i) => `
-        <div class="timing-file-row">
-          <span class="num">${i}</span>
-          <select class="input-select" data-i="${i}">${opts}</select>
-          <button class="btn btn-icon" data-up="${i}" title="Move up" ${i === 0 ? "disabled" : ""}>▲</button>
-          <button class="btn btn-icon" data-del="${i}" title="Remove">✕</button>
-        </div>`).join("");
-      document.querySelectorAll("#timingFiles select").forEach(sel => {
-        sel.value = timingFiles[+sel.dataset.i];
-        sel.addEventListener("change", () => { timingFiles[+sel.dataset.i] = sel.value; });
-      });
-      document.querySelectorAll("#timingFiles [data-del]").forEach(b => b.addEventListener("click", () => {
-        timingFiles.splice(+b.dataset.del, 1); renderTimingFiles();
-      }));
-      document.querySelectorAll("#timingFiles [data-up]").forEach(b => b.addEventListener("click", () => {
-        const i = +b.dataset.up; [timingFiles[i - 1], timingFiles[i]] = [timingFiles[i], timingFiles[i - 1]]; renderTimingFiles();
-      }));
-    }
-
-    async function openTimingPanel() {
-      if (!serverConfigs.length) await loadConfigListFromServer();
-      if (!serverConfigs.length) { showToast("Path timing needs the explorer server (python waypoint_explorer.py)", "error"); return; }
-      if (!timingFiles) {
-        const byName = Object.fromEntries(serverConfigs.map(c => [c.name, c.path]));
-        timingFiles = TIMING_DEFAULT_FILES.map(n => byName[n]).filter(Boolean);
-        if (timingFiles.length < 2) timingFiles = [currentFilePath, currentFilePath];
-      }
-      renderTimingFiles();
-      timingModal.classList.add("open");
-    }
-
-    async function runTiming() {
-      const btn = document.getElementById("btnRunTiming"), status = document.getElementById("timingStatus");
-      if (timingFiles.length < 2) { showToast("Pick at least two keyframe files", "error"); return; }
-      const mode = document.getElementById("timingMode").value;
-      btn.disabled = true;
-      status.textContent = mode === "kinematic" ? "Running… (a few seconds)" : "Running… (about 5–15 s)";
-      const t0 = performance.now();
-      try {
-        const resp = await fetch("/api/timing", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ files: timingFiles, mode, hand: document.getElementById("timingHand").value,
-                                 points: parseInt(document.getElementById("timingPoints").value) || 40 }),
-        });
-        const res = await resp.json();
-        if (!resp.ok) throw new Error(res.error || resp.statusText);
-        renderTimingResults(res);
-        status.textContent = `Done in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
-      } catch (e) {
-        status.textContent = "";
-        document.getElementById("timingResults").innerHTML = `<div class="timing-result"><span class="timing-badge bad">Error</span> ${escapeHtml(e.message)}</div>`;
-      } finally {
-        btn.disabled = false;
-      }
-    }
-
-    // Strip along the path: keyframe ticks, path speed (feasible) or impossible stretches (red).
-    function timingStrip(report, names, L, res) {
-      const W = 800, H = 64, pad = 14, x = s => pad + (W - 2 * pad) * s / L;
-      let svg = `<svg class="timing-strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-      svg += `<line x1="${x(0)}" y1="${H - 16}" x2="${x(L)}" y2="${H - 16}" stroke="#cbd5e1" stroke-width="2"/>`;
-      if (report.profile) {
-        const v = report.profile.path_speed, vmax = Math.max(...v) || 1;
-        const pts = report.profile.s.map((s, i) => `${x(s).toFixed(1)},${(H - 16 - (H - 26) * v[i] / vmax).toFixed(1)}`).join(" ");
-        svg += `<polyline points="${pts}" fill="none" stroke="#4f46e5" stroke-width="2"/>`;
-      }
-      (report.impossible_at_any_speed || []).forEach(st => {
-        const half = 0.5 / (res.points_per_segment || 40);
-        const w = x(Math.min(st.to_s + half, L)) - x(Math.max(st.from_s - half, 0));
-        svg += `<rect x="${x(Math.max(st.from_s - half, 0))}" y="6" width="${w}" height="${H - 22}" fill="#ef4444" opacity="0.35"><title>${escapeHtml(st.reason)} (s ${st.from_s}–${st.to_s})</title></rect>`;
-      });
-      for (let k = 0; k <= L; k++) {
-        svg += `<line x1="${x(k)}" y1="4" x2="${x(k)}" y2="${H - 12}" stroke="#0f172a" stroke-width="1"/>`;
-        svg += `<text x="${x(k)}" y="${H - 1}" font-size="10" text-anchor="${k === 0 ? "start" : k === L ? "end" : "middle"}" fill="#475569">${escapeHtml(names[k])}</text>`;
-      }
-      return svg + "</svg>";
-    }
-
-    function renderTimingResults(res) {
-      const names = res.keyframes.map(fileLabel), L = res.path_length;
-      const segName = seg => { const [a, b] = seg.split(" -> ").map(Number); return `${escapeHtml(names[a])} → ${escapeHtml(names[b])}`; };
-      const dict = (d, unit = "") => Object.entries(d || {}).map(([k, v]) => `${escapeHtml(k.replace(/_joint$/, ""))} ${v}${unit}`).join("<br>") || "–";
-      const titles = { kinematic: "Speed & acceleration limits", dynamic: "Torque & contact limits" };
-      let html = "";
-      for (const mode of ["kinematic", "dynamic"]) {
-        const r = res[mode];
-        if (!r) continue;
-        html += `<div class="timing-result"><h4><span>${titles[mode]}</span>`;
-        if (!r.feasible) {
-          html += `<span class="timing-badge bad">No speed works for this path</span></h4>`;
-          html += timingStrip(r, names, L, res);
-          if (r.start_speed_range) html += `<div class="timing-note">The first pose cannot be held at rest (allowed start speed ${r.start_speed_range.map(v => v.toFixed(2)).join("–")}).</div>`;
-          const rows = (r.impossible_at_any_speed || []).map(st => `<tr><td>${st.from_s}–${st.to_s}</td><td>${escapeHtml(st.reason)}</td><td>${dict(st.torque_needed_x, "×")}</td></tr>`).join("");
-          html += rows ? `<table><tr><th>Path stretch (s)</th><th>Impossible at any speed because</th><th>Torque needed (× limit)</th></tr>${rows}</table>`
-                       : `<div class="timing-note">Every point is possible on its own, but no speed profile links them (stuck near s = ${r.stuck_at_s}).</div>`;
-          html += `<div class="timing-note" style="margin-top:6px;">s counts along the path: file 0 is at s = 0, file 1 at s = 1, and so on.</div></div>`;
-          continue;
-        }
-        html += `<span class="timing-badge ok">Total ${r.total_s.toFixed(3)} s</span></h4>`;
-        html += timingStrip(r, names, L, res);
-        html += `<table><tr><th>Segment</th><th>Fastest time</th><th>If every joint ran flat out</th><th>Limited by (points at limit)</th><th>Peak speed (× limit)</th>${mode === "dynamic" ? "<th>Right foot down</th>" : ""}</tr>`;
-        r.segments.forEach(seg => {
-          html += `<tr><td>${segName(seg.segment)}</td><td><b>${seg.duration_s.toFixed(3)} s</b></td><td>${seg.speed_only_bound_s.toFixed(3)} s</td><td>${dict(seg.limiting_joints)}</td><td>${dict(seg.peak_speed_fraction, "×")}</td>${mode === "dynamic" ? `<td>${Math.round(seg.right_foot_on_floor * 100)}%</td>` : ""}</tr>`;
-        });
-        html += `</table><table><tr><th>Passing through</th><th>Fastest joints there (rad/s)</th></tr>`;
-        r.junctions.forEach(j => { html += `<tr><td>${escapeHtml(names[j.keyframe])}</td><td>${dict(j.joint_vel_rad_s)}</td></tr>`; });
-        const rel = r.release;
-        html += `</table><div class="timing-note" style="margin-top:6px;"><b>At ${escapeHtml(names[L])}</b> the shot would be moving at <b>${rel.speed_m_s} m/s</b>, ${rel.angle_deg}° above horizontal, velocity (x, y, z) = (${rel.shot_vel_m_s.join(", ")}) m/s → it would land <b>${rel.throw_m} m</b> past the stop board if released there. The blue line is the speed along the path.</div></div>`;
-      }
-      document.getElementById("timingResults").innerHTML = html;
-    }
-
-    document.getElementById("btnTiming").addEventListener("click", openTimingPanel);
-    document.getElementById("btnTimingAddFile").addEventListener("click", () => {
-      timingFiles.push(timingFiles[timingFiles.length - 1] || currentFilePath); renderTimingFiles();
-    });
-    document.getElementById("btnRunTiming").addEventListener("click", runTiming);
-    document.getElementById("btnCancelTiming").addEventListener("click", () => timingModal.classList.remove("open"));
-    document.getElementById("btnCloseTiming").addEventListener("click", () => timingModal.classList.remove("open"));
 
     function escapeHtml(str) {
       return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

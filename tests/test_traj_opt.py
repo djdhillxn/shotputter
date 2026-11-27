@@ -7,7 +7,7 @@ import numpy as np
 from scipy.optimize import nnls
 
 from src import traj_opt as T
-from src.shot import BallisticPlanner
+from src.shot import ballistic_flight
 from src.utils import euler_to_quat, quat_to_euler
 
 
@@ -152,12 +152,15 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     def test_release_flight_matches_ballistics(self):
-        p = self.problem
+        p, tm = self.problem, self.model
         X, _, _, _, dur = p.unpack(self.z)
         rel = p.release(X, dur)
-        pred = BallisticPlanner(self.model.g, self.model.shot_radius).predict_landing(rel["pos"], rel["vel"])
-        np.testing.assert_allclose(rel["land"], pred.predicted_landing_xy_m, atol=1e-9)
-        self.assertAlmostEqual(rel["distance"], pred.predicted_origin_distance_m - self.model.circle_r, places=9)
+        flight, land = ballistic_flight(rel["pos"], rel["vel"], tm.g, tm.shot_radius)
+        self.assertAlmostEqual(rel["flight_s"], flight, places=12)
+        np.testing.assert_allclose(rel["land"], land, atol=1e-12)
+        impact = rel["pos"] + rel["vel"] * flight + 0.5 * tm.gravity * flight ** 2
+        np.testing.assert_allclose(impact, [land[0], land[1], tm.shot_radius], atol=1e-12)
+        self.assertAlmostEqual(rel["distance"], np.linalg.norm(land) - tm.circle_r, places=12)
 
     def test_euler_quaternion_round_trip(self):
         for ypr in ((0.3, -0.2, 0.1), (-2.5, 0.4, -0.3), (3.0, 0.0, 0.0)):

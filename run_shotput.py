@@ -53,7 +53,7 @@ def print_rollout_summary(label, tel):
         f"(min pelvis z = {tel.pelvis_pos_m[:, 2].min():.4f} m, final z = {tel.pelvis_pos_m[-1, 2]:.4f} m)"
     )
     print(
-        f"  Approx. Front-Foot Check : {'PASS' if not tel.toeboard_foul else 'FOUL (crossed x=1.0675 m)'}"
+        f"  Throwing-Circle Check    : {'PASS' if not tel.toeboard_foul else 'FOUL (outside throwing circle)'}"
     )
     print(f"  Peak GRF Normal Force    : {tel.grf_normal_n.max():.1f} N")
     print(f"  Max Actuator Sat. Ratio  : {tel.max_torque_saturation_ratio:.3f} (clamped at 1.000 of MJCF limits)")

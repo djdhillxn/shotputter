@@ -52,7 +52,7 @@ from scipy.optimize import lsq_linear
 from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_config
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
-from .shot import BallisticPlanner
+from .shot import ballistic_flight
 from .stance import SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, solve_stance
 from .traj_opt import keyframe_files, load_run, scene_path
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
@@ -680,7 +680,6 @@ class PlanFollower:
         out = {"error": error, "release_reason": self.ctrl.release_reason}
         if rel is not None:
             vel = np.asarray(rel.vel_m_s)
-            pred = BallisticPlanner.for_model(m).predict_landing(rel.pos_m, vel)
             out["release"] = {
                 "time_after_start_s": round(rel.time_s - self.hold_s, 4),
                 "planned_time_s": round(self.t_release, 4),
@@ -688,7 +687,8 @@ class PlanFollower:
                 "speed_m_s": round(float(np.linalg.norm(vel)), 3),
                 "elevation_deg": round(elevation_deg(vel), 1),
                 "azimuth_deg": round(azimuth_deg(vel), 1)}
-            land = landing if landing is not None else pred.predicted_landing_xy_m
+            land = (landing if landing is not None
+                    else ballistic_flight(rel.pos_m, vel, self.statics.g, self.shot_radius)[1])
             out["landing"] = {"measured": landing is not None, "xy_m": np.round(land, 3).tolist(),
                               "sector_angle_deg": round(azimuth_deg(land), 2),
                               "distance_past_rim_m": round(float(np.linalg.norm(land) - self.circle_r), 3)}
