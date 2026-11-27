@@ -277,7 +277,8 @@ configs/
 ├── controller/default.json        named joint gains, finger grip, balance gains, diagnostics, shot contact
 └── trajopt/                       the trajectory optimization and its physics playback (YAML)
     ├── optimization.yaml          every setting of the solve, and of the playback (its playback: section)
-    └── *.yaml                     variants: extends it and states what differs
+    ├── *.yaml                     variants: extends it and states what differs
+    └── experiments/               the paper's experiments, one variant per setting (run_experiments.sh)
 ```
 
 The turned and release keyframes are snapshots of a pose passed through in motion: they have no

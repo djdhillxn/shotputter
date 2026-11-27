@@ -55,6 +55,43 @@ mjpython -m src.traj_opt --view docs/runs/my_run/start_00   # and watch it
 `00`. On macOS the MuJoCo viewer needs `mjpython` (it comes with MuJoCo, in the environment);
 everything else runs with plain `python`.
 
+## Reproducing the experiments
+
+The paper's two experiments (its section "Experimental design") have one config per setting in
+[configs/trajopt/experiments/](configs/trajopt/experiments), each a variant of `optimization.yaml`:
+
+| Experiment | Settings | Config files |
+|---|---|---|
+| E1, maximum distance vs. torque budget | every motor's torque cap at 100, 80 and 60 % of its nominal cap | `e1_cap_100.yaml`, `e1_cap_080.yaml`, `e1_cap_060.yaml` |
+| E2, target distance at least effort | land 1.5, 2.0, 2.5, 3.0 and 3.5 m past the rim (to within 1 cm) with the least torque effort, at the nominal caps | `e2_target_1.5m.yaml` to `e2_target_3.5m.yaml` |
+
+A motor's nominal cap is the share of its own URDF torque limit that `optimization.yaml` lets a plan
+use: 80 % for the hips, knees, torso and shoulder pitch and roll, 60 % for the ankles, and 70 % for
+the shoulder yaw, elbow and wrist motors (the rest is headroom for the feedback that tracks the plan
+in physics). E1 scales all 27 of them alike.
+
+With the environment active, one command runs all eight settings, one after another:
+
+```bash
+bash run_experiments.sh
+```
+
+For each setting, [run_experiments.sh](run_experiments.sh) solves the optimization from its three
+starts, replays every start in MuJoCo physics (`--play`), and at the end runs
+[docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
+(the lowest-objective start that the optimizer accepts and that stays upright and legal in physics)
+and writes the paper's results table (`table.tex`) and the data of its experiment figure (`e1.csv`,
+`e2.csv`) to `docs/experiments/`. The eight settings take about 2 to 3 hours on our 8 GB M1 MacBook
+Pro; the runs themselves go to `docs/runs/experiments/`, which is not in git.
+
+```bash
+bash run_experiments.sh e1_cap_080 e2_target_2.5m      # only these settings
+python docs/collect_experiments.py                    # collect again, without solving anything
+```
+
+A setting already solved, or a start already replayed, is skipped when the script runs again, so an
+interrupted run can simply be started again; delete `docs/runs/experiments/<setting>` to redo one.
+
 <!-- describing the machine and throwing arena. -->
 ## The Standing Technique
 
