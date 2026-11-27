@@ -5,7 +5,6 @@ import unittest
 import mujoco
 import numpy as np
 from scipy.optimize import nnls
-from scipy.spatial import ConvexHull
 
 from src import traj_opt as T
 from src.shot import BallisticPlanner
@@ -212,10 +211,6 @@ class ThrowOptimizationTests(unittest.TestCase):
                     bad_joint_margin):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
-        too_wide = self.stoppable(self.bare(T.default_config()))   # nothing of an 81 mm sole is 45 mm inside it
-        too_wide["feet"]["cop_margin_m"]["still"] = 0.045
-        with self.assertRaises(ValueError):
-            T.ThrowProblem(self.model, too_wide)
 
     @staticmethod
     def with_target(config, distance):
@@ -338,55 +333,6 @@ class ThrowOptimizationTests(unittest.TestCase):
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {c}")
-
-    @staticmethod
-    def stoppable(config):
-        """The end keyframe and recovery over the last 4 intervals (two-foot load share and capture
-        point inside the feet)."""
-        config = ThrowOptimizationTests.with_end_keyframe(config)
-        config["finish"].update(recovery_knots=4, min_foot_share=0.3)
-        return config
-
-    def test_a_follow_through_that_can_stop(self):
-        """finish.recovery_knots: over the last knots the capture point p_cap = c + cdot sqrt(z_c / g) is a
-        weighted mean of support vertices on the floor, each sole's outline shrunk by cop_margin_m.still.
-        The rows' derivatives match finite differences. A config without them has none."""
-        config = self.stoppable(self.bare(T.default_config()))
-        self.few_knots(config, follow=6)
-        tm = T.ThrowModel(self.cradle, config)
-        p = T.ThrowProblem(tm, config)
-        N = p.N
-        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "capture"], [N - 3, N - 2, N - 1, N])
-        self.assertFalse([b for b in self.problem.blocks if b["kind"] == "capture"])
-        self.assertEqual(self.problem.off["beta"], self.problem.n)          # no weights without the key
-        for foot in (range(0, p.per_foot), range(p.per_foot, p.nc)):            # the shrunk outlines
-            edges = ConvexHull(tm.corner_local[list(foot), :2]).equations
-            mine = np.array(p.sup_body) == tm.corner_body[foot[0]]
-            inside = -(p.sup_local[mine, :2] @ edges[:, :2].T + edges[:, 2])
-            np.testing.assert_allclose(inside.min(axis=1), 0.025, atol=1e-9)    # each vertex on a shrunk edge
-        z = T.initial_guess(p)
-        X, _, _, _, dur = p.unpack(z)
-        KT = p._kinematic_terms(X, False)
-        com = lambda k: tm.fk(X[k], com=True).subtree_com[tm.pelvis].copy()
-        c = com(N - 1)
-        p_cap, _, _ = p.capture_point(N - 1, KT, dur)
-        span = p.steps(dur)[N - 2] + p.steps(dur)[N - 1]
-        np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / span * np.sqrt(c[2] / tm.g), atol=1e-12)
-        rows_, cols_ = p.jacobianstructure()
-        dense = np.zeros((p.m_rows, p.n))
-        np.add.at(dense, (rows_, cols_), p.jacobian(z))
-        checked = np.zeros(p.m_rows, dtype=bool)
-        for b in p.blocks:
-            if b["kind"] in ("capture", "vel", "feet") and b["k"] >= N - 4:
-                checked[b["start"]:b["start"] + b["size"]] = True
-        for col in np.r_[p.ix(N - 4)[[0, 9]], p.ix(N - 3)[[1, 4, 20]], p.ix(N - 1)[[2, 3, 12]], p.ix(N)[[0, 5, 30]],
-                         p.idur(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:
-            zp, zm = z.copy(), z.copy()
-            zp[col] += 1e-6
-            zm[col] -= 1e-6
-            fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
-            err = np.abs(fd - dense[:, col]) / np.maximum(1.0, np.abs(fd))
-            self.assertLess(err[checked].max(), 1e-6, f"column {col}")
 
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the

@@ -21,7 +21,6 @@ the others as the config lists them.
               lam_ki = push of cradle wall i on the shot (palm, thumb, fingers)   (k < r)
               T_1..3 = the duration of each phase (its steps: dt_k = rho_k T_p, rho_k the share of
                        its phase that step k takes)
-              b_kv   = weight of support vertex v in the capture point (finish.recovery_knots)
 
   minimize    -D + w_kf sum_a |x_ka - xhat_a|^2_Qa + w_E sum_k dt_k |tau_k/tau_max|^2
               + w_T (T_turn + T_strike + T_follow)
@@ -49,8 +48,8 @@ the others as the config lists them.
               stays at or above its start height relative to the neck and never goes behind the line
               of the shoulders
               after release the hand moves away from the shot, and over the last finish.recovery_knots
-              intervals both feet share load (>= finish.min_foot_share) and the capture point
-              p_cap = c + cdot sqrt(z_c / g) stays inside the feet on the floor: the robot can stop
+              intervals both feet share load (>= finish.min_foot_share): the free foot lands and the
+              robot decelerates to rest
               x_0 = x_1 and x_{N-2} = x_{N-1} = x_N: the plan starts and ends at rest (v = a = 0 at
               k = 0 and k = N - 1) on two flat feet within static friction and full-sole CoP margin
 
@@ -324,9 +323,9 @@ class ThrowModel(StanceModel):
 # --------------------------------------------------------------------------- transcription
 class ThrowProblem:
     """Variables, bounds, constraints with their sparse Jacobian, objective and gradient, in
-    cyipopt's problem form. The derivatives are exact (MuJoCo's body, subtree-CoM and mass-matrix
-    Jacobians and quaternion-difference derivatives, through the chain rule) but for one central
-    difference: how the equations of motion change with a knot's own pose (StanceModel.pose_columns)."""
+    cyipopt's problem form. The derivatives are exact (MuJoCo's body and mass-matrix Jacobians and
+    quaternion-difference derivatives, through the chain rule) but for one central difference: how
+    the equations of motion change with a knot's own pose (StanceModel.pose_columns)."""
 
     def __init__(self, model, config):
         self.tm, self.cfg = model, check_config(config)
@@ -345,15 +344,7 @@ class ThrowProblem:
         self.fd = FD_STEP
         N = self.N
         finish = config["finish"]
-        rec = finish["recovery_knots"]
-        self.capture_knots = list(range(N - rec + 1, N + 1)) if rec else []
-        if self.capture_knots:                    # the capture point's support: each outline shrunk
-            self.sup_body, self.sup_local = model.soles.support(config["feet"]["cop_margin_m"]["still"])
-        self.ns = len(self.sup_body) if self.capture_knots else 0
-        self.sup_rows = ([(b, np.nonzero(np.array(self.sup_body) == b)[0]) for b in dict.fromkeys(self.sup_body)]
-                         if self.capture_knots else [])                 # each foot's support vertices
-        self.com_knots = set(range(self.capture_knots[0] - 1, N + 1)) if self.capture_knots else set()   # read by the capture rows
-        self.two_feet_from = N - rec
+        self.two_feet_from = N - finish["recovery_knots"]
         self.min_foot_force = ((finish.get("min_foot_share") or 0.0)
                                * (model.robot_mass / (model.robot_mass + model.shot_mass)))
         lift = config["feet"]["lift_to_move"]
@@ -365,7 +356,7 @@ class ThrowProblem:
         self.flat = [c for c in range(self.nc) if model.points[c % self.per_foot] in FLAT_POINTS]
         self.off, o = {}, 0
         for name, size in (("x", (N + 1) * NX), ("tau", N * BODY), ("f", N * self.nc * 3),
-                           ("lam", self.r * self.nw), ("dur", 3), ("beta", len(self.capture_knots) * self.ns)):
+                           ("lam", self.r * self.nw), ("dur", 3)):
             self.off[name] = o
             o += size
         self.n = o
@@ -406,10 +397,6 @@ class ThrowProblem:
     def idur(self, phase):
         """The duration variable of phase 0 (turn), 1 (strike) or 2 (follow)."""
         return self.off["dur"] + phase
-
-    def ibeta(self, k):
-        """The support-vertex weights of capture knot k."""
-        return self.off["beta"] + (k - self.capture_knots[0]) * self.ns + np.arange(self.ns)
 
     def unpack(self, z):
         N, o = self.N, self.off
@@ -486,10 +473,6 @@ class ThrowProblem:
         self.margin_coef = soles.margin_rows(margin["still"], toe=True)
         self.motion_margin_coef = soles.margin_rows(margin["moving"])
 
-    def supports(self, d):
-        """World positions of the capture support vertices at the kinematics in d."""
-        return np.array([d.xpos[b] + d.xmat[b].reshape(3, 3) @ p for b, p in zip(self.sup_body, self.sup_local)])
-
     def joint_margins(self):
         """Per-joint URDF range margin (rad): limits.joint_margin_rad_by_joint overrides joint_margin_rad."""
         lim = self.cfg["limits"]
@@ -534,8 +517,6 @@ class ThrowProblem:
                 raise ValueError(f"time: the {name}'s {int(np.sum(self.seg == p))} knots at max_step_ms reach only "
                                  f"{self.reach[p]:.3f} s, not past its lowest duration {lo} s: more knots")
             lb[self.idur(p)], ub[self.idur(p)] = lo / self.time_unit, min(hi, self.reach[p]) / self.time_unit
-        for k in self.capture_knots:
-            lb[self.ibeta(k)], ub[self.ibeta(k)] = 0.0, 1.0
         self.lb, self.ub = lb, ub
 
     # ------------------------------------------------------------------- constraint rows
@@ -655,14 +636,6 @@ class ThrowProblem:
             lo, hi = np.r_[lo, target - tolerance], np.r_[hi, target + tolerance]
             pattern += [(nrow, i) for i in range(2 * NX + 1)]
         add("release", r, lo, hi, lc, pattern)
-        for k in self.capture_knots:               # p_cap - sum b s = 0 (2), sum b = 1, b_v z_v <= eps_c
-            lc, pos = self._capture_columns(k)
-            ns = self.ns
-            pattern = [(row, i) for row in range(2) for i in range(pos["b"] + ns)]
-            pattern += [(2, pos["b"] + v) for v in range(ns)]
-            for v, body in enumerate(self.sup_body):
-                pattern += [(3 + v, pos["x"] + i) for i in tm.chain_x(body)] + [(3 + v, pos["b"] + v)]
-            add("capture", k, np.r_[0.0, 0.0, 0.0, np.full(ns, -np.inf)], np.r_[0.0, 0.0, 0.0, np.zeros(ns)], lc, pattern)
         self.cl, self.cu = np.array(self.cl, dtype=float), np.array(self.cu, dtype=float)
         self.m_rows = len(self.cl)
         self.jac_rows, self.jac_cols = np.concatenate(rows), np.concatenate(cols)
@@ -728,21 +701,6 @@ class ThrowProblem:
                 spec += [("lift", c) for c in self.outline]
         return cols, pos, spec
 
-    def _capture_columns(self, k):
-        """Capture knot k: its neighbours' and its own pose (the CoM and its speed), the step
-        variables of the steps around it, and its support-vertex weights."""
-        cols, pos = [], {}
-        for name, kk in (("xp", k - 1), ("x", k), ("xn", k + 1)):
-            if kk <= self.N:
-                pos[name] = len(cols)
-                cols.extend(self.ix(kk))
-        durs = self._dur_ids((k - 1, k) if k < self.N else (k - 1,))
-        pos["dur"], pos["dur_ids"] = list(range(len(cols), len(cols) + len(durs))), durs
-        cols.extend(durs)
-        pos["b"] = len(cols)
-        cols.extend(self.ibeta(k))
-        return np.array(cols), pos
-
     def _release_columns(self):
         """Release state (the knot before the release and the release knot, the strike's duration) first,
         then the follow's duration and the knots whose hand must clear the flying shot."""
@@ -765,8 +723,6 @@ class ThrowProblem:
                         cu[b["start"] + row] = rnd["complementarity"]
                     elif kind == "slip":
                         cu[b["start"] + row] = rnd["slip"]
-            elif b["kind"] == "capture":           # a vertex above the floor carries no weight
-                cu[b["start"] + 3:b["start"] + b["size"]] = rnd["complementarity"]
 
     # -------------------------------------------------------------------- knot dynamics
     def _differences(self, qp, q, qn):
@@ -941,23 +897,16 @@ class ThrowProblem:
 
     # ------------------------------------------------------------------ feet & clearances
     def _kinematic_terms(self, X, want_jac):
-        """Per knot: the sole points P (number of points, 3), the put measures, the clearances, the
-        shot point, the capture support vertices S (capture knots) and the robot's CoM (the knots the
-        capture and final rows read); with want_jac their exact Jacobians with respect to the knot's
-        33 pose coordinates, from MuJoCo's body Jacobians (a clearance moves with its witness points,
-        so the distance query does not repeat), the hand's rotation Rw and its Jacobian Jrw, and the
-        sole points' Jacobians over the velocity coordinates JPv (the equations of motion's rows)."""
+        """Per knot: the sole points P (number of points, 3), the put measures, the clearances and the
+        shot point; with want_jac their exact Jacobians with respect to the knot's 33 pose coordinates,
+        from MuJoCo's body Jacobians (a clearance moves with its witness points, so the distance query
+        does not repeat), the hand's rotation Rw and its Jacobian Jrw, and the sole points' Jacobians
+        over the velocity coordinates JPv (the equations of motion's rows)."""
         tm = self.tm
         terms = []
         for k in range(self.N + 1):
-            com = k in self.com_knots
-            d = tm.fk(X[k], com=com or want_jac)                  # the Jacobians need mj_comPos
+            d = tm.fk(X[k], com=want_jac)                  # the Jacobians need mj_comPos
             entry = {"P": tm.corners(d), "put": np.array(tm.put_measures(d)), "shot": tm.shot_point(d)}
-            support = k in self.capture_knots      # the capture point's support vertices
-            if support:
-                entry["S"] = self.supports(d)
-            if com:
-                entry["com"] = d.subtree_com[tm.pelvis].copy()
             entry["clear"], witness = tm.clearances(d, k < self.r)
             if want_jac:
                 E = tm.euler_rates(X[k])
@@ -971,14 +920,7 @@ class ThrowProblem:
                         Jclear[g] = n @ (tm.point_jacobians(d, bb, pb)[0] - tm.point_jacobians(d, ba, pa)[0])
                 entry.update(JPv=JP, JP=tm.to_pose(JP, E), Jput=tm.to_pose(tm.put_jacobian(d, Jshot), E),
                              Jclear=tm.to_pose(Jclear, E), Jshot=tm.to_pose(Jshot, E), Jrw=tm.to_pose(Jrw, E),
-                             Rw=d.xmat[tm.wrist].reshape(3, 3).copy(), JS=None)
-                if support:
-                    JS = np.concatenate([tm.point_jacobians(d, body, entry["S"][rows]) for body, rows in self.sup_rows])
-                    entry["JS"] = tm.to_pose(JS, E)
-                if com:
-                    jac = np.zeros((3, tm.m.nv))
-                    mujoco.mj_jacSubtreeCom(tm.m, d, jac, tm.pelvis)
-                    entry["Jcom"] = tm.to_pose(jac[:, tm.dofs], E)
+                             Rw=d.xmat[tm.wrist].reshape(3, 3).copy())
             terms.append(entry)
         return terms
 
@@ -1157,52 +1099,6 @@ class ThrowProblem:
         X, _, _, _, dur = self.unpack(z)
         return X, dur
 
-    def _cdot_span(self, k, dur):
-        """The time over which capture knot k's CoM velocity is differenced (from the knot before to
-        the knot after it, or the last step at the end), and its coefficients on the durations."""
-        coef = self.C[k - 1] + self.C[k] if k < self.N else self.C[k - 1]
-        return float(coef @ dur), coef
-
-    def capture_point(self, k, KT, dur):
-        """(p_cap, t_c, cdot) at capture knot k: the capture point p_cap = c + cdot t_c over the floor,
-        t_c = sqrt(z_c / g), with the CoM velocity cdot by central differences (backward at the last
-        knot). KT: _kinematic_terms (the CoM of knots k - 1 .. k + 1)."""
-        c = KT[k]["com"]
-        span, _ = self._cdot_span(k, dur)
-        cdot = (KT[k + 1]["com"] - KT[k - 1]["com"]) / span if k < self.N else (c - KT[k - 1]["com"]) / span
-        t_c = math.sqrt(c[2] / self.tm.g)
-        return c[:2] + cdot[:2] * t_c, t_c, cdot
-
-    def _capture_block(self, k, dur, z, KT, want_jac):
-        """Capture knot k: p_cap - sum_v b_v s_v (2 rows, = 0), sum_v b_v - 1 (= 0) and b_v z_v (<= eps_c):
-        the capture point is a weighted mean of support vertices that are on the floor."""
-        tm = self.tm
-        p_cap, t_c, cdot = self.capture_point(k, KT, dur)
-        S, b = KT[k]["S"], z[self.ibeta(k)]
-        values = np.r_[p_cap - b @ S[:, :2], b.sum() - 1.0, b * S[:, 2]]
-        if not want_jac:
-            return values, None
-        _, pos = self._capture_columns(k)
-        jac = np.zeros((len(values), pos["b"] + self.ns))
-        c, Jc = KT[k]["com"], KT[k]["Jcom"]
-        span, coef = self._cdot_span(k, dur)
-        jac[:2, pos["x"]:pos["x"] + NX] = Jc[:2] + np.outer(cdot[:2], Jc[2]) * 0.5 / math.sqrt(c[2] * tm.g)
-        if k < self.N:
-            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
-            jac[:2, pos["xn"]:pos["xn"] + NX] = KT[k + 1]["Jcom"][:2] * t_c / span
-        else:
-            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
-            jac[:2, pos["x"]:pos["x"] + NX] += Jc[:2] * t_c / span
-        jac[:2, pos["x"]:pos["x"] + NX] -= np.einsum("v,vjn->jn", b, KT[k]["JS"][:, :2])
-        for p, dur_id in zip(pos["dur"], pos["dur_ids"]):
-            jac[:2, p] = -cdot[:2] * t_c / span * coef[dur_id - self.off["dur"]] * self.time_unit
-        jac[:2, pos["b"]:] = -S[:, :2].T
-        jac[2, pos["b"]:] = 1.0
-        for v in range(self.ns):
-            jac[3 + v, pos["x"]:pos["x"] + NX] = b[v] * KT[k]["JS"][v, 2]
-            jac[3 + v, pos["b"] + v] = S[v, 2]
-        return values, jac
-
     def _vel_block(self, X, dur, k, want_jac):
         tm = self.tm
         dtl, dtr, cl, cr = self.knot_dt(k, dur)
@@ -1258,10 +1154,8 @@ class ThrowProblem:
                 val, jac = X[k] - X[k - 1], (np.c_[-np.eye(NX), np.eye(NX)] if want_jac else None)
             elif kind == "release":
                 val, jac = self._release_block(X, dur, KT, want_jac)
-            elif kind == "put":
-                val, jac = self._put_block(KT, k, want_jac)
             else:
-                val, jac = self._capture_block(k, dur, z, KT, want_jac)
+                val, jac = self._put_block(KT, k, want_jac)
             g[b["start"]:b["start"] + b["size"]] = val
             if want_jac:
                 jv.append(jac[b["pr"], b["pc"]])
@@ -1430,7 +1324,6 @@ def initial_guess(problem, durations=None):
     P = [tm.corners(tm.fk(x)) for x in X]
     for k in range(N):
         _fit_forces(problem, X, T, F, L, dur, P, k)
-    _fit_capture(problem, z)
     lb, ub = problem.lb, problem.ub
     return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
 
@@ -1463,7 +1356,6 @@ def guess_from_plan(problem, run_dir):
     P = [tm.corners(tm.fk(x)) for x in X]
     for k in (0, problem.N - 1):
         _fit_forces(problem, X, T, F, L, dur, P, k)
-    _fit_capture(problem, z)
     lb, ub = problem.lb, problem.ub
     return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
 
@@ -1501,24 +1393,6 @@ def _fit_forces(problem, X, T, F, L, dur, P, k):
         f[:] = forces / tm.weight
     term, _ = tm.contact_terms(f, lam)
     tau[:] = np.clip((base + term)[6:] / tm.tau_max, -problem.tau_frac, problem.tau_frac)
-
-
-def _fit_capture(problem, z):
-    """The support-vertex weights of each capture knot: the capture point as the nearest weighted
-    mean (least squares, weights in [0, 1] summing to one) of the vertices near the floor."""
-    if not problem.capture_knots:
-        return
-    X, dur = problem._x_dur(z)
-    KT = problem._kinematic_terms(X, False)
-    for k in problem.capture_knots:
-        p_cap = problem.capture_point(k, KT, dur)[0]
-        S = KT[k]["S"]
-        near = np.nonzero(S[:, 2] < problem.cfg["initial_guess"]["touch_height_m"])[0]
-        near = near if len(near) else np.arange(problem.ns)
-        A = np.vstack([S[near, :2].T, np.ones(len(near))])
-        b = np.zeros(problem.ns)
-        b[near] = lsq_linear(A, np.r_[p_cap, 1.0], bounds=(0.0, 1.0)).x
-        z[problem.ibeta(k)] = b
 
 
 # ---------------------------------------------------------------------------------- solving

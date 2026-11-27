@@ -176,10 +176,9 @@ finish:
   # velocity and acceleration are zero at k = 0 and k = N - 1, where the collocated equations of
   # motion directly enforce static equilibrium within feet.still_friction and feet.cop_margin_m.still.
   # Over the last recovery_knots intervals of the follow-through (once the swing foot lands) each
-  # foot carries at least min_foot_share of the robot's weight (bounding the static end split to
-  # [min_foot_share, 1 - min_foot_share]) and the capture point [p_cap = c + cdot sqrt(z_c / g)]
-  # stays inside the support polygon shrunk by feet.cop_margin_m.still.
-  recovery_knots: 24               # [N_rec] last follow steps with two-foot load share and capture balance (0: off)
+  # foot carries at least min_foot_share of the robot's weight, bounding the static end split at
+  # k = N - 1 to [min_foot_share, 1 - min_foot_share].
+  recovery_knots: 24               # [N_rec] last follow steps with two-foot load share (0: off)
   min_foot_share: 0.30             # [kappa_2f] minimum share of the robot's weight on each foot then
 
 objective:

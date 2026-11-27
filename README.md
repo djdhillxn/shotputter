@@ -266,7 +266,7 @@ subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]  
             URDF joint speeds, joint ranges, self-collision
             put from the shoulder (the shot starts at the neck, never drops below it, never goes
             behind the shoulders), feet inside the circle, landing inside the sector
-            after the release both feet share load and the capture point stays inside the feet;
+            after the release both feet share load over the recovery window;
             the throw starts (x_0 = x_1) and ends (x_{N-2} = x_{N-1} = x_N) at rest on two flat feet
 ```
 
