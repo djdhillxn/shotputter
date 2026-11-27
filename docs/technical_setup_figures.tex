@@ -1,0 +1,134 @@
+% =================================================================================================
+%  The three figures of the Technical setup slide            (final_paper/lightning_presentation.tex)
+% =================================================================================================
+%
+%  (1) Hand: the shot in its cradle (side view in the palm frame), (2) Foot: the floor force at a sole
+%  point (side view, the foot on its tip), (3) Sole: its 7 points and where the centre of pressure
+%  may be. TikZ, drawn for the deck on 2026-11-27 and moved here, unchanged, the same day; then the
+%  titles took the theme's reds (the label before the colon dark, the words after it lighter).
+%
+%  The deck reads this same file: \input{../docs/technical_setup_figures} on that slide, through the
+%  standalone package, which skips this preamble there. So a change here changes the slide.
+%
+%  Build the figure alone (with the deck's class, size and colours, so it looks as on the slide),
+%  from shotputter/docs:
+%      pdflatex technical_setup_figures.tex
+%      pdfcrop technical_setup_figures.pdf technical_setup_figures.pdf
+%
+%  Where the shapes and numbers come from:
+%    hand  the cradle's walls i as measured from the start keyframe's physical hold
+%          (docs/latest_put/cradle.json, wrist frame): the palm pushes along its normal y_w (42 N in
+%          the settled hold), the middle, ring and little fingers wrap the far side and push back
+%          toward the wrist (caps 8.2, 7.9, 8.6 N), the thumb pushes sideways, along -z_w (cap
+%          15.5 N), so it is drawn as a push into the page.
+%    foot  a foot on its tip: the friction cone's half-angle is atan(mu) = 38.7 deg for mu = 0.8.
+%    sole  the outline and its 7 points are the model's (src/stance.py, Soles), at 1 cm per 60 mm.
+% =================================================================================================
+\documentclass[beamer,10pt,aspectratio=169]{standalone}   % the deck's class, font size and shape
+\usecolortheme{beaver}                                     % the deck's colours
+\colorlet{titlered}{darkred!80!black}   % as the deck defines them (2026-11-27): the label before a
+\colorlet{titletint}{darkred!75}        % title's colon, and the lighter words after it
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,patterns,calc}     % as the deck loads them
+\begin{document}
+\begin{standaloneframe}%
+% Figures of the technical setup (2026-11-27): black and white, labels in \scriptsize.
+\begin{tikzpicture}[>=Stealth, line join=round,
+  figlabel/.style={font=\scriptsize, inner sep=1pt},
+  figtitle/.style={font=\scriptsize\bfseries, inner sep=1pt},
+  force/.style={-{Stealth[length=4pt,width=3.4pt]}, line width=1.1pt},
+  thinarrow/.style={-{Stealth[length=3pt,width=2.6pt]}, line width=0.5pt},
+  part/.style={draw=black, line width=0.5pt, line join=round}]
+% The right sole in its foot frame (x forward, y left) at 1 cm per 60 mm: the outline of the foot
+% mesh's lowest vertices (255 mm long, 81 mm wide, tapering to a 44 mm front edge), as src/stance.py
+% (Soles) computes it from the MuJoCo model.
+\def\soleoutline{(-1.392,-0.548) -- (-1.375,-0.612) -- (-1.328,-0.658) -- (-1.265,-0.675)
+  -- (2.192,-0.675) -- (2.246,-0.663) -- (2.833,-0.389) -- (2.855,-0.366) -- (2.858,-0.350)
+  -- (2.858,0.350) -- (2.855,0.366) -- (2.833,0.389) -- (2.246,0.663) -- (2.192,0.675)
+  -- (-1.265,0.675) -- (-1.328,0.658) -- (-1.375,0.612) -- (-1.392,0.548) -- cycle}
+% Titles (2026-11-27, second pass, at the user's request): the label before the colon in beaver's
+% dark red (titlered), the words after it in a lighter tint (titletint); before, both were black.
+% ---- (1) the hand: the shot in its cradle, side view in the palm frame ----
+\node[figtitle, anchor=west] at (0,6.15) {\textcolor{titlered}{Hand:} \textcolor{titletint}{the shot in its cradle}};
+\begin{scope}[shift={(0.55,3.45)}, scale=0.9]
+  \coordinate (S) at (2.0,1.42);
+  \draw[part, fill=black!12] (-0.55,0.40) -- (0.30,0.40) -- (0.30,0.66) -- (-0.55,0.66);
+  \draw[part, fill=black!25, rounded corners=1.5pt] (0.30,0.36) rectangle (2.78,0.66);
+  \draw[part, fill=black!25]
+     (2.60,0.36) .. controls (3.30,0.42) and (3.42,1.20) .. (3.24,1.78)
+     .. controls (3.12,2.16) and (2.84,2.30) .. (2.62,2.22)
+     -- (2.68,2.04) .. controls (2.86,2.02) and (2.98,1.62) .. (2.83,1.30)
+     .. controls (2.78,1.02) and (2.70,0.80) .. (2.58,0.66) -- cycle;
+  \draw[part, fill=black!4] (S) circle (0.76);
+  \fill (S) circle (1.2pt) node[left=1pt, figlabel] {$\mathbf s$};
+  \coordinate (Cp) at ($(S)+(-0.15,-0.745)$);
+  \coordinate (Cf) at ($(S)+(0.74,-0.15)$);
+  \fill (Cp) circle (1.3pt);  \fill (Cf) circle (1.3pt);
+  \draw[force] (Cp) -- ++(0.09,0.46);
+  \draw[force] (Cf) -- ++(-0.46,0.10);
+  \node[figlabel, anchor=south] at ($(Cf)+(-0.22,0.14)$) {$\lambda_i\mathbf n_i$};
+  \coordinate (T) at ($(S)+(-0.30,0.40)$);
+  \draw[line width=0.5pt, fill=white] (T) circle (0.10);
+  \draw[line width=0.5pt] ($(T)+(-0.07,-0.07)$) -- ($(T)+(0.07,0.07)$) ($(T)+(-0.07,0.07)$) -- ($(T)+(0.07,-0.07)$);
+  \node[figlabel, anchor=east] at ($(T)+(-0.12,0.02)$) {thumb};
+  \node[figlabel, below] at (1.55,0.36) {palm};
+  \node[figlabel, anchor=west] at (3.33,1.05) {3 fingers};
+  \draw[thinarrow] (-0.35,1.05) -- ++(0.45,0) node[above=-0.5pt, figlabel] {$x_w$};
+  \draw[thinarrow] (-0.35,1.05) -- ++(0,0.45) node[left=-0.5pt, figlabel] {$y_w$};
+  \node[figlabel, anchor=north] at (-0.35,1.02) {$\mathbf R_w$};
+  \draw[thinarrow] (3.62,2.40) -- ++(0,-0.42) node[midway, right=0pt, figlabel] {$\mathbf g$};
+\end{scope}
+\node[figlabel, anchor=north west, text width=4.15cm, align=left] at (0,3.40)
+  {Walls $i$ (palm, thumb, 3 fingers) only push, along $\mathbf n_i$:\\[1pt]
+   $\mathbf F=\mathbf R_w\sum_i\lambda_i\mathbf n_i,\quad 0\le\lambda_i\le\lambda^{\max}_i$};
+% ---- (2) the foot, side view, on its tip ----
+\node[figtitle, anchor=west] at (4.55,6.15) {\textcolor{titlered}{Foot:} \textcolor{titletint}{floor force at sole point $c$}};
+\begin{scope}[shift={(8.15,4.05)}]
+  \fill[pattern=north east lines, pattern color=black!45] (-3.55,-0.14) rectangle (0.55,0);
+  \draw[line width=0.6pt] (-3.55,0) -- (0.55,0);
+  \begin{scope}[rotate=-16, scale=0.9]
+    \draw[part, fill=black!22, rounded corners=2pt] (0,0) -- (-3.32,0) -- (-3.32,0.30) -- (-2.70,0.62) -- (-1.55,0.62)
+          -- (-0.45,0.34) -- (0,0.12) -- cycle;
+    \coordinate (A) at (-2.29,0.62);
+    \coordinate (H) at (-3.32,0);
+  \end{scope}
+  \draw[part, fill=black!12] ($(A)+(-0.15,0)$) rectangle ($(A)+(0.15,0.95)$);
+  \draw[part, fill=white] (A) circle (0.085);
+  \fill (0,0) circle (1.5pt);
+  \fill (H) circle (1.5pt);
+  \draw[densely dashed, line width=0.5pt] (0,0) -- (51.3:1.05) (0,0) -- (128.7:1.05);
+  \draw[force] (0,0) -- (106:0.95) coordinate (F);
+  \node[figlabel, anchor=south east] at (F) {$\mathbf f_c$};
+  \node[figlabel, anchor=south west] at (51.3:1.05) {$\mu$};
+  \draw[thinarrow, <->] ($(H)+(-0.12,0)$) -- ($(H)+(-0.12,-0.824)$);
+  \node[figlabel, anchor=east] at ($(H)+(-0.14,-0.42)$) {$P^z_c$};
+  \draw[line width=0.5pt, fill=white] ($(H)+(-0.55,0.25)$) circle (1.5pt);
+  \draw[thinarrow] ($(H)+(-0.49,0.25)$) -- ($(H)+(-0.06,0.25)$);
+  \node[figlabel, anchor=south] at ($(H)+(-0.30,0.27)$) {$\Delta\mathbf P^{xy}_c$};
+\end{scope}
+\node[figlabel, anchor=north west, text width=4.0cm, align=left] at (4.55,3.40)
+  {$\mathbf f_c$ inside the friction cone, only on the floor ($f^z_cP^z_c\approx0$); a loaded point cannot slide};
+% ---- (3) the sole: its 7 points and the CoP region ----
+\node[figtitle, anchor=west] at (0,1.95) {\textcolor{titlered}{Sole:} \textcolor{titletint}{7 points per foot}};
+\node[figlabel, anchor=north west, text width=2.75cm, align=left] at (0,1.70)
+  {the centre of pressure stays $\delta_m$ inside the sole, but for the front edge (a foot may stand on its tip)};
+\begin{scope}[shift={(4.55,0.95)}, scale=0.88]
+  \draw[part, fill=black!5] \soleoutline;
+  \draw[densely dashed, line width=0.5pt] (2.858,0.27) -- (2.165,0.508) -- (-1.225,0.508) -- (-1.225,-0.508)
+        -- (2.165,-0.508) -- (2.858,-0.27);
+  \foreach \p in {(2.858,0.380),(2.858,-0.380),(2.858,0),(2.220,0.672),(2.220,-0.672),(-1.298,0.671),(-1.298,-0.671)}
+    \fill \p circle (1.5pt);
+  \node[figlabel, right] at (2.858,0.40) {$\texttt{tip}{+}y$};
+  \node[figlabel, right] at (2.858,0) {$\texttt{tip}$};
+  \node[figlabel, right] at (2.858,-0.40) {$\texttt{tip}{-}y$};
+  \node[figlabel, above] at (2.22,0.672) {$\texttt{toe}{\pm}y$};
+  \node[figlabel, above] at (-1.298,0.671) {$\texttt{heel}{\pm}y$};
+  \draw[line width=0.5pt] (0.75,0.10) circle (2.4pt); \fill (0.75,0.10) circle (0.9pt);
+  \node[figlabel, right=1.5pt] at (0.75,0.10) {CoP};
+  \draw[thinarrow, <->] (0.0,0.675) -- (0.0,0.508);
+  \node[figlabel, right] at (0.02,0.60) {$\delta_m$};
+\end{scope}
+\end{tikzpicture}%
+\end{standaloneframe}
+\end{document}
