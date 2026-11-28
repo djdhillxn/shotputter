@@ -54,7 +54,7 @@ from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import ballistic_flight
 from .stance import SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, solve_stance
-from .traj_opt import keyframe_files, load_run, scene_path
+from .traj_opt import keyframe_files, load_run, load_scene
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
 
 BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
@@ -240,7 +240,7 @@ class PlanFollower:
                                 else playback_settings(self.plan_config, run_dir / "config.yaml"))
         plan = np.load(run_dir / "plan.npz")
         self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
-        self.model = mujoco.MjModel.from_xml_path(scene_path(self.plan_config))
+        self.model = load_scene(self.plan_config)
         self.data = mujoco.MjData(self.model)
         self.ctrl = WholeBodyShotPutController(self.model, self.data)
         kin = self.kin = self.ctrl.kinematics
@@ -768,7 +768,7 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
     plan = np.load(run_dir / "plan.npz")
     plan_config, cradle = load_run(run_dir)
     pics = (config or playback_settings(plan_config, run_dir / "config.yaml"))["pictures"]
-    model = mujoco.MjModel.from_xml_path(scene_path(plan_config))
+    model = load_scene(plan_config)
     data = mujoco.MjData(model)
     kin_shot = model.jnt_qposadr[model.joint("shot_free_joint").id]
     wrist = model.body("right_wrist_yaw_link").id
@@ -835,7 +835,7 @@ def view(run_dir, config=None):
     if not (run_dir / "rollout.npz").exists():
         play(run_dir, config, pictures=False)
     roll = np.load(run_dir / "rollout.npz")
-    model = mujoco.MjModel.from_xml_path(scene_path(load_run(run_dir)[0]))
+    model = load_scene(load_run(run_dir)[0])
     data = mujoco.MjData(model)
     frames, times = roll["qpos"], roll["times"]
     landing = None                                # a rollout made before the landing mark has none
@@ -871,7 +871,7 @@ class PlanMoments:
         self.run_dir = Path(run_dir)
         self.plan = np.load(self.run_dir / "plan.npz")
         self.config, _ = load_run(self.run_dir)
-        self.model = mujoco.MjModel.from_xml_path(scene_path(self.config))
+        self.model = load_scene(self.config)
         self.data = mujoco.MjData(self.model)
         self.kin = H1Kinematics(self.model, self.data)
         self.soles = Soles(self.model, self.kin, self.config["feet"]["points"])

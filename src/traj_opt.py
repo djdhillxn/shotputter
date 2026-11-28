@@ -78,6 +78,7 @@ measured cradle). The physics playback and the pose-file export of a run are in 
 """
 
 import argparse
+import heapq
 import json
 import math
 import os
@@ -93,7 +94,7 @@ from scipy.spatial import ConvexHull, QhullError
 from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
-from .shot import ballistic_flight
+from .shot import SHOT_RULES, ballistic_flight
 from .stance import BODY, FLAT_POINTS, NX, StanceModel, static_forces
 from .utils import azimuth_deg, descends, elevation_deg, skew
 
@@ -111,6 +112,10 @@ FD_STEP = 1e-6                                                   # central diffe
 # point, a point that does not slide): without a slope IPOPT needs huge multipliers to hold such a row.
 CONE_SMOOTHING = 1e-3                                            # weights (0.7 N): |f_xy| at f -> 0 in the friction rows
 SLIP_SMOOTHING_M = 1e-5                                          # m: the sliding distance at 0 in the no-slip rows
+# rounds[].slip is in weight x m since 2026-11-27; the weight x m^2 values before (1e-6 to 1e-8) are
+# below this, and a config with one is refused rather than read 10,000 times too tight
+SLIP_FLOOR = 1e-5
+KEEP_BEST = 20                                                   # the last round's best feasible iterates solve() keeps
 # Everything else (knots, bounds, margins, weights, rounds, solver options, files) is in
 # configs/trajopt/optimization.yaml.
 
@@ -195,11 +200,44 @@ def check_config(config):
     if lift is not None and (set(lift) != {"slide_m", "per_height"} or not all(number(v) for v in lift.values())
                              or lift["slide_m"] <= 0 or lift["per_height"] < 0):
         raise ValueError(f"feet.lift_to_move: null (off) or {{slide_m > 0, per_height >= 0}}, not {lift!r}")
+    for i, rnd in enumerate(config["rounds"]):
+        slip = rnd.get("slip")
+        if not (number(slip) and slip >= SLIP_FLOOR):
+            raise ValueError(f"rounds[{i}].slip is the load at both ends of a step times its sliding distance, in "
+                             f"weight x m (a point carrying the full weight at both knots slides at most slip / 2 m a "
+                             f"step), at least {SLIP_FLOOR:g}: not {slip!r}. Before 2026-11-27 it was in weight x m^2, "
+                             f"and the 1e-6, 1e-7, 1e-8 of then are about 1e-3, 3e-4, 1e-4 now")
+    mass, diameter = config["robot"]["shot_mass_kg"], config["robot"]["shot_diameter_m"]
+    rule = next((m for m in SHOT_RULES if number(mass) and math.isclose(mass, m)), None)
+    if rule is None or not (number(diameter) and SHOT_RULES[rule][0] - 1e-9 <= diameter <= SHOT_RULES[rule][1] + 1e-9):
+        raise ValueError(f"robot.shot_mass_kg and shot_diameter_m: a competition shot, the mass in kg and the "
+                         f"diameter in m one of {', '.join(f'{m} kg with {lo}-{hi} m' for m, (lo, hi) in SHOT_RULES.items())}"
+                         f" (World Athletics), not {mass!r} kg and {diameter!r} m")
     return config
 
 
 def scene_path(config):
     return str(repo_path(config["robot"]["scene"]))
+
+
+def load_scene(config):
+    """The MuJoCo model of the arena (robot.scene) with the shot robot.shot_mass_kg and
+    robot.shot_diameter_m make: the scene's own is the men's 7.26 kg, 110 mm shot; the women's is 4.0
+    kg and 95-110 mm (World Athletics, shot.SHOT_RULES). Its inertia follows, a uniform sphere's
+    (2/5 m r^2, as the scene's). A run config from before 2026-11-27 has neither key: the scene's."""
+    path = scene_path(config)
+    model = mujoco.MjModel.from_xml_path(path)
+    shot, geom = model.body("shot_ball").id, model.geom("shot_geom").id
+    mass = float(config["robot"].get("shot_mass_kg") or model.body_mass[shot])
+    radius = 0.5 * float(config["robot"].get("shot_diameter_m") or 2.0 * model.geom_size[geom, 0])
+    if np.isclose(mass, model.body_mass[shot], rtol=0, atol=1e-12) and np.isclose(radius, model.geom_size[geom, 0], rtol=0, atol=1e-12):
+        return model                              # the scene's own shot
+    spec = mujoco.MjSpec.from_file(path)
+    body = spec.body("shot_ball")
+    body.mass = mass
+    body.inertia = [0.4 * mass * radius ** 2] * 3
+    spec.geom("shot_geom").size = [radius, 0.0, 0.0]
+    return spec.compile()
 
 
 def keyframe_files(config):
@@ -226,7 +264,7 @@ def measure_cradle(config=None):
     config = config or default_config()
     settle_s = config["hand"]["settle_s"]
     strength_fraction = config["hand"]["finger_strength_fraction"]
-    model = mujoco.MjModel.from_xml_path(scene_path(config))
+    model = load_scene(config)
     data = mujoco.MjData(model)
     ctrl = WholeBodyShotPutController(model, data)
     params = ThrowTrajectoryParams.from_config(keyframe_files(config)[0])
@@ -289,7 +327,7 @@ class ThrowModel(StanceModel):
 
     def __init__(self, cradle, config, keyframe_qpos=None):
         self.config = config
-        self.sim = mujoco.MjModel.from_xml_path(scene_path(config))   # full physics, for rollouts
+        self.sim = load_scene(config)   # full physics, for rollouts
         super().__init__(self.sim, config["feet"]["points"], center=cradle["center_in_wrist_m"],
                          clearance=config["clearance"])
         m, kin = self.m, self.kin
@@ -1585,16 +1623,20 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     distance, objective, infeasibility), if given, is called at every IPOPT iteration with the
     current iterate's distance past the rim; rounds count from 1 (the progress bars of optimize).
 
-    IPOPT returns its last iterate, and a round that ends at its max_iter can leave that one worse
-    than, or less feasible than, one it passed. So the last round returns the best iterate it met:
-    the lowest objective among those within solver.ipopt.constr_viol_tol of every constraint and
-    bound (unscaled; restoration iterations do not count), when it beats IPOPT's final point or that
-    point is not feasible. Each round's history says which iteration it returned (best_iteration)
-    and the dual infeasibility IPOPT ended the round with (final_dual_infeasibility)."""
+    IPOPT returns its last iterate, and a round that ends at its max_iter can leave that one shorter
+    than, or less feasible than, one it passed. So the last round returns the best plan it met
+    (_pick): among its iterates within solver.ipopt.constr_viol_tol of every constraint and bound
+    (unscaled; restoration iterations do not count) and its final point, the one that throws
+    farthest (objective.kind max_distance; for target_distance, the lowest objective), preferring
+    one the between-knots check trusts. Each round's history says which iteration it returned
+    (best_iteration), why (chosen) and the dual infeasibility IPOPT ended it with
+    (final_dual_infeasibility)."""
     import cyipopt
     rounds = rounds or problem.cfg["rounds"]
     options = problem.cfg["solver"]
     feasible = float(options["ipopt"].get("constr_viol_tol", 1e-4))
+    score = ((lambda x: problem.release(*problem._x_dur(x))["distance"]) if problem.kind == "max_distance"
+             else (lambda x: -problem.objective(x)))           # larger is better
     say = say or (lambda text: None)
     z, mult, info = z0.copy(), None, None
     history = []
@@ -1611,18 +1653,18 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
         if mult is not None:                         # start from the previous round's solution
             for key, value in options["warm_start"].items():
                 nlp.add_option(key, value)
-        best = {"objective": math.inf, "z": None, "iteration": None}
+        kept = []                                    # the last round's KEEP_BEST best feasible iterates
 
-        def watch(alg_mod, iteration, objective, infeasibility, nlp=nlp, number=i + 1, best=best, last=last):
+        def watch(alg_mod, iteration, objective, infeasibility, nlp=nlp, number=i + 1, kept=kept, last=last):
             x = None
-            if last and alg_mod == 0:                # the last round, not in restoration: is it the best so far?
+            if last and alg_mod == 0:                # the last round, not in restoration: one to keep?
                 worst = max(float(np.max(v, initial=0.0)) for key, v in nlp.get_current_violations(scaled=False).items()
                             if key in ("g_violation", "x_L_violation", "x_U_violation"))
                 if worst <= feasible:
                     x = np.array(nlp.get_current_iterate(scaled=False)["x"], dtype=float)
-                    value = problem.objective(x)
-                    if value < best["objective"]:
-                        best.update(objective=value, z=x.copy(), iteration=iteration)
+                    heapq.heappush(kept, (score(x), iteration, x.copy()))       # a min-heap: drop the worst
+                    if len(kept) > KEEP_BEST:
+                        heapq.heappop(kept)
             if step is not None:
                 if x is None:
                     x = nlp.get_current_iterate(scaled=False)["x"]
@@ -1637,21 +1679,41 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
         else:
             z, info = nlp.solve(z, lagrange=mult[0], zl=mult[1], zu=mult[2])
         mult = (info["mult_g"], info["mult_x_L"], info["mult_x_U"])
-        iterations, returned = problem.iterations, problem.iterations
-        if best["z"] is not None and (problem.worst_violation(z) > feasible or best["objective"] < problem.objective(z)):
-            z, returned = best["z"], best["iteration"]
+        iterations = problem.iterations
+        returned, chosen = iterations, "final point"
+        if last:
+            z, returned, chosen = _pick(problem, z, iterations, kept, feasible, score)
         terms = problem.objective_terms(z)
         history.append({"round": i + 1, "status": int(info["status"]),
                         "message": info["status_msg"].decode() if isinstance(info["status_msg"], bytes) else str(info["status_msg"]),
-                        "iterations": iterations, "best_iteration": returned,
+                        "iterations": iterations, "best_iteration": returned, "chosen": chosen,
                         "final_dual_infeasibility": (float(f"{problem.log[-1][3]:.3g}") if len(problem.log) > logged else None),
                         "seconds": round(time.time() - start, 1),
                         "distance_m": round(terms["distance"], 4), "objective": round(terms["total"], 5)})
-        kept = "" if returned == iterations else f", returned its best iterate, iteration {returned}"
+        which = "" if returned == iterations else f", returned iteration {returned}: {chosen}"
         say(f"round {i + 1}: {history[-1]['message']}  distance {terms['distance']:.3f} m  "
-            f"({iterations} iterations{kept}, {history[-1]['seconds']} s)")
+            f"({iterations} iterations{which}, {history[-1]['seconds']} s)")
     problem.on_iteration = None
     return z, info, history
+
+
+def _pick(problem, z_final, final_iteration, kept, feasible, score):
+    """The last round's result (solve): of its kept feasible iterates and its final point (if
+    feasible), the best scoring (score: the distance for max_distance, minus the objective for
+    target_distance) that the between-knots check trusts (timing; of the plans it did not trust, most
+    lost the shot in physics); none trusted, the best scoring; nothing feasible, the final point.
+    Returns (z, its iteration, why it was chosen)."""
+    pool = list(kept)
+    if problem.worst_violation(z_final) <= feasible:
+        pool.append((score(z_final), final_iteration, z_final))
+    if not pool:
+        return z_final, final_iteration, "final point, no feasible iterate"
+    pool.sort(key=lambda c: (-c[0], -c[1]))          # best first; of two alike, the later
+    what = "largest distance" if problem.kind == "max_distance" else "lowest objective"
+    for value, iteration, z in pool:
+        if timing(problem, z)[1]["trusted"]:
+            return z, iteration, f"{what}, trusted between knots"
+    return pool[0][2], pool[0][1], f"{what}, none trusted between knots"
 
 
 def timing(problem, z):
@@ -1903,7 +1965,7 @@ def optimize(out_dir, starts=None, config=None, workers=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     print("Measuring the shot cradle from the start keyframe's hold...", flush=True)
     cradle = measure_cradle(config)
-    sim = mujoco.MjModel.from_xml_path(scene_path(config))
+    sim = load_scene(config)
     keyframe_qpos = [q.tolist() for q in keyframe_poses(sim, keyframe_files(config))]
     starts = starts or [dict(config["initial_guess"]["starts"][0])]
     jobs = [(i, s, config, cradle, keyframe_qpos, str(out_dir)) for i, s in enumerate(starts)]
@@ -1917,10 +1979,11 @@ def optimize(out_dir, starts=None, config=None, workers=None):
         _progress_bars(queue, futures, config["rounds"], show_objective=objective["kind"] != "max_distance"
                        or objective["time_weight"] > 0)
         results = [f.result() for f in futures]
-    def score(item):                 # feasible and trusted between knots first; then the lowest objective
-        s = item[1]
+    def score(item):                 # feasible and trusted between knots first; then the farthest throw
+        s = item[1]                  # (for a target distance, the lowest objective)
         ok = max(s["violations"].values()) < config["selection"]["max_violation"] and s["between_knots"]["trusted"]
-        return (ok, -s["objective"]["total"])
+        return (ok, s["landing"]["distance_past_rim_m"] if config["objective"]["kind"] == "max_distance"
+                else -s["objective"]["total"])
     best = max(results, key=score)
     (out_dir / "best.json").write_text(json.dumps({"best_start": best[0], "results": {
         i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "release_s": s["timing"]["release_s"],

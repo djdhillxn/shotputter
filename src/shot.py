@@ -16,8 +16,9 @@ landing when the shot's bottom touches the floor, z(t_flight) = r_shot:
   t_flight = (vz + sqrt(vz^2 + 2 * g * (z0 - r_shot))) / g
   land_xy  = [x0 + vx * t_flight, y0 + vy * t_flight]
 
-The shot's mass and radius, and gravity, come from the scene (assets/h1_2_shotput_scene.xml); the
-rules below only check them.
+The shot's mass and radius, and gravity, come from the scene (assets/h1_2_shotput_scene.xml, or as
+the trajectory optimization's robot.shot_mass_kg and shot_diameter_m set them); the rules below only
+check them.
 """
 
 import math
@@ -27,9 +28,9 @@ import numpy as np
 
 from .utils import descends
 
-# World Athletics rules for the men's shot put
-SHOT_MASS_KG = 7.26                  # the shot's mass
-SHOT_DIAMETER_M = (0.110, 0.130)     # allowed diameter of the 7.26 kg shot
+# World Athletics rules for the shot put: each implement's mass (kg) and its allowed diameter (m)
+SHOT_RULES = {7.26: (0.110, 0.130),      # the men's shot (the scene's: 110 mm)
+              4.0: (0.095, 0.110)}       # the women's shot
 
 
 # ---------------------------------------------------------------------------- contact
@@ -73,12 +74,14 @@ class ShotContact:
     def validate_model(self):
         m, shot = self.model, self.geom_id
         max_step = self.settings["max_physics_timestep_s"]
-        if not np.isclose(self.mass_kg, SHOT_MASS_KG):
-            raise ValueError(f"The shot must have mass {SHOT_MASS_KG} kg")
-        low, high = SHOT_DIAMETER_M
+        rule = next((mass for mass in SHOT_RULES if np.isclose(self.mass_kg, mass)), None)
+        if rule is None:
+            raise ValueError(f"The shot must have one of the competition masses {sorted(SHOT_RULES)} kg, "
+                             f"not {self.mass_kg} kg")
+        low, high = SHOT_RULES[rule]
         if not 0.5 * low - 1e-9 <= self.radius_m <= 0.5 * high + 1e-9:
-            raise ValueError(f"The {SHOT_MASS_KG} kg outdoor shot must have diameter "
-                             f"{1000 * low:.0f}–{1000 * high:.0f} mm")
+            raise ValueError(f"The {rule} kg outdoor shot must have diameter "
+                             f"{1000 * low:.0f}–{1000 * high:.0f} mm, not {2000 * self.radius_m:.0f} mm")
         if m.opt.timestep > max_step + 1e-12:
             raise ValueError(f"Shot contact requires a physics timestep of at most {max_step} s")
         disabled = int(m.opt.disableflags)
@@ -130,6 +133,21 @@ class ShotContact:
                     and hand_gap <= float(m.geom_margin[self.geom_id]) + 1e-7
                     and np.linalg.norm(local - target) <= place["max_offset_m"])
 
+        def lowered(local):
+            """local moved straight at the nearest hand surface until the shot is clearance from it:
+            a shot smaller than the one the hand site was made for (110 mm) lies on the palm."""
+            fromto = np.zeros(6)
+            for _ in range(10):
+                d.qpos[qadr:qadr + 3] = origin + rotation @ local
+                mujoco.mj_kinematics(m, d)
+                gap, g = min((mujoco.mj_geomDistance(m, d, self.geom_id, g, horizon, None), g) for g in self.hand_geoms)
+                if abs(gap - clearance) < 1e-9:
+                    break
+                mujoco.mj_geomDistance(m, d, self.geom_id, g, horizon, fromto)
+                toward = rotation.T @ (fromto[3:] - fromto[:3])        # the shot's surface to the hand's, wrist frame
+                local = local + (gap - clearance) * toward / np.linalg.norm(toward)
+            return local
+
         best = target if feasible(target) else None
         if best is None:
             box = place["search_box_m"]
@@ -143,6 +161,8 @@ class ShotContact:
                 if result.success and feasible(result.x):
                     best = result.x
                     break
+        if best is None and feasible(lowered(target)):  # a smaller shot, clear of the hand at the site
+            best = lowered(target)
         if best is None:
             d.qpos[:] = original_qpos
             mujoco.mj_forward(m, d)
@@ -235,7 +255,7 @@ class ShotContact:
 
 # ----------------------------------------------------------------------------- flight
 class ReleaseState:
-    """State of the 7.26 kg shot at the first measured separation from the hand."""
+    """State of the shot at the first measured separation from the hand."""
 
     def __init__(self, time_s, pos_m, vel_m_s):
         self.time_s = time_s

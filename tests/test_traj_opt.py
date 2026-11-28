@@ -218,10 +218,14 @@ class ThrowOptimizationTests(unittest.TestCase):
         cap_no_margin["finish"]["capture_margin_m"] = -0.01
         bad_width = T.default_config()
         bad_width["finish"]["min_stance_width_m"] = -0.1
+        old_slip_units = T.default_config()                       # weight x m^2, as before 2026-11-27
+        old_slip_units["rounds"][-1]["slip"] = 1e-8
+        no_shot = T.default_config()
+        no_shot["robot"]["shot_mass_kg"] = 0.0
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_keyframe_key, no_heel,
                     too_few_follow, no_target, behind_the_rim, unknown_kind, bad_time_w, bad_rate_w,
                     rec_too_long, rec_by_word, rec_bad_share, bad_neck, lift_half_said, no_slide,
-                    bad_joint_margin, cap_too_long, cap_no_margin, bad_width):
+                    bad_joint_margin, cap_too_long, cap_no_margin, bad_width, old_slip_units, no_shot):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
 
@@ -346,6 +350,37 @@ class ThrowOptimizationTests(unittest.TestCase):
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {c}")
+
+    def test_a_womens_shot(self):
+        """robot.shot_mass_kg and shot_diameter_m: the default is the scene's own men's shot (7.26 kg, 110
+        mm: the model is the scene file's, unchanged); the women's 4 kg, 95 mm shot changes only the
+        shot's mass, size and uniform-sphere inertia, the hand holds it (placed on the palm: the hand
+        site is the 110 mm shot's centre) and the optimization models it. Any pair the rules do not
+        allow is refused."""
+        default = T.default_config()
+        plain = mujoco.MjModel.from_xml_path(T.scene_path(default))
+        same = T.load_scene(default)
+        for field in ("body_mass", "body_inertia", "geom_size", "body_subtreemass", "dof_invweight0", "actuator_ctrlrange"):
+            np.testing.assert_array_equal(getattr(same, field), getattr(plain, field), field)
+        women = T.default_config()
+        women["robot"].update(shot_mass_kg=4.0, shot_diameter_m=0.095)
+        T.check_config(women)
+        model = T.load_scene(women)
+        shot, geom = model.body("shot_ball").id, model.geom("shot_geom").id
+        self.assertEqual((model.body_mass[shot], model.geom_size[geom, 0]), (4.0, 0.0475))
+        np.testing.assert_allclose(model.body_inertia[shot], 0.4 * 4.0 * 0.0475 ** 2, rtol=1e-12)
+        others = np.arange(model.nbody) != shot
+        np.testing.assert_array_equal(model.body_mass[others], plain.body_mass[others])
+        np.testing.assert_array_equal(np.delete(model.geom_size, geom, axis=0), np.delete(plain.geom_size, geom, axis=0))
+        cradle = T.measure_cradle(women)
+        self.assertEqual(cradle["walls"][0]["body"], "right_wrist_yaw_link")    # it rests on the palm
+        tm = T.ThrowModel(cradle, women)
+        self.assertEqual((tm.shot_mass, tm.shot_radius), (4.0, 0.0475))
+        for mass, diameter in ((4.0, 0.12), (7.26, 0.095), (5.0, 0.11)):
+            bad = T.default_config()
+            bad["robot"].update(shot_mass_kg=mass, shot_diameter_m=diameter)
+            with self.assertRaises(ValueError):
+                T.check_config(bad)
 
     def test_contact_rows_have_a_slope_where_the_squared_forms_had_none(self):
         """Friction |f_xy| <= mu f_z as sqrt(|f_xy|^2 + d^2) - d - mu f_z <= 0, and no slip as the load at
@@ -714,22 +749,29 @@ class ThrowOptimizationTests(unittest.TestCase):
             err = np.abs(fd - dense[:, col]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {col}")
 
-    def test_the_last_round_returns_its_best_feasible_iterate(self):
-        """solve(): IPOPT returns its last iterate; the last round returns instead the iterate within
-        solver.ipopt.constr_viol_tol of feasible (restoration iterations do not count) with the lowest
-        objective, when it beats the final point or the final point is not feasible. An earlier round
-        returns its final point, which the next starts from with its multipliers. IPOPT is played here
-        by a stand-in that walks through given iterates (the start keyframe's pull orders them)."""
+    def test_the_last_round_returns_its_farthest_feasible_trusted_iterate(self):
+        """solve(): IPOPT returns its last iterate; the last round returns instead, of its iterates
+        within solver.ipopt.constr_viol_tol of feasible (restoration iterations do not count) and its
+        final point (if feasible), the one that throws farthest, the first in that order the
+        between-knots check trusts (none trusted: the farthest). An earlier round returns its final
+        point, which the next starts from with its multipliers. IPOPT is played here by a stand-in
+        that walks through given iterates, the between-knots check by a stand-in that trusts only
+        the iterates it is told to (a longer strike throws shorter: that orders them)."""
         from unittest import mock
         p = T.ThrowProblem(self.model, self.problem.cfg)
-        X0 = p.unpack(self.z)[0]
+        distance = lambda z: p.release(*p._x_dur(z))["distance"]
 
-        def iterate(shift):
+        def iterate(stretch):                    # the strike stretched: its last step longer, the shot slower
             z = self.z.copy()
-            p.unpack(z)[0][0, 6] = X0[0, 6] + shift
+            z[p.idur(1)] *= stretch
             return z
 
-        script = []
+        script, untrusted = [], []
+        real_timing = T.timing
+
+        def judged(problem, z):                  # the between-knots check, with its verdict overridden
+            report, between = real_timing(problem, z)
+            return report, dict(between, trusted=not any(np.array_equal(z, u) for u in untrusted))
 
         class StandIn:
             def __init__(self, **kwargs):
@@ -751,23 +793,27 @@ class ThrowOptimizationTests(unittest.TestCase):
                 return self.final, {"status": -1, "status_msg": b"stand-in", "mult_g": np.zeros(p.m_rows),
                                     "mult_x_L": np.zeros(p.n), "mult_x_U": np.zeros(p.n)}
 
-        self.assertLess(p.objective(iterate(0.0)), p.objective(iterate(0.05)))
-        self.assertLess(p.objective(iterate(0.05)), p.objective(iterate(0.1)))
-        self.assertLess(p.objective(iterate(0.2)), p.objective(iterate(0.3)))
+        far, mid, near, nearer, nearest = (iterate(s) for s in (0.9, 1.0, 1.1, 1.2, 1.3))
+        self.assertTrue(distance(far) > distance(mid) > distance(near) > distance(nearer) > distance(nearest))
         rounds = [dict(r, max_iter=4) for r in p.cfg["rounds"][:2]]
-        last = [(0, iterate(0.0), 1e-2),          # the lowest objective, but not feasible
-                (0, iterate(0.1), 0.0),           # the best that counts
-                (1, iterate(0.05), 0.0),          # restoration
-                (0, iterate(0.2), 0.0)]
-        for final, final_feasible, expected, at in ((iterate(0.3), True, iterate(0.1), 1),     # the best beats the end
-                                                     (iterate(0.05), True, iterate(0.05), 3),  # the end is best
-                                                     (iterate(0.0), False, iterate(0.1), 1)):  # the end not feasible
-            script[:] = [([(0, iterate(0.0), 0.0)], iterate(0.3)), (last, final)]
+        last = [(0, far, 1e-2),                  # the farthest, but not feasible
+                (0, mid, 0.0),                   # the farthest that counts
+                (1, far, 0.0),                   # restoration
+                (0, nearer, 0.0)]
+        for final, final_feasible, distrusted, expected, at, why in (
+                (nearest, True, [], mid, 1, "largest distance, trusted between knots"),     # beats the end
+                (iterate(0.95), True, [], iterate(0.95), 3, "largest distance, trusted between knots"),   # the end
+                (far, False, [], mid, 1, "largest distance, trusted between knots"),        # the end not feasible
+                (nearest, True, [mid], nearer, 3, "largest distance, trusted between knots"),   # the next trusted
+                (nearest, True, [mid, nearer, nearest], mid, 1, "largest distance, none trusted between knots")):
+            script[:] = [([(0, far, 0.0)], nearest), (last, final)]
+            untrusted[:] = distrusted
             p.worst_violation = lambda z, v=(0.0 if final_feasible else 1.0): v
-            with mock.patch("cyipopt.Problem", StandIn):
+            with mock.patch("cyipopt.Problem", StandIn), mock.patch.object(T, "timing", judged):
                 z, _, history = T.solve(p, self.z, rounds, say=None)
             np.testing.assert_array_equal(z, expected)
             self.assertEqual([h["best_iteration"] for h in history], [0, at])     # round 1: its final point
+            self.assertEqual([h["chosen"] for h in history], ["final point", why])
             self.assertEqual(history[-1]["final_dual_infeasibility"], 1000.0)
 
     def test_progress_reports_leave_the_solve_unchanged(self):

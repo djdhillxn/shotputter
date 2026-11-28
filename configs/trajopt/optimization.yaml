@@ -33,6 +33,12 @@ robot:
   # uses this model's equations of motion with contacts, joint limits and equality constraints
   # switched off: floor and hand forces are decision variables instead.
   scene: assets/h1_2_shotput_scene.xml
+  # The shot, everywhere: the optimization, the cradle's measured hold, the keyframes' balance and the
+  # physics playback. The men's shot is 7.26 kg and 110-130 mm across, as the scene has it (110 mm);
+  # the women's is 4.0 kg and 95-110 mm (World Athletics; any other pair is refused). Its inertia
+  # follows, a uniform sphere's.
+  shot_mass_kg: 7.26               # [m_s]
+  shot_diameter_m: 0.110
 
 keyframes:
   # The human priors [xhat_a]: pose files the plan is pulled toward at one knot each. A keyframe's
@@ -222,8 +228,9 @@ rounds:
   # carrying the full weight at both knots slides at most 0.05 mm a step, at 30 % of it 0.17 mm;
   # before 2026-11-27 slip was in weight x m^2, and 1e-6, 1e-7, 1e-8 there are about 1e-3, 3e-4, 1e-4
   # here). max_iter and tol go to IPOPT, and a round also ends once it stalls (solver: acceptable_*).
-  # The last round returns the best feasible iterate it met, which need not be where IPOPT stopped
-  # (summary.json, rounds: best_iteration and final_dual_infeasibility).
+  # The last round returns the feasible plan it met that throws farthest, preferring one trusted
+  # between knots (selection), which need not be where IPOPT stopped (summary.json, rounds:
+  # best_iteration, chosen and final_dual_infeasibility).
   - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-3, max_iter: 250, tol: 1.0e-4}
   - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 3.0e-4, max_iter: 300, tol: 1.0e-4}
   - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 400, tol: 1.0e-4}
@@ -277,7 +284,10 @@ selection:
   max_between_knots_error: 0.25    # [eps_knot] and as trusted when its equations of motion between the knots are
                                    # off by less than this share of a motor's limit (or of the weight,
                                    # on the pelvis): summary.json's between_knots. The best start is the
-                                   # feasible, trusted one with the lowest objective
+                                   # feasible, trusted one that throws farthest (objective.kind
+                                   # max_distance) or has the lowest objective (target_distance); each
+                                   # start's last round returns its best plan by the same rule
+                                   # (summary.json, rounds: best_iteration, chosen)
 
 output:
   dir: docs/runs/traj_opt   # where runs go (--out overrides); one start_XX/ per start

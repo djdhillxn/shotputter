@@ -1,9 +1,13 @@
 # E1, maximum distance vs. torque budget, at 100 % of the nominal caps: optimization.yaml as it is,
-# in its own run folder. Its chosen start is also the end point of E2's effort-distance curve.
+# with the women's 4 kg, 95 mm shot like every setting here, in its own run folder. Its chosen
+# start is also the end point of E2's effort-distance curve.
 # The nominal cap of each of the 27 body motors is a share of that motor's own URDF torque limit
 # (optimization.yaml, limits: 0.80, but 0.60 for the ankles and 0.70 for the shoulder yaw, elbow and
 # wrist motors). run_experiments.sh runs every file in this folder; docs/collect_experiments.py
 # turns the runs into the paper's table and figure.
 extends: ../optimization.yaml
+robot:
+  shot_mass_kg: 4.0                # the women's shot (World Athletics: 4 kg, 95-110 mm across); every
+  shot_diameter_m: 0.095           # setting here throws it
 output:
   dir: docs/runs/experiments/e1_cap_100

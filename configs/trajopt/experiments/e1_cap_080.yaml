@@ -1,6 +1,9 @@
 # E1, maximum distance vs. torque budget, at 80 % of the nominal caps: every motor's share of its own
 # URDF torque limit is 0.8 times its share in optimization.yaml (see e1_cap_100.yaml).
 extends: ../optimization.yaml
+robot:
+  shot_mass_kg: 4.0                # the women's shot (World Athletics: 4 kg, 95-110 mm across); every
+  shot_diameter_m: 0.095           # setting here throws it
 limits:
   torque_fraction: 0.64              # 0.80 x 0.8: hips, knees, torso, shoulder pitch and roll
   torque_fraction_by_joint:          # a list replaces the whole list, so all four are stated

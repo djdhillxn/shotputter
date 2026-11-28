@@ -1,3 +1,10 @@
+# One solve with a light keyframe pull (x0.1) all the way and the contact rules at their final,
+# tightest values from the start.
+# slip is in weight x m since 2026-11-27: 1e-4 is the default's last round (a point carrying the
+# full weight at both knots slides at most 0.05 mm a step, at 30 % of it 0.17 mm), 1e-3 its first.
+# Solved before that (docs/runs/light_one), the same 1e-4 was read as weight x m^2, about 100
+# times looser: the planted foot skated 10-11 cm through the turn and every start fell, 2 of 3
+# losing the shot.
 extends: optimization.yaml
 rounds:
   - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 1500, tol: 1.0e-4}

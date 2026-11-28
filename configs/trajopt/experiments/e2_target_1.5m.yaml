@@ -1,6 +1,9 @@
 # E2, target distance at least effort: land 1.5 m past the rim (within target_tolerance_m, 0.01 m)
 # with the least effort E = sum_k dt_k |tau_k / tau_max|^2, at the nominal caps (100 %).
 extends: ../optimization.yaml
+robot:
+  shot_mass_kg: 4.0                # the women's shot (World Athletics: 4 kg, 95-110 mm across); every
+  shot_diameter_m: 0.095           # setting here throws it
 objective:
   kind: target_distance
   target_distance_m: 1.5             # [D*]
