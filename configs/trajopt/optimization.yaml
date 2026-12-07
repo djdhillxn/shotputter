@@ -33,10 +33,8 @@ robot:
   # uses this model's equations of motion with contacts, joint limits and equality constraints
   # switched off: floor and hand forces are decision variables instead.
   scene: assets/h1_2_shotput_scene.xml
-  # The shot, everywhere: the optimization, the cradle's measured hold, the keyframes' balance and the
-  # physics playback. The men's shot is 7.26 kg and 110-130 mm across, as the scene has it (110 mm);
-  # the women's is 4.0 kg and 95-110 mm (World Athletics; any other pair is refused). Its inertia
-  # follows, a uniform sphere's.
+  # Both shot masses (7.26 kg and 4.0 kg) use the same 110 mm diameter, including when measuring
+  # the cradle, balancing the keyframes and replaying a new plan. Inertia is that of a uniform sphere.
   shot_mass_kg: 7.26               # [m_s]
   shot_diameter_m: 0.110
 
@@ -77,18 +75,18 @@ time:
   knots:
     turn: 32                       # [N_1] start stance -> turned keyframe
     strike: 20                     # [N_2] turned keyframe -> release
-    follow: 40                     # [N_3] release -> at rest in the end stance
+    follow: 60                     # [N_3] release -> at rest in the end stance
   durations_s:                     # [T_min, T_max] of each phase: broad, physical bounds, never the
     turn: [0.25, 1.5]              # reason a phase lasts what it does
     strike: [0.08, 0.5]
     follow: [0.3, 2.0]
   # The equations of motion hold only at the knots, so no step may grow longer than this: the knots
   # reach that far (with the grid below: the turn up to about 1.05 s, the strike 0.36 s, the follow
-  # 1.14 s). A phase that wants longer needs more knots.
+  # 1.70 s). A phase that wants longer needs more knots.
   max_step_ms:                     # [dt_max] per phase
     turn: 35.0
     strike: 18.0
-    follow: 40.0
+    follow: 35.0
   # A phase's steps are even, but finer next to the release, inside each phase, so the step does not
   # jump at the release (it once jumped 3.5x into the strike and 4x at the release) and the moments
   # after it, where physics used to leave the plan (the arm brakes, the free foot lands), are seen
@@ -191,15 +189,14 @@ finish:
   # second one-leg tightropes). This is the finish of the rock_solid_finish runs (2026-11-26), all
   # three of which stood in physics; the 2026-11-27 rework (start and end stances merged into the
   # throw's own first and last knots, 30 % shares) lost that.
-  recovery_knots: 26               # [N_2f] last follow steps where both feet must share load (0: off)
+  recovery_knots: 46               # [N_2f] last follow steps where both feet must share load (0: off)
   min_foot_share: 0.20             # [kappa_2f] minimum share of the robot's weight on each foot then
   end_left_share: [0.35, 0.65]     # [s_lo, s_hi] left-foot load share in the end stance x_N (null: free)
   # Over the last capture_knots knots the capture point [p_cap = c + cdot sqrt(z_c / g)] stays on
   # the feet that are on the floor, each sole's outline shrunk by capture_margin_m: from there on the
-  # robot could stop where it stands. 28 of the 40 follow knots, as in the runs that all stood
-  # (docs/runs/rock_solid_finish): the 12 fine steps right after release, while the arm brakes and
-  # the swing foot comes down, are left free.
-  capture_knots: 28                # [N_cap] last knots with the capture point on the feet (0: off)
+  # robot could stop where it stands. The first 12 fine steps after release, while the arm brakes
+  # and the swing foot comes down, are left free. The added knots extend the supported recovery.
+  capture_knots: 48                # [N_cap] last knots with the capture point on the feet (0: off)
   capture_margin_m: 0.025          # [delta_cap] each sole's outline shrunk by this (the sole is 81 mm wide)
   # Optionally, the end stance's sole centres at least this far apart sideways (in the pelvis's
   # heading frame), for a stance like the end keyframe's 0.326 m with the feet under the hips; the
@@ -275,7 +272,7 @@ initial_guess:
   # durations in s (only where the solver starts: it chooses the durations); after release the
   # joints move to the end keyframe's pose and arrive at rest; floor and hand forces are a least-
   # squares fit to it, and the torques follow. --starts N uses the first N of them, and --warm
-  # RUN_DIR adds a start from an earlier solution with the same knots.
+  # RUN_DIR adds a start from an earlier solution, resampling its poses and refitting the inputs.
   starts:                          # each within time.durations_s; a follow-through guessed under
                                    # about 1 s swings to the end stance so hard that the cold start
                                    # stalls (0.6 and 0.8 s did, 2026-11-26)
