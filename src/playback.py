@@ -606,8 +606,8 @@ class PlanFollower:
         q, dq = self.kin.get_actuated_q_dq()
         target, speed = self.fingers_held.copy(), np.zeros(self.model.nu)
         if self.finish_report is None:
-            if t < 0.0:
-                target[:BODY], ff = self.ref(0.0), self.tau[0]
+            if t < 0.0:                               # the start stance's own torques (with its walls)
+                target[:BODY], ff = self.ref(0.0), self.plan.get("hold_tau", self.tau[0])
             else:
                 target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
                 target[:BODY] = np.clip(target[:BODY] + self._swing_step_delta(t, support),

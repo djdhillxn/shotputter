@@ -528,31 +528,47 @@ class StanceModel:
         return out
 
     # ------------------------------------------------------------------ a still stance
-    def static_rows(self, x, tau, f, kt, mu, margin, h, want_jac, push_world=None):
+    def static_rows(self, x, tau, f, kt, mu, margin, h, want_jac, push_world=None, lam=None):
         """A pose x held still (v = a = 0) on flat soles, with torques tau (per tau_max) and sole-point
-        forces f (in units of the total weight); the shot simply held (push_world = -m_s g) or not in
-        the hand. Rows: equations of motion (33), friction (mu, one per sole point), the centre-of-
-        pressure rows margin (Soles.margin_rows). The caller holds the soles flat on the floor
-        (FLAT_POINTS at z = 0, so every sole point touches it and may push). kt: the pose's kinematic
-        terms (JPv). The Jacobian's columns: x (33), tau (27), f (3 per point)."""
+        forces f (in units of the total weight); the shot in the cradle walls (lam: the trajectory
+        optimization's start hold), simply held (push_world = -m_s g) or not in the hand. Rows:
+        equations of motion (33), the shot's balance (3, walls only), friction (mu, one per sole
+        point), the centre-of-pressure rows margin (Soles.margin_rows). The caller holds the soles
+        flat on the floor (FLAT_POINTS at z = 0, so every sole point touches it and may push). kt:
+        the pose's kinematic terms (JPv, and Jrw with walls). The Jacobian's columns: x (33), tau
+        (27), f (3 per point), lam (with walls). Its rows for the equations of motion with respect
+        to the pose are pose_columns' (h: its step; v = a = 0 whatever the pose); the shot's balance
+        turns with the hand."""
         tm = self
         still = np.zeros(NX)
         base = self.inverse(tm.qpos(x), still, still)
-        term, _ = self.contact_terms(f, push_world=push_world)
+        term, parts = self.contact_terms(f, lam, push_world=push_world)
         main = self.scale(base + term, tau)
+        if lam is not None:
+            main = np.r_[main, (tm.shot_mass * (-tm.gravity) - parts["push"]) / tm.shot_weight]
         fz = f[:, 2]
         values = np.r_[main, f[:, 0] ** 2 + f[:, 1] ** 2 - (mu * fz) ** 2, margin @ fz]
         if not want_jac:
             return values, None
-        jac = np.zeros((len(values), NX + BODY + 3 * self.nc))
+        shot_rows = 3 if lam is not None else 0
+        nw = len(tm.normals) if lam is not None else 0
+        jac = np.zeros((len(values), NX + BODY + 3 * self.nc + nw))
         scale = np.r_[np.full(6, 1.0 / tm.weight), 1.0 / tm.tau_max]
-        jac[:NX, :NX] = scale[:, None] * self.pose_columns(x, still, still, f * tm.weight, None, h, push_world)
+        jac[:NX, :NX] = scale[:, None] * self.pose_columns(x, still, still, f * tm.weight, lam, h, push_world)
+        if lam is not None:
+            jac[NX:NX + 3, :NX] = skew(parts["push"]) @ kt["Jrw"] / tm.shot_weight
         jac[6:NX, NX:NX + BODY] = -np.eye(BODY)
         fo = NX + BODY
         for c in range(self.nc):
             jac[:NX, fo + 3 * c:fo + 3 * c + 3] = -(kt["JPv"][c].T * tm.weight) * scale[:, None]
-            jac[NX + c, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
-        first = NX + self.nc
+        if lam is not None:
+            lo = fo + 3 * self.nc
+            dirs = parts["rot"] @ tm.normals.T * tm.shot_weight
+            jac[:NX, lo:lo + nw] = (parts["js"].T @ dirs) * scale[:, None]
+            jac[NX:NX + 3, lo:lo + nw] = -dirs / tm.shot_weight
+        for c in range(self.nc):
+            jac[NX + shot_rows + c, fo + 3 * c:fo + 3 * c + 3] = [2 * f[c, 0], 2 * f[c, 1], -2 * mu ** 2 * fz[c]]
+        first = NX + shot_rows + self.nc
         for row, coef in enumerate(margin):
             jac[first + row, fo + 2:fo + 3 * self.nc:3] = coef
         return values, jac

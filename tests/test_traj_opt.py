@@ -2,8 +2,6 @@
 
 import unittest
 
-import math
-
 import mujoco
 import numpy as np
 from scipy.optimize import nnls
@@ -32,11 +30,12 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     @staticmethod
     def bare(config):
-        """The throw without the end keyframe and the follow-through's recovery options (two-foot
-        share, capture point, stance width; it still starts and ends at rest on two flat feet). The
-        tests switch each on from here."""
+        """The throw without the end keyframe and the follow-through's finish options (two-foot share,
+        end share, capture point, stance width; it still starts and ends at rest in still stances).
+        The tests switch each on from here."""
         config["keyframes"] = [kf for kf in config["keyframes"] if kf["knot"] != "end"]
-        config["finish"].update(recovery_knots=0, min_foot_share=None, capture_knots=0, min_stance_width_m=None)
+        config["finish"].update(recovery_knots=0, min_foot_share=None, end_left_share=None, capture_knots=0,
+                                min_stance_width_m=None)
         return config
 
     @staticmethod
@@ -141,8 +140,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         the columns checked: the rates skip the release step (knot r - 1 to r)."""
         p = self.problem
         X, Tq, F, _, _ = p.unpack(self.z)
-        w_u = p.cfg["objective"]["input_rate"]
-        rate = sum(w_u * (np.mean((Tq[k] - Tq[k - 1]) ** 2) + np.sum((F[k] - F[k - 1]) ** 2))
+        w = p.cfg["objective"]
+        rate = sum((w["torque_rate"] * np.sum((Tq[k] - Tq[k - 1]) ** 2) + w["force_rate"] * np.sum((F[k] - F[k - 1]) ** 2))
                    / p.ds[k - 1] for k in range(1, p.N) if k != p.r)       # per unit of its phase's progress
         self.assertAlmostEqual(p.objective_terms(self.z)["rate"], rate, places=12)
         grad = p.gradient(self.z)
@@ -195,15 +194,17 @@ class ThrowOptimizationTests(unittest.TestCase):
         unknown_kind = T.default_config()
         unknown_kind["objective"]["kind"] = "min_time"
         bad_time_w = T.default_config()
-        bad_time_w["objective"]["time_weight"] = -0.1
+        bad_time_w["objective"]["recovery_time"] = -0.1
         bad_rate_w = T.default_config()
-        bad_rate_w["objective"]["input_rate"] = -0.1
+        bad_rate_w["objective"]["torque_rate"] = -0.1
         rec_too_long = T.default_config()
         rec_too_long["finish"]["recovery_knots"] = rec_too_long["time"]["knots"]["follow"] + 1
         rec_by_word = T.default_config()
         rec_by_word["finish"]["recovery_knots"] = True
         rec_bad_share = self.bare(T.default_config())
         rec_bad_share["finish"].update(recovery_knots=4, min_foot_share=0.6)
+        bad_end_share = self.bare(T.default_config())
+        bad_end_share["finish"]["end_left_share"] = [0.7, 0.3]
         bad_neck = T.default_config()
         bad_neck["rules"]["shot_at_neck_m"] = None
         lift_half_said = T.default_config()
@@ -218,27 +219,27 @@ class ThrowOptimizationTests(unittest.TestCase):
         cap_no_margin["finish"]["capture_margin_m"] = -0.01
         bad_width = T.default_config()
         bad_width["finish"]["min_stance_width_m"] = -0.1
-        old_slip_units = T.default_config()                       # weight x m^2, as before 2026-11-27
-        old_slip_units["rounds"][-1]["slip"] = 1e-8
+        slip_in_metres = T.default_config()                       # the load x distance values of 2026-11-27
+        slip_in_metres["rounds"][-1]["slip"] = 1e-4
         no_shot = T.default_config()
         no_shot["robot"]["shot_mass_kg"] = 0.0
         for bad in (swapped, twice, only_start_and_end, misspelt, unknown_keyframe_key, no_heel,
                     too_few_follow, no_target, behind_the_rim, unknown_kind, bad_time_w, bad_rate_w,
-                    rec_too_long, rec_by_word, rec_bad_share, bad_neck, lift_half_said, no_slide,
-                    bad_joint_margin, cap_too_long, cap_no_margin, bad_width, old_slip_units, no_shot):
+                    rec_too_long, rec_by_word, rec_bad_share, bad_end_share, bad_neck, lift_half_said,
+                    no_slide, bad_joint_margin, cap_too_long, cap_no_margin, bad_width, slip_in_metres, no_shot):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
 
     @staticmethod
     def with_target(config, distance):
         config["objective"].update(kind="target_distance", target_distance_m=distance, torque_integral=1.0,
-                                   time_weight=0.15)
+                                   time_to_release=0.2, recovery_time=0.07)
         return config
 
     def test_a_target_distance(self):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
-        bounded by the target; the effort over time and the price of time join the objective. Both
-        derivatives match finite differences."""
+        bounded by the target; the effort over time and the price of time (alpha until the release,
+        beta after it) join the objective. Both derivatives match finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
         self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
@@ -253,7 +254,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         terms = p.objective_terms(z)
         self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dur) * np.sum(Tq ** 2, axis=1))), places=12)
         t = p.times(dur)
-        self.assertAlmostEqual(terms["time"], 0.15 * t[-1], places=12)
+        self.assertAlmostEqual(terms["time"], 0.2 * t[p.r] + 0.07 * (t[-1] - t[p.r]), places=12)
         self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral", "time")),
                                places=12)
         rows, cols = p.jacobianstructure()
@@ -305,11 +306,12 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     def test_the_plan_starts_and_ends_at_rest_on_two_flat_feet(self):
-        """x_0 = x_1 and x_{N-2} = x_{N-1} = x_N: the plan starts and ends at rest (v = a = 0 at
-        k = 0 and k = N - 1) on two flat feet (three points of each sole held at z = 0 at k = 0 and
-        k = N). At k = 0 and k = N - 1 the collocated dynamics directly enforce static equilibrium
-        with still_friction and full-sole CoP margin (every edge, the front one too) and no
-        complementarity rows. tip, the middle of the tip+-y edge, has no height rows."""
+        """x_0 and x_N are still stances on two flat feet, each with its own torques and floor forces
+        (x_0 also with its cradle pushes): at both ends three points of each sole are held on the floor
+        (so all of them are), and x_{N-2} = x_{N-1} = x_N (the plan arrives at rest). The still stances
+        have friction and centre-of-pressure rows (from every edge, the front one too) but no
+        complementarity rows: every sole point is on the floor. tip, the middle of the tip+-y edge, has
+        no height rows (its follow). The derivatives of the end's rows match finite differences."""
         p, tm, z = self.problem, self.model, self.z
         N = p.N
         pinned = [c for c in range(p.nc) if tm.points[c % p.per_foot] in ("heel+y", "heel-y", "tip+y")]
@@ -321,17 +323,16 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertEqual(sorted(c for c, row in heights.items() if p.cu[row] == 0.0), pinned if k in (0, N) else [])
         X = p.unpack(z)[0]
         rest_blocks = [b for b in p.blocks if b["kind"] == "rest"]
-        self.assertEqual([b["k"] for b in rest_blocks], [1, N - 1, N])
+        self.assertEqual([b["k"] for b in rest_blocks], [N - 1, N])
         for b in rest_blocks:
             rows = slice(b["start"], b["start"] + b["size"])
-            np.testing.assert_allclose(p.constraints(z)[rows], X[b["k"]] - X[b["k"] - 1], atol=1e-12)
+            np.testing.assert_array_equal(p.constraints(z)[rows], X[b["k"]] - X[b["k"] - 1])
             np.testing.assert_array_equal(np.r_[p.cl[rows], p.cu[rows]], 0.0)
+        hold, settle = (next(b for b in p.blocks if b["kind"] == kind) for kind in ("hold", "settle"))
+        self.assertEqual((hold["k"], settle["k"]), (0, N))
         nm = len(p.margin_coef)
+        self.assertEqual((hold["size"], settle["size"]), (T.NX + 3 + p.nc + nm, T.NX + p.nc + nm))
         self.assertEqual(nm, len(p.motion_margin_coef) + 2)      # the front edge of each foot too
-        for k in (0, N - 1):
-            kinds = [kind for kind, _ in p._feet_columns(k)[2]]
-            self.assertEqual(kinds.count("margin"), nm)
-            self.assertEqual(kinds.count("comp"), 0)
         x = tm.corner_local[:p.per_foot, 0]
         self.assertEqual(sum(np.allclose(row[:p.per_foot], x.max() - 0.025 - x) and not row[p.per_foot:].any()
                              for row in p.margin_coef), 1)       # the left foot's front edge, 25 mm in
@@ -340,10 +341,12 @@ class ThrowOptimizationTests(unittest.TestCase):
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
         checked = np.zeros(p.m_rows, dtype=bool)
         for b in p.blocks:
-            if b["kind"] == "rest" or (b["kind"] in ("dyn", "feet") and b["k"] in (0, N - 1, N)):
+            if b["kind"] in ("rest", "settle", "hold") or (b["kind"] == "feet" and b["k"] in (N - 1, N)):
                 checked[b["start"]:b["start"] + b["size"]] = True
-        for c in np.r_[p.ix(0)[[3, 9]], p.ix(1)[[0, 7]], p.ix(N - 1)[[0, 2, 3, 7, 20]], p.ix(N)[[1, 4, 5, 12, 30]],
-                       p.iforce(0)[2::9], p.iforce(N - 1)[2::9]]:
+        _, i_f = p.isettle()
+        it_hold, _, i_lam = p.ihold()
+        for c in np.r_[p.ix(N - 1)[[0, 2, 3, 7, 20]], p.ix(N)[[1, 4, 5, 12, 30]], p.ix(0)[[3, 9]], i_f[2::9],
+                       it_hold[::9], i_lam[:2]]:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6
             zm[c] -= 1e-6
@@ -382,42 +385,6 @@ class ThrowOptimizationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
 
-    def test_contact_rows_have_a_slope_where_the_squared_forms_had_none(self):
-        """Friction |f_xy| <= mu f_z as sqrt(|f_xy|^2 + d^2) - d - mu f_z <= 0, and no slip as the load at
-        both ends of a step times its smoothed sliding distance <= eps_s (weight x m). The squared
-        forms before 2026-11-27 (|f_xy|^2 - mu^2 f_z^2, load x |step|^2) lost their slope at an unloaded
-        point and near the slip limit, where IPOPT then needed multipliers of 1e3-1e5 and never
-        converged. These keep it: the friction row of an unloaded point slopes in f_z, and at the slip
-        limit the row grows with the step about as fast as the load."""
-        p = self.problem
-        X, Tq, F, L, dur = p.unpack(self.z)
-        KT = p._kinematic_terms(X, True)
-        k, c = 2, 1
-        _, pos, spec = p._feet_columns(k)
-        fr, sl = spec.index(("friction", c)), spec.index(("slip", c))
-        forces = F.copy()
-        forces[k, c] = 0.0                                          # an unloaded point
-        values, jac = p._feet_block(k, KT, forces, True)
-        self.assertEqual(values[fr], 0.0)                           # on the tip of the cone, with a slope
-        np.testing.assert_array_equal(jac[fr, pos["f"] + 3 * c:pos["f"] + 3 * c + 3], [0.0, 0.0, -p.mu])
-        forces[k, c] = [0.18, 0.24, 0.3 / p.mu]                    # |f_xy| = mu f_z = 0.3: on the cone
-        self.assertAlmostEqual(p._feet_block(k, KT, forces, False)[0][fr], 0.0, delta=T.CONE_SMOOTHING)
-
-        def slip(step, load):                                       # the point slides by step, carrying load at both knots
-            terms = [dict(e) for e in KT]
-            before, after = KT[k - 1]["P"].copy(), KT[k - 1]["P"].copy()
-            after[c, 0] += step
-            terms[k - 1]["P"], terms[k]["P"] = before, after
-            f = F.copy()
-            f[k - 1, c, 2] = f[k, c, 2] = 0.5 * load
-            return p._feet_block(k, terms, f, False)[0][sl]
-
-        self.assertEqual(slip(0.0, 0.6), 0.0)
-        self.assertAlmostEqual(slip(1e-3, 0.6), 0.6 * (math.hypot(1e-3, T.SLIP_SMOOTHING_M) - T.SLIP_SMOOTHING_M), places=15)
-        limit = 1e-4 / 0.6                                          # where 0.6 of the weight meets eps_s = 1e-4
-        slope = (slip(limit + 1e-9, 0.6) - slip(limit - 1e-9, 0.6)) / 2e-9
-        self.assertAlmostEqual(slope / 0.6, 1.0, delta=0.01)        # (the squared form: 2 x 0.6 x 1.7e-4)
-
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the
         front one: 5 per foot with the default points (before 2026-11-13 only the first 6 rows were
@@ -425,7 +392,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         p = self.problem
         self.assertEqual(len(p.motion_margin_coef), 10)
         self.assertEqual(int(p.motion_margin_coef[:, p.per_foot:].any(axis=1).sum()), 5)
-        for k in (1, 2, p.N - 2):
+        for k in (0, 1, p.N - 1):
             self.assertEqual(sum(kind == "margin" for kind, _ in p._feet_columns(k)[2]), 10)
 
     def test_a_foot_lifts_before_it_moves(self):
@@ -657,12 +624,11 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertLess(q_mid[0] - q0[0], 0.05)
 
     def test_two_foot_recovery_balanced_end_and_joint_margins(self):
-        """finish.recovery_knots, min_foot_share and limits.joint_margin_rad_by_joint: symmetric rest
-        endpoints, two-foot load-share bounds (including the static end stance k = N - 1) and exact
-        analytical Jacobians."""
+        """finish.recovery_knots, min_foot_share, end_left_share, the arrival at rest over the last 2
+        steps and limits.joint_margin_rad_by_joint: bounds, values and exact analytical Jacobians."""
         config = self.with_end_keyframe(self.bare(T.default_config()))
         self.few_knots(config, follow=6)
-        config["finish"].update(recovery_knots=3, min_foot_share=0.3)
+        config["finish"].update(recovery_knots=3, min_foot_share=0.2, end_left_share=[0.35, 0.65])
         p = T.ThrowProblem(T.ThrowModel(self.cradle, config), config)
         N = p.N
         margins = p.joint_margins()
@@ -671,13 +637,16 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertAlmostEqual(margins[j], expected, places=12)
             self.assertAlmostEqual(p.lb[p.ix(0)[6 + j]], p.tm.q_lo[j] + expected, places=12)
             self.assertAlmostEqual(p.ub[p.ix(0)[6 + j]], p.tm.q_hi[j] - expected, places=12)
-        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "rest"], [1, N - 1, N])
+        self.assertEqual([b["k"] for b in p.blocks if b["kind"] == "rest"], [N - 1, N])
+        share = next(b for b in p.blocks if b["kind"] == "end share")
+        rows = slice(share["start"], share["start"] + share["size"])
+        np.testing.assert_array_equal(np.r_[p.cl[rows], p.cu[rows]], [0.0, -np.inf, np.inf, 0.0])
         z = T.initial_guess(p)
         X, _, F, _, _ = p.unpack(z)
-        np.testing.assert_allclose(X[1], X[0], atol=1e-12)
         np.testing.assert_allclose(X[N], X[N - 1], atol=1e-12)
         np.testing.assert_allclose(X[N - 1], X[N - 2], atol=1e-12)
         F[:, :, 2] += 0.04
+        z[p.isettle()[1][2::3]] += 0.05
         for k in range(N):
             kinds = [kind for kind, _ in p._feet_columns(k)[2]]
             self.assertEqual(kinds.count("share"), 2 if k >= N - 3 else 0)
@@ -686,10 +655,10 @@ class ThrowOptimizationTests(unittest.TestCase):
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
         checked = np.zeros(p.m_rows, dtype=bool)
         for b in p.blocks:
-            if b["kind"] == "rest" or (b["kind"] == "feet" and b["k"] >= N - 3):
+            if b["kind"] in ("rest", "end share") or (b["kind"] == "feet" and b["k"] >= N - 3):
                 checked[b["start"]:b["start"] + b["size"]] = True
-        cols_check = np.r_[p.ix(0)[[0, 7]], p.ix(1)[[1, 8]], p.ix(N - 2)[[0, 7]], p.ix(N - 1)[[1, 8]],
-                           p.ix(N)[[2, 9]], p.iforce(N - 3)[2::6], p.iforce(N - 1)[2::6]]
+        cols_check = np.r_[p.ix(N - 2)[[0, 7]], p.ix(N - 1)[[1, 8]], p.ix(N)[[2, 9]],
+                           p.iforce(N - 3)[2::6], p.iforce(N - 1)[2::6], p.isettle()[1][2::5]]
         for c in cols_check:
             zp, zm = z.copy(), z.copy()
             zp[c] += 1e-6

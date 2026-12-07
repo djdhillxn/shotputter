@@ -107,9 +107,11 @@ limits:
   # Share [kappa_tau] of each motor's torque limit the plan may use; the rest is headroom for the
   # feedback that tracks the plan in the simulator. A saturated motor cannot correct anything, and
   # the weak distal arm motors (18-19 N m) carry the 7.26 kg shot, so they keep the most.
-  torque_fraction: 0.80            # every joint not matched below (hips, knees, torso, shoulder pitch/roll)
+  torque_fraction: 0.85            # every joint not matched below (hips, knees, torso)
   torque_fraction_by_joint:        # [name fragment, share]; the first fragment found in the name wins
     - [ankle, 0.60]
+    - [shoulder_pitch, 0.80]
+    - [shoulder_roll, 0.80]
     - [shoulder_yaw, 0.70]
     - [elbow, 0.70]
     - [wrist, 0.70]
@@ -178,14 +180,20 @@ release:
                                    # are fine)
 
 finish:
-  # The plan starts and ends at rest on two flat feet: x_0 = x_1 and x_{N-2} = x_{N-1} = x_N, so
-  # velocity and acceleration are zero at k = 0 and k = N - 1, where the collocated equations of
-  # motion directly enforce static equilibrium within feet.still_friction and feet.cop_margin_m.still.
-  # Over the last recovery_knots intervals of the follow-through (once the swing foot lands) each
-  # foot carries at least min_foot_share of the robot's weight, bounding the static end split at
-  # k = N - 1 to [min_foot_share, 1 - min_foot_share].
-  recovery_knots: 24               # [N_rec] last follow steps with two-foot load share (0: off)
-  min_foot_share: 0.30             # [kappa_2f] minimum share of the robot's weight on each foot then
+  # The plan ends as it starts, standing still: x_0 and x_N are still stances, each with its own
+  # torques and floor forces (x_0 also with its cradle pushes, holding the shot), on both soles flat
+  # on the floor (three points of each at z = 0, so all of them), each loaded foot's centre of
+  # pressure feet.cop_margin_m.still inside its sole, within feet.still_friction. The plan leaves
+  # x_0 at rest (v_0 = 0) and arrives in x_N at rest over its last 2 steps (velocity and
+  # acceleration zero at the end), with the weight shared between the two feet within end_left_share.
+  # After release the free foot comes down promptly: over the last recovery_knots steps of the
+  # follow-through each foot carries at least min_foot_share of the robot's weight (stopping half-
+  # second one-leg tightropes). This is the finish of the rock_solid_finish runs (2026-11-26), all
+  # three of which stood in physics; the 2026-11-27 rework (start and end stances merged into the
+  # throw's own first and last knots, 30 % shares) lost that.
+  recovery_knots: 26               # [N_2f] last follow steps where both feet must share load (0: off)
+  min_foot_share: 0.20             # [kappa_2f] minimum share of the robot's weight on each foot then
+  end_left_share: [0.35, 0.65]     # [s_lo, s_hi] left-foot load share in the end stance x_N (null: free)
   # Over the last capture_knots knots the capture point [p_cap = c + cdot sqrt(z_c / g)] stays on
   # the feet that are on the floor, each sole's outline shrunk by capture_margin_m: from there on the
   # robot could stop where it stands. 28 of the 40 follow knots, as in the runs that all stood
@@ -193,10 +201,11 @@ finish:
   # the swing foot comes down, are left free.
   capture_knots: 28                # [N_cap] last knots with the capture point on the feet (0: off)
   capture_margin_m: 0.025          # [delta_cap] each sole's outline shrunk by this (the sole is 81 mm wide)
-  # The end stance's sole centres are at least this far apart sideways (in the pelvis's heading
-  # frame): a normal stance, like the end keyframe's 0.326 m with the feet under the hips. The plans
-  # whose feet ended under 0.25 m apart all fell in physics. null: off.
-  min_stance_width_m: 0.30         # [d_feet]
+  # Optionally, the end stance's sole centres at least this far apart sideways (in the pelvis's
+  # heading frame), for a stance like the end keyframe's 0.326 m with the feet under the hips; the
+  # rock_solid_finish plans ended 0.28-0.30 m apart without it, and the plans that ended under
+  # 0.21 m apart all fell. null: off (as in rock_solid_finish).
+  min_stance_width_m: null         # [d_feet]
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -213,41 +222,38 @@ objective:
     joints: 1.0
   torque_integral: 0.0             # [w_E] sum over knots of dt_k sum_j (tau_j / tau_max_j)^2 (target_distance)
   # The price of time, in m of throw per s: what duration costs so free phase durations stay crisp
-  # (Berret & Jean 2016, J. Neurosci. 36).
-  time_weight: 0.08                # [w_T] per s of total duration T_turn + T_strike + T_follow
-  # Smoothness of normalized inputs per unit of phase progress (each step divided by rho_k, skipping
-  # the release step): mean squared change across the 27 motors plus squared change of floor forces
-  # (in total weights), regularizing both motor commands and the double-support contact nullspace.
-  input_rate: 7.8e-3               # [w_u] sum over knot steps of (mean |d(tau/tau_max)|^2 + |d(f/mg)|^2) / rho_k
+  # (Berret & Jean 2016, J. Neurosci. 36). The time until the release costs more than the recovery
+  # after it, so the follow-through may take the time it needs to come to rest.
+  time_to_release: 0.1             # [w_rel] per s of T_turn + T_strike
+  recovery_time: 0.05              # [w_rec] per s of T_follow
+  # Smoothness per unit of phase progress (each step divided by rho_k, skipping the release step):
+  torque_rate: 2.8e-4              # [w_dtau] sum over knot steps of |d(tau / tau_max)|^2 / rho_k (27 motors)
+  force_rate: 7.8e-3               # [w_df] sum over knot steps of |d(f / mg)|^2 / rho_k (all sole points)
 
 rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
   # (solution and multipliers). The keyframes first steer the solve, then let go [w_kf]; the
   # contact conditions tighten: complementarity [eps_c] (force x height, in weight x m) and slip
-  # [eps_s] (the load at both ends of a step x its sliding distance, in weight x m: at 1e-4 a point
-  # carrying the full weight at both knots slides at most 0.05 mm a step, at 30 % of it 0.17 mm;
-  # before 2026-11-27 slip was in weight x m^2, and 1e-6, 1e-7, 1e-8 there are about 1e-3, 3e-4, 1e-4
-  # here). max_iter and tol go to IPOPT, and a round also ends once it stalls (solver: acceptable_*).
+  # [eps_s] (the load at both ends of a step x its squared sliding step, in weight x m^2; under
+  # 1e-5, or a loaded foot may slide millimetres a step: the 1e-3, 3e-4, 1e-4 of the evening of
+  # 2026-11-27, a load x distance rule, are refused). max_iter and tol go to IPOPT.
   # The last round returns the feasible plan it met that throws farthest, preferring one trusted
   # between knots (selection), which need not be where IPOPT stopped (summary.json, rounds:
   # best_iteration, chosen and final_dual_infeasibility).
-  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-3, max_iter: 250, tol: 1.0e-4}
-  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 3.0e-4, max_iter: 300, tol: 1.0e-4}
-  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 400, tol: 1.0e-4}
+  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 250, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 400, tol: 1.0e-4}
 
 solver:
   ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)
     hessian_approximation: limited-memory
     limited_memory_max_history: 12
-    # A round ends at its max_iter or once it stalls: acceptable_iter iterations in a row within
-    # acceptable_constr_viol_tol of feasible, with the objective changing by less than
-    # acceptable_obj_change_tol (relative) at each. IPOPT asks the same of its optimality error
-    # (acceptable_tol); with the quasi-Newton Hessian that error stays high (every round of the runs
-    # before 2026-11-27 ended at its max_iter with it at 1e2-1e5), so that part is set out of the way.
-    acceptable_tol: 1.0e+10
-    acceptable_constr_viol_tol: 1.0e-4
-    acceptable_obj_change_tol: 1.0e-5
-    acceptable_iter: 40
+    # With the quasi-Newton Hessian the optimality error stays at 1e2-1e5, so every round runs to
+    # its max_iter (as in rock_solid_finish). A stall stop (acceptable_tol 1.0e+10 with
+    # acceptable_constr_viol_tol 1.0e-4, acceptable_obj_change_tol 1.0e-5, acceptable_iter 40)
+    # would end a round early instead.
+    acceptable_tol: 1.0e-3
+    acceptable_iter: 10
     constr_viol_tol: 1.0e-4
     mu_strategy: adaptive
     nlp_scaling_method: gradient-based
