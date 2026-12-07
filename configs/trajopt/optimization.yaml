@@ -243,10 +243,12 @@ rounds:
   # 2026-11-27, a load x distance rule, are refused). max_iter and tol go to IPOPT.
   # The last round returns the feasible plan it met that throws farthest, preferring one trusted
   # between knots (selection), which need not be where IPOPT stopped (summary.json, rounds:
-  # best_iteration, chosen and final_dual_infeasibility).
+  # best_iteration, chosen and final_dual_infeasibility). The last round, where the keyframes let
+  # go and the throw grows most, gets the most iterations, 1000 in all: on 2026-12-07 (e1_cap_100)
+  # its best plans came at iterations 382, 375 and 291 of 400, the first still improving.
   - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 250, tol: 1.0e-4}
   - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, max_iter: 300, tol: 1.0e-4}
-  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 400, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 450, tol: 1.0e-4}
 
 solver:
   ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)

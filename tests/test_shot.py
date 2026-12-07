@@ -66,12 +66,15 @@ class ShotContactTests(unittest.TestCase):
                     self.assertGreater(c.contact_info["hand_distance_m"], 0.1)
 
     def test_impossible_torso_pose_is_rejected_and_the_cradle_repairs_it(self):
-        p = pilot(right_shoulder_roll_joint=-0.158)     # the shot would sit inside the torso
+        inside = dict(right_shoulder_pitch_joint=-1.1115, right_shoulder_roll_joint=-0.158,   # the shot would sit
+                      right_shoulder_yaw_joint=0.2512, right_elbow_joint=-0.6974,             # inside the torso
+                      right_wrist_roll_joint=-2.128, right_wrist_pitch_joint=0.4325, right_wrist_yaw_joint=-1.24)
+        p = pilot(**inside)
         p.settings["balance_solve"]["on"] = False
         p.settings["start_pose"].update(other_foot_xy_m=None, other_foot_heading_deg=None)
         with self.assertRaisesRegex(ShotPlacementError, "No collision-free"):
             self.ctrl.reset(p)
-        self.ctrl.reset(pilot(right_shoulder_roll_joint=-0.158))   # the cradle moves the arm until the shot clears
+        self.ctrl.reset(pilot(**inside))   # the cradle moves the arm until the shot clears
         self.assertLessEqual(self.ctrl.contact_info["max_penetration_m"],
                              self.ctrl.shot_contact.settings["max_penetration_m"])
 

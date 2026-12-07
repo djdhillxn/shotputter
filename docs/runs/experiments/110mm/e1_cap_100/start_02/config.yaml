@@ -1,0 +1,125 @@
+robot: {scene: assets/h1_2_shotput_scene.xml, shot_mass_kg: 4.0, shot_diameter_m: 0.11, motor_strength: 1.0}
+keyframes:
+- {file: configs/waypoints/the_pilot.json, knot: start}
+- {file: configs/waypoints/the_one_after_the_initial_stance.json, knot: end_of_turn}
+- file: configs/waypoints/the_release_position.json
+  knot: release
+  joint_scale: {right_wrist_roll_joint: 0.1, right_wrist_pitch_joint: 0.1, right_wrist_yaw_joint: 0.1}
+- {file: configs/waypoints/the_final_resting_one.json, knot: end}
+time:
+  knots: {turn: 32, strike: 20, follow: 60}
+  durations_s:
+    turn: [0.25, 1.5]
+    strike: [0.08, 0.5]
+    follow: [0.3, 2.0]
+  max_step_ms: {turn: 35.0, strike: 18.0, follow: 35.0}
+  fine: {ratio: 3.5, into_strike: 6, after_release: 12, out_of_strike: 8}
+limits:
+  joint_margin_rad: 0.02
+  joint_margin_rad_by_joint:
+  - [hip_yaw, 0.08]
+  - [ankle_roll, 0.05]
+  torque_fraction: 0.85
+  torque_fraction_by_joint:
+  - [ankle, 0.6]
+  - [shoulder_pitch, 0.8]
+  - [shoulder_roll, 0.8]
+  - [shoulder_yaw, 0.7]
+  - [elbow, 0.7]
+  - [wrist, 0.7]
+feet:
+  points: [tip+y, tip-y, toe+y, toe-y, heel+y, heel-y, tip]
+  friction: 0.8
+  still_friction: 0.3
+  support_band: [0.8, 1.3]
+  cop_margin_m: {still: 0.025, moving: 0.01}
+  lift_to_move: {slide_m: 0.003, per_height: 3.0}
+hand: {settle_s: 0.6, finger_strength_fraction: 0.5}
+rules: {circle_margin_m: 0.02, sector_half_angle_deg: 15.0, shot_at_neck_m: 0.25, neck_drop_tolerance_m: 0.03,
+  behind_shoulders_tolerance_m: 0.02}
+clearance: {min_distance_m: 0.005, horizon_m: 0.05}
+release: {separation_knots: 10}
+finish:
+  recovery_knots: 46
+  min_foot_share: 0.2
+  end_left_share: [0.35, 0.65]
+  capture_knots: 48
+  capture_margin_m: 0.025
+  min_stance_width_m: 0.27
+objective:
+  kind: max_distance
+  target_distance_m: null
+  target_tolerance_m: 0.01
+  keyframe_pull: {pelvis_position: 4.0, pelvis_orientation: 1.0, joints: 1.0}
+  torque_integral: 0.0
+  time_to_release: 0.1
+  recovery_time: 0.0
+  torque_rate: 0.00028
+  force_rate: 0.0078
+rounds:
+- {keyframe_scale: 10.0, complementarity: 0.003, slip: 1.0e-06, max_iter: 250, tol: 0.0001}
+- {keyframe_scale: 1.0, complementarity: 0.0003, slip: 1.0e-07, max_iter: 300, tol: 0.0001}
+- {keyframe_scale: 0.1, complementarity: 3.0e-05, slip: 1.0e-08, max_iter: 450, tol: 0.0001}
+solver:
+  ipopt: {hessian_approximation: limited-memory, limited_memory_max_history: 12, acceptable_tol: 0.001,
+    acceptable_iter: 10, constr_viol_tol: 0.0001, mu_strategy: adaptive, nlp_scaling_method: gradient-based,
+    print_level: 0, sb: 'yes', linear_solver: mumps}
+  warm_start: {warm_start_init_point: 'yes', warm_start_bound_push: 1.0e-06, warm_start_mult_bound_push: 1.0e-06,
+    mu_max: 0.001}
+  log_print_level: 5
+initial_guess:
+  starts:
+  - {turn: 0.6, strike: 0.3, follow: 1.1}
+  - {turn: 0.45, strike: 0.24, follow: 1.0}
+  - {turn: 0.75, strike: 0.34, follow: 1.0}
+  touch_height_m: 0.02
+selection: {max_violation: 0.01, max_between_knots_error: 0.25}
+output: {dir: docs/runs/experiments/110mm/e1_cap_100}
+playback:
+  hold_s: 0.4
+  after_s: 3.0
+  max_s: 8.0
+  release: {finger_open_s: 0.06, open_lead_s: 0.005}
+  finish:
+    after_release_s: 0.25
+    max_com_speed_m_s: 0.25
+    ease_s: 0.9
+    brake_s: 0.25
+    left_share: 0.5
+    left_share_band: [0.25, 0.75]
+    max_trunk_tilt_deg: 15.0
+  pd: {gain_scale: 2.0, com_feedback: true, heading_feedback: 1.0, hip_balance_gain: 60.0, step_gain: 0.45,
+    step_ik_damping: 0.05, loaded_point_n: 20.0, min_support_span_m: 0.03}
+  tsid:
+    control_every_steps: 2
+    kp_pelvis: 100.0
+    kp_joints: 400.0
+    damping_ratio: 1.0
+    friction: 0.7
+    touch_height_m: 0.004
+    weights: {base: 1000.0, contact: 100.0, track_pelvis: 10.0, track_joints: 1.0, limit: 1000.0, feedforward: 3.0}
+  judging: {landing_height_m: 0.002, shot_rest_speed_m_s: 0.02, fallen_pelvis_height_m: 0.55, still_window_s: 0.5,
+    still_com_speed_m_s: 0.01, foot_floor_height_m: 0.01}
+  recording: {every_steps: 4}
+  pictures:
+    camera:
+      lookat: [0.5, 0.0, 0.9]
+      distance: 3.4
+      azimuth: 90.0
+      elevation: -10.0
+    landing_camera:
+      lookat: [2.4, -0.5, 0.2]
+      distance: 7.0
+      azimuth: 90.0
+      elevation: -30.0
+    still_size: [480, 400]
+    gif_size: [400, 330]
+    gif_frame_s: 0.02
+    gif_frame_ms: 40
+  viewer:
+    speed: 0.25
+    camera:
+      lookat: [0.5, 0.0, 0.9]
+      distance: 3.6
+      azimuth: 90.0
+      elevation: -10.0

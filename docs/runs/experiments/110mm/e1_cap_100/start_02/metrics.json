@@ -1,0 +1,88 @@
+{
+  "error": null,
+  "release_reason": "commanded_release",
+  "motor_strength": 1.0,
+  "release": {
+    "time_after_start_s": 0.8464,
+    "planned_time_s": 0.8434,
+    "pos_m": [
+      1.226,
+      -0.445,
+      1.827
+    ],
+    "vel_m_s": [
+      5.822,
+      -1.125,
+      2.699
+    ],
+    "speed_m_s": 6.515,
+    "elevation_deg": 24.5,
+    "azimuth_deg": -10.9
+  },
+  "landing": {
+    "measured": true,
+    "xy_m": [
+      6.676,
+      -1.498
+    ],
+    "sector_angle_deg": -12.65,
+    "distance_past_rim_m": 5.774,
+    "time_after_start_s": 1.7825,
+    "rolled_to_xy_m": [
+      7.475,
+      -1.663
+    ],
+    "rolled_m": 0.816
+  },
+  "shot_touched_robot_after_release": false,
+  "shot_touched_robot_time_after_start_s": null,
+  "tracking_error_rad": {
+    "right_elbow_joint": 0.975,
+    "right_shoulder_yaw_joint": 0.644,
+    "right_shoulder_pitch_joint": 0.559,
+    "right_wrist_roll_joint": 0.542,
+    "left_shoulder_roll_joint": 0.465
+  },
+  "finish": {
+    "mode": "balance",
+    "from_s": 1.0935,
+    "stance_solved": true
+  },
+  "lowest_pelvis_m": 0.806,
+  "fell": false,
+  "end": {
+    "window_s": 0.5,
+    "max_com_speed_m_s": 0.0003,
+    "floor_touched_by": [],
+    "still": true
+  },
+  "stood": true,
+  "feet_max_radius_m": 1.013,
+  "feet_inside_circle": true,
+  "planned": {
+    "release": {
+      "pos_m": [
+        1.233,
+        -0.448,
+        1.817
+      ],
+      "vel_m_s": [
+        5.877,
+        -1.199,
+        2.801
+      ],
+      "speed_m_s": 6.62,
+      "elevation_deg": 25.0,
+      "azimuth_deg": -11.5,
+      "flight_s": 0.949
+    },
+    "landing": {
+      "xy_m": [
+        6.813,
+        -1.586
+      ],
+      "sector_angle_deg": -13.1,
+      "distance_past_rim_m": 5.927
+    }
+  }
+}
