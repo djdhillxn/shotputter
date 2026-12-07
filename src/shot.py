@@ -28,6 +28,9 @@ import numpy as np
 
 from .utils import descends
 
+# New optimizer runs use the common diameter. The contact model also reads saved scenes at the
+# competition diameters used by earlier runs.
+SHOT_DIAMETER_M = 0.110
 # World Athletics rules for the shot put: each implement's mass (kg) and its allowed diameter (m)
 SHOT_RULES = {7.26: (0.110, 0.130),      # the men's shot (the scene's: 110 mm)
               4.0: (0.095, 0.110)}       # the women's shot

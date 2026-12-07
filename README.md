@@ -70,6 +70,8 @@ use: 80 % for the hips, knees, torso and shoulder pitch and roll, 60 % for the a
 the shoulder yaw, elbow and wrist motors (the rest is headroom for the feedback that tracks the plan
 in physics). E1 scales all 27 of them alike.
 
+E1 and E2 use the 4 kg shot. Its diameter is 110 mm, the same as the 7.26 kg baseline.
+
 With the environment active, one command runs all eight settings, one after another:
 
 ```bash
@@ -79,10 +81,11 @@ bash run_experiments.sh
 For each setting, [run_experiments.sh](run_experiments.sh) solves the optimization from its three
 starts, replays every start in MuJoCo physics (`--play`), and at the end runs
 [docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
-(the lowest-objective start that the optimizer accepts and that stays upright and legal in physics)
+(the lowest-objective start that the optimizer accepts, releases on command within 25 ms of plan,
+and stays upright and legal in physics)
 and writes the paper's results table (`table.tex`) and the data of its experiment figure (`e1.csv`,
-`e2.csv`) to `docs/experiments/`. The eight settings take about 2 to 3 hours on our 8 GB M1 MacBook
-Pro; the runs themselves go to `docs/runs/experiments/`, which is not in git.
+`e2.csv`) to `docs/experiments/`. The eight settings take hours to solve. Runs with the current
+110 mm shot and 60-interval recovery grid go to `docs/runs/experiments/110mm/`.
 
 ```bash
 bash run_experiments.sh e1_cap_080 e2_target_2.5m      # only these settings
@@ -90,7 +93,8 @@ python docs/collect_experiments.py                    # collect again, without s
 ```
 
 A setting already solved, or a start already replayed, is skipped when the script runs again, so an
-interrupted run can simply be started again; delete `docs/runs/experiments/<setting>` to redo one.
+interrupted run can simply be started again. Move `docs/runs/experiments/110mm/<setting>` aside to
+start a fresh run of that setting.
 
 <!-- describing the machine and throwing arena. -->
 ## The Standing Technique
@@ -329,11 +333,16 @@ python -m src.traj_opt --play docs/runs/my_run/start_02             # that start
 mjpython -m src.traj_opt --view docs/runs/my_run/start_02           # watch it at quarter speed, looping
 python -m src.traj_opt --list docs/runs/my_run/start_02             # its knots: time, feet, loads
 python -m src.traj_opt --export docs/runs/my_run/start_02 --knot 10 --out configs/waypoints/MY_POSE.json
+python -m src.traj_opt --warm docs/latest_put --out docs/runs/continued_put
 ```
 
+The default follow-through has 60 intervals with a 35 ms maximum step and finer steps immediately
+after release. The grid permits up to 1.70 s of follow-through. A `--warm` start adds a saved motion
+to the three cold starts. Its poses are resampled on the current grid, its phase durations are
+preserved within the current bounds, and its forces and torques are refitted for the current model.
+
 The three starts of `optimization.yaml` (three guesses at how long each phase lasts; the solver
-then chooses the durations) solve in parallel, one process and one progress bar each: about 12
-minutes and 3.3 GB of memory together on our 8 GB M1 MacBook Pro, so we run one solve at a time.
+then chooses the durations) solve in parallel, one process and one progress bar each.
 IPOPT's log of each round grows as it goes (`tail -f docs/runs/my_run/start_00/ipopt.round1.txt`).
 `best.json` picks, among the starts that meet every constraint and are trusted between knots, the
 one with the lowest objective. A run folder holds:

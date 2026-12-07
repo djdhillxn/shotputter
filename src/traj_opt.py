@@ -93,13 +93,14 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from scipy.interpolate import PchipInterpolator
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, QhullError
 
 from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
-from .shot import SHOT_RULES, ballistic_flight
+from .shot import SHOT_DIAMETER_M, SHOT_RULES, ballistic_flight
 from .stance import BODY, FLAT_POINTS, NX, StanceModel, static_forces
 from .utils import azimuth_deg, descends, elevation_deg, skew
 
@@ -218,11 +219,10 @@ def check_config(config):
                              f"{SLIP_CEILING:g}: not {slip!r}. The 1e-3, 3e-4, 1e-4 of the evening of 2026-11-27 were "
                              f"weight x m and here would let a loaded foot slide millimetres a step")
     mass, diameter = config["robot"]["shot_mass_kg"], config["robot"]["shot_diameter_m"]
-    rule = next((m for m in SHOT_RULES if number(mass) and math.isclose(mass, m)), None)
-    if rule is None or not (number(diameter) and SHOT_RULES[rule][0] - 1e-9 <= diameter <= SHOT_RULES[rule][1] + 1e-9):
-        raise ValueError(f"robot.shot_mass_kg and shot_diameter_m: a competition shot, the mass in kg and the "
-                         f"diameter in m one of {', '.join(f'{m} kg with {lo}-{hi} m' for m, (lo, hi) in SHOT_RULES.items())}"
-                         f" (World Athletics), not {mass!r} kg and {diameter!r} m")
+    if not (number(mass) and any(math.isclose(mass, m) for m in SHOT_RULES)):
+        raise ValueError(f"robot.shot_mass_kg must be one of {sorted(SHOT_RULES)}, got {mass!r}")
+    if not (number(diameter) and math.isclose(diameter, SHOT_DIAMETER_M, rel_tol=0.0, abs_tol=1e-9)):
+        raise ValueError(f"robot.shot_diameter_m must be {SHOT_DIAMETER_M:.3f} m for both shots, got {diameter!r}")
     return config
 
 
@@ -231,10 +231,11 @@ def scene_path(config):
 
 
 def load_scene(config):
-    """The MuJoCo model of the arena (robot.scene) with the shot robot.shot_mass_kg and
-    robot.shot_diameter_m make: the scene's own is the men's 7.26 kg, 110 mm shot; the women's is 4.0
-    kg and 95-110 mm (World Athletics, shot.SHOT_RULES). Its inertia follows, a uniform sphere's
-    (2/5 m r^2, as the scene's). A run config from before 2026-11-27 has neither key: the scene's."""
+    """Load the arena with the configured shot and its uniform-sphere inertia (2/5 m r^2).
+
+    New solves use 110 mm. Playback honors the diameter in an archived run's config so its cradle
+    still matches the physical shot. Run configs with neither shot setting use the scene's shot.
+    """
     path = scene_path(config)
     model = mujoco.MjModel.from_xml_path(path)
     shot, geom = model.body("shot_ball").id, model.geom("shot_geom").id
@@ -1604,47 +1605,54 @@ def initial_guess(problem, durations=None):
     z = np.zeros(problem.n)
     z[problem.off["x"]:problem.off["x"] + (N + 1) * NX] = X.ravel()
     z[problem.off["dur"]:problem.off["dur"] + 3] = dur / problem.time_unit
-    X, T, F, L, dur = problem.unpack(z)                # views into z
-    hold = problem.hold(z)
-    P = [tm.corners(tm.fk(x)) for x in X]
-    for k in list(range(N)) + ["hold", "settle"]:
-        _fit_forces(problem, z, X, T, F, L, hold, dur, P, k)
-    _fit_capture(problem, z)
-    lb, ub = problem.lb, problem.ub
-    return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
+    return _refit_inputs(problem, z)
 
 
 def guess_from_plan(problem, run_dir):
-    """A start from an earlier solution with the same knots: its poses, its phases' durations,
-    forces and torques; the start hold and the end stance are refitted. Clipped into the current
-    bounds."""
+    """Resample a saved motion phase by phase, then fit inputs to the current model and bounds."""
+    run_dir = Path(run_dir)
     tm = problem.tm
-    plan = np.load(Path(run_dir) / "plan.npz")
-    if len(plan["t"]) != problem.N + 1 or int(plan["release_knot"]) != problem.r:
-        raise ValueError(f"{run_dir}: a warm start needs the same knots as that solution")
+    old_grid = load_yaml(run_dir / "config.yaml")["time"]["knots"]
+    old_counts = [old_grid[name] for name in SEGMENTS]
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in old_counts):
+        raise ValueError(f"{run_dir}: invalid warm-start phase knot counts {old_counts}")
+    old_knots = np.cumsum([0, *old_counts])
+    with np.load(run_dir / "plan.npz") as plan:
+        t, qpos = plan["t"], plan["qpos"]
+        if (t.shape != (old_knots[-1] + 1,) or int(plan["release_knot"]) != old_knots[2]
+                or not np.all(np.isfinite(t)) or not np.all(np.diff(t) > 0.0)):
+            raise ValueError(f"{run_dir}: warm-start knot times must be increasing and match the saved phase grid")
+    if qpos.shape != (len(t), tm.m.nq) or not np.all(np.isfinite(qpos)):
+        raise ValueError(f"{run_dir}: warm-start poses must match the current robot model")
+
     z = np.zeros(problem.n)
-    X, T, F, L, _ = problem.unpack(z)
-    X[:] = np.array([tm.pose(q) for q in plan["qpos"]])
-    X[:, 3] = np.unwrap(X[:, 3])
-    T[:] = plan["tau"] / tm.tau_max
-    old = plan["forces"] / tm.weight
-    old_points = load_run(run_dir)[0]["feet"]["points"]    # that plan's own sole points, matched by name
-    F[:] = 0.0
-    for i, name in enumerate(old_points):
-        if name in tm.points:
-            j = tm.points.index(name)
-            F[:, j], F[:, problem.per_foot + j] = old[:, i], old[:, len(old_points) + i]
-    L[:] = plan["cradle_forces"] / tm.shot_weight
-    steps = np.diff(plan["t"])                         # its phases' durations
-    z[problem.off["dur"]:problem.off["dur"] + 3] = np.bincount(problem.seg, steps, 3) / problem.time_unit
+    duration_ids = [problem.idur(p) for p in range(len(SEGMENTS))]
+    old_phase_times = t[old_knots]
+    z[duration_ids] = np.clip(np.diff(old_phase_times) / problem.time_unit,
+                              problem.lb[duration_ids], problem.ub[duration_ids])
+    X, _, _, _, dur = problem.unpack(z)
+    new_times = problem.times(dur)
+    new_knots = [0, problem.na, problem.r, problem.N]
+    source_times = np.interp(new_times, new_times[new_knots], old_phase_times)
+    poses = np.array([tm.pose(q) for q in qpos])
+    poses[:, 3] = np.unwrap(poses[:, 3])
+    X[:] = PchipInterpolator(t, poses, axis=0)(source_times)
+    X[-(problem.rest_knots + 1):] = X[-1]
+    pose_bounds = slice(problem.off["x"], problem.off["tau"])
+    np.clip(X, problem.lb[pose_bounds].reshape(X.shape), problem.ub[pose_bounds].reshape(X.shape), out=X)
+    return _refit_inputs(problem, z)
+
+
+def _refit_inputs(problem, z):
+    """Fit cradle forces, floor loads, motor torques, both static endpoints and capture weights."""
     X, T, F, L, dur = problem.unpack(z)
     hold = problem.hold(z)
+    tm = problem.tm
     P = [tm.corners(tm.fk(x)) for x in X]
-    for k in ("hold", "settle"):
+    for k in [*range(problem.N), "hold", "settle"]:
         _fit_forces(problem, z, X, T, F, L, hold, dur, P, k)
     _fit_capture(problem, z)
-    lb, ub = problem.lb, problem.ub
-    return np.clip(z, np.where(np.isfinite(lb), lb, -1e19), np.where(np.isfinite(ub), ub, 1e19))
+    return np.clip(z, problem.lb, problem.ub)
 
 
 def _fit_forces(problem, z, X, T, F, L, hold, dur, P, k):
@@ -2104,7 +2112,7 @@ def main():
     solving.add_argument("--starts", type=int, help="use the first N start timings of the config (default: all)")
     solving.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
     solving.add_argument("--warm", metavar="RUN_DIR", action="append", default=[],
-                         help="also start from an earlier solution (same knots); repeatable")
+                         help="also start from an earlier motion, resampled and refitted; repeatable")
     solved = parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")

@@ -14,9 +14,10 @@ the slides build while the sweep is still running.
 
 The start reported for a setting: of its starts that pass the optimizer's own test (largest
 constraint violation below selection.max_violation, trusted between knots) and that, replayed in
-physics, stay upright, keep both feet inside the circle and land inside the sector, the one with
-the lowest objective. "valid" in the CSV counts those starts. If none passes, the lowest-objective
-start that passes the optimizer's test is reported with a note (and a dagger in the table).
+physics, release on command near the planned time, stay upright, keep both feet inside the circle and
+land inside the sector, the one with the lowest objective. "valid" in the CSV counts those starts.
+If none passes, the lowest-objective start that passes the optimizer's test is reported with a note
+(and a dagger in the table).
 Planned numbers come from summary.json (D_plan, and E = sum_k dt_k |tau_k / tau_max|^2), physics
 numbers from metrics.json (D_phys and the release speed, elevation and height).
 
@@ -27,6 +28,7 @@ From shotputter/ (run_experiments.sh ends with it):
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -36,6 +38,7 @@ sys.path.insert(0, str(ROOT))
 from src.configuration import load_optimization, load_yaml, repo_path  # noqa: E402
 
 SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34.92 deg wide
+RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
 COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid",
            "D_plan", "D_phys", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan", "z_rel_plan",
            "E", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
@@ -59,14 +62,29 @@ def physics_problem(m):
     """Why a replay does not count (None when it does)."""
     if m is None:
         return "not replayed"
+    if m["error"]:
+        return f"error: {m['error']}"
+    release = m.get("release")
+    if not release:
+        return "shot not released"
+    reason = m.get("release_reason")
+    if reason != "commanded_release":
+        return "grip loss" if reason == "grip_loss" else "release was not commanded"
+    actual, planned = release.get("time_after_start_s"), release.get("planned_time_s")
+    if not all(type(t) in (int, float) and math.isfinite(t) for t in (actual, planned)):
+        return "release timing unavailable"
+    if not planned - RELEASE_TIME_TOLERANCE_S <= actual <= planned + RELEASE_TIME_TOLERANCE_S:
+        return "released outside the timing window"
+
     landing = m.get("landing")
-    for failed, why in ((m["error"], f"error: {m['error']}"), (landing is None, "shot not released"),
-                        (landing is not None and not landing["measured"], "shot did not land"),
-                        (m["fell"], "fell"), (not m["feet_inside_circle"], "a foot outside the circle"),
-                        (landing is not None and abs(landing["sector_angle_deg"]) > SECTOR_HALF_ANGLE_DEG,
-                         "landed outside the sector")):
-        if failed:
-            return why
+    if landing is None or not landing["measured"]:
+        return "shot did not land"
+    if m["fell"]:
+        return "fell"
+    if not m["feet_inside_circle"]:
+        return "a foot outside the circle"
+    if abs(landing["sector_angle_deg"]) > SECTOR_HALF_ANGLE_DEG:
+        return "landed outside the sector"
     return None
 
 
@@ -83,7 +101,7 @@ def start_row(folder):
            "E": s["torque_integral_s"], "t_rel": t["release_s"], "T_turn": t["turn"]["duration_s"],
            "T_strike": t["strike"]["duration_s"], "T_follow": t["follow"]["duration_s"],
            "follow_set_by": t["follow"]["set_by"]}
-    if m is not None and m.get("landing") is not None:
+    if m is not None and m.get("landing") is not None and m.get("release"):
         row.update(D_phys=m["landing"]["distance_past_rim_m"], v_rel=m["release"]["speed_m_s"],
                    theta_rel=m["release"]["elevation_deg"], z_rel=m["release"]["pos_m"][2],
                    sector_deg=m["landing"]["sector_angle_deg"])
@@ -135,7 +153,7 @@ def table_tex(e1, e2):
         return f"{label}{mark} & " + " & ".join("--" if v is None else f"${v:.{p}f}$" for v, p in cells) + r" \\"
     lines = ["% WRITTEN BY docs/collect_experiments.py from the runs of configs/trajopt/experiments/: run it",
              "% again (python docs/collect_experiments.py), do not edit. A dagger marks a setting none of whose",
-             "% starts stayed upright and legal in physics (its csv row says why); \\tbd{--} a setting not solved",
+             "% starts passed the physics checks (its csv row says why); \\tbd{--} a setting not solved",
              "% yet; -- one not replayed yet.", TABLE_HEAD]
     lines.append(r"\multicolumn{7}{@{}l}{\emph{Maximum distance at a torque cap}} \\")
     lines += [line(rf"${s['cap_pct']}\%$", s["row"]) for s in sorted(e1, key=lambda s: -s["cap_pct"])]

@@ -5,14 +5,12 @@
 # parallel), replays each start in MuJoCo physics, and at the end collects the results into
 # docs/experiments/ (the paper's results table and the data of its experiment figure).
 #
-#   bash run_experiments.sh                  # all 8 settings, one after another (about 2-3 h on an M1)
+#   bash run_experiments.sh                  # all 8 settings, one after another
 #   bash run_experiments.sh e1_cap_060       # only the settings named (config file names without .yaml)
 #
-# Run it with the shotputter conda environment active; it works from any folder. One setting runs at
-# a time (its three starts take about 3.3 GB of memory together). A setting already solved (its
-# best.json exists) is not solved again and a start already replayed (its metrics.json exists) is
-# not replayed again, so an interrupted run can simply be started again; delete
-# docs/runs/experiments/<setting> to redo a setting.
+# Run it from any folder with the shotputter conda environment active. One setting runs at a time.
+# The script reuses completed solves (best.json) and replays (metrics.json) on restart. Move
+# docs/runs/experiments/110mm/<setting> aside to redo a setting.
 
 set -u
 cd "$(dirname "$0")" || exit 1

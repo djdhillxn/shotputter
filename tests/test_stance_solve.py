@@ -14,8 +14,8 @@ import mujoco
 import numpy as np
 
 from src.controller import ThrowTrajectoryParams, WholeBodyShotPutController
-from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, foot_targets, hold_torques, solve_stance
-from src.utils import heading, world_vertices
+from src.stance import FOOT_ORIGIN_HEIGHT_M, LEG_INDICES, foot_targets, hold_torques, solve_stance, static_forces
+from src.utils import heading, skew, world_vertices
 
 ROOT = Path(__file__).resolve().parents[1]
 WAYPOINTS = ROOT / "configs/waypoints"
@@ -92,6 +92,17 @@ class StanceSolveTests(unittest.TestCase):
             P = statics.soles.points_world(self.data)[feet.start:feet.stop]
             cop = f[feet.start:feet.stop, 2] @ P[:, :2] / f[feet.start:feet.stop, 2].sum()
             np.testing.assert_allclose(cop, statics.soles.center_world(self.data, side)[:2], atol=0.005)
+
+    def test_floor_force_fit_handles_three_collinear_toe_points(self):
+        points = np.array([[0.15, -0.04, 0.0], [0.15, 0.04, 0.0], [0.15, 0.0, 0.0],
+                           [-0.15, -0.04, 0.1], [-0.15, 0.04, 0.1], [-0.15, 0.0, 0.1]])
+        jacobian = np.array([np.c_[np.eye(3), -skew(point)] for point in points])
+        need = np.array([0.0, 0.0, 600.0, 0.0, -90.0, 0.0])
+        forces, _ = static_forces(jacobian, points, np.zeros((2, 3)), need, 3,
+                                  active=[True, True, True, False, False, False])
+        np.testing.assert_allclose(np.einsum("nkj,nk->j", jacobian, forces), need, atol=1e-8)
+        np.testing.assert_array_equal(forces[3:], 0.0)
+        self.assertGreaterEqual(forces[:, 2].min(), 0.0)
 
     def test_cradle_turns_palm_up_within_arm_torque_limits(self):
         """The grip: the palm up (GRIP_UP), the shot and the hand clear of the body, and every motor

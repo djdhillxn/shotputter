@@ -1,5 +1,7 @@
 """Whole-body trajectory optimization (src/traj_opt.py): model terms, derivatives, ballistics."""
 
+from pathlib import Path
+import tempfile
 import unittest
 
 import mujoco
@@ -355,35 +357,79 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertLess(err[checked].max(), 1e-6, f"column {c}")
 
     def test_a_womens_shot(self):
-        """robot.shot_mass_kg and shot_diameter_m: the default is the scene's own men's shot (7.26 kg, 110
-        mm: the model is the scene file's, unchanged); the women's 4 kg, 95 mm shot changes only the
-        shot's mass, size and uniform-sphere inertia, the hand holds it (placed on the palm: the hand
-        site is the 110 mm shot's centre) and the optimization models it. Any pair the rules do not
-        allow is refused."""
+        """New plans share the 110 mm diameter. Playback can still load an archived 95 mm shot."""
         default = T.default_config()
         plain = mujoco.MjModel.from_xml_path(T.scene_path(default))
         same = T.load_scene(default)
         for field in ("body_mass", "body_inertia", "geom_size", "body_subtreemass", "dof_invweight0", "actuator_ctrlrange"):
             np.testing.assert_array_equal(getattr(same, field), getattr(plain, field), field)
         women = T.default_config()
-        women["robot"].update(shot_mass_kg=4.0, shot_diameter_m=0.095)
+        women["robot"]["shot_mass_kg"] = 4.0
         T.check_config(women)
         model = T.load_scene(women)
         shot, geom = model.body("shot_ball").id, model.geom("shot_geom").id
-        self.assertEqual((model.body_mass[shot], model.geom_size[geom, 0]), (4.0, 0.0475))
-        np.testing.assert_allclose(model.body_inertia[shot], 0.4 * 4.0 * 0.0475 ** 2, rtol=1e-12)
+        self.assertEqual((model.body_mass[shot], model.geom_size[geom, 0]), (4.0, 0.055))
+        np.testing.assert_allclose(model.body_inertia[shot], 0.4 * 4.0 * 0.055 ** 2, rtol=1e-12)
         others = np.arange(model.nbody) != shot
         np.testing.assert_array_equal(model.body_mass[others], plain.body_mass[others])
-        np.testing.assert_array_equal(np.delete(model.geom_size, geom, axis=0), np.delete(plain.geom_size, geom, axis=0))
+        np.testing.assert_array_equal(model.geom_size, plain.geom_size)
         cradle = T.measure_cradle(women)
         self.assertEqual(cradle["walls"][0]["body"], "right_wrist_yaw_link")    # it rests on the palm
         tm = T.ThrowModel(cradle, women)
-        self.assertEqual((tm.shot_mass, tm.shot_radius), (4.0, 0.0475))
-        for mass, diameter in ((4.0, 0.12), (7.26, 0.095), (5.0, 0.11)):
+        self.assertEqual((tm.shot_mass, tm.shot_radius), (4.0, 0.055))
+        women["robot"]["shot_diameter_m"] = 0.095
+        self.assertEqual(T.load_scene(women).geom_size[geom, 0], 0.0475)
+        for mass, diameter in ((4.0, 0.095), (7.26, 0.12), (4.0, 0.95), (5.0, 0.11)):
             bad = T.default_config()
             bad["robot"].update(shot_mass_kg=mass, shot_diameter_m=diameter)
             with self.assertRaises(ValueError):
                 T.check_config(bad)
+
+    def test_experiments_inherit_the_extended_recovery_grid(self):
+        config = T.default_config()
+        problem = T.ThrowProblem(self.model, config)
+        self.assertEqual(problem.nf, 60)
+        self.assertAlmostEqual(problem.reach[2], 1.7)
+        self.assertEqual(problem.capture_knots[0] - problem.r, 13)
+        self.assertEqual(problem.two_feet_from - problem.r, 14)
+        for path in sorted((T.ROOT / "configs/trajopt/experiments").glob("*.yaml")):
+            with self.subTest(experiment=path.name):
+                experiment = T.check_config(T.load_optimization(path))
+                self.assertEqual(experiment["time"], config["time"])
+                self.assertEqual(experiment["finish"], config["finish"])
+                self.assertEqual(experiment["robot"]["shot_diameter_m"], 0.110)
+
+    def test_warm_start_resamples_phases_and_refits_saved_inputs(self):
+        old = self.problem
+        config = self.few_knots(self.bare(T.default_config()), follow=6)
+        config["time"]["knots"]["turn"] = 6
+        config["time"]["max_step_ms"]["follow"] = 180.0
+        config["finish"]["capture_knots"] = 2
+        problem = T.ThrowProblem(self.model, config)
+        poses, _, _, _, old_durations = old.unpack(self.z)
+        qpos = np.array([self.model.qpos(x) for x in poses])
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            T.dump_yaml(old.cfg, folder / "config.yaml")
+            motion = dict(t=old.times(old_durations), qpos=qpos, release_knot=old.r)
+            np.savez(folder / "plan.npz", **motion, tau=np.full((old.N, 27), np.nan),
+                     forces=np.full((old.N, 2, 3), np.nan), cradle_forces=np.full((old.r, 1), np.nan))
+            z = T.guess_from_plan(problem, folder)
+            np.savez(folder / "plan.npz", **motion)
+            np.testing.assert_array_equal(z, T.guess_from_plan(problem, folder))
+            np.savez(folder / "plan.npz", **dict(motion, release_knot=old.r - 1))
+            with self.assertRaisesRegex(ValueError, "saved phase grid"):
+                T.guess_from_plan(problem, folder)
+
+        X, tau, forces, cradle, durations = problem.unpack(z)
+        old_boundaries = poses[[0, old.na, old.r, old.N]]
+        np.testing.assert_allclose(X[[0, problem.na, problem.r, problem.N]], old_boundaries, atol=1e-12)
+        np.testing.assert_allclose(durations, [*old_durations[:2], problem.reach[2]])
+        np.testing.assert_array_equal(X[-3:], np.tile(X[-1], (3, 1)))
+        self.assertTrue(np.all(np.isfinite(z)))
+        self.assertTrue(np.all(z >= problem.lb) and np.all(z <= problem.ub))
+        for fitted in (tau, forces, cradle, *problem.hold(z), *problem.settle(z), z[problem.ibeta(problem.N)]):
+            self.assertGreater(np.linalg.norm(fitted), 0.0)
 
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the

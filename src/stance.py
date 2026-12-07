@@ -607,7 +607,11 @@ def static_forces(J, points, centers, need, per_foot, active=None):
         H = Wc.T @ (weights[:, None] * Wc) + TORQUE_WEIGHT * act.T @ act + SPREAD_WEIGHT * np.eye(int(cols.sum()))
         kkt = np.block([[H, base.T], [base, np.zeros((6, 6))]])
         rhs = np.r_[TORQUE_WEIGHT * act.T @ need[6:], need[:6]]
-        sol = np.linalg.lstsq(kkt, rhs, rcond=None)[0] if on.sum() < 3 else np.linalg.solve(kkt, rhs)
+        # Three collinear points on a toe edge cannot supply all six base wrench components.
+        if base.shape[1] < base.shape[0] or np.linalg.matrix_rank(base) < base.shape[0]:
+            sol = np.linalg.lstsq(kkt, rhs, rcond=None)[0]
+        else:
+            sol = np.linalg.solve(kkt, rhs)
         f[:] = 0.0
         f[cols] = sol[:int(cols.sum())]
         fz = np.where(on, f[2::3], 0.0)
