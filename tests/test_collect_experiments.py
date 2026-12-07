@@ -6,14 +6,31 @@ import unittest
 from docs.collect_experiments import physics_problem, pick
 
 
-def metrics(reason="commanded_release", actual=1.005):
+def metrics(reason="commanded_release", actual=1.005, distance=4.0):
     return {
-        "error": None, "release_reason": reason, "fell": False, "feet_inside_circle": True,
-        "feet_max_radius_m": 1.0,
+        "error": None, "release_reason": reason, "fell": False, "stood": True, "feet_inside_circle": True,
+        "feet_max_radius_m": 1.0, "shot_touched_robot_after_release": False,
+        "end": {"window_s": 0.5, "max_com_speed_m_s": 0.0001, "floor_touched_by": [], "still": True},
         "release": {"planned_time_s": 1.0, "time_after_start_s": actual,
                     "speed_m_s": 5.0, "elevation_deg": 20.0, "pos_m": [0.0, 0.0, 1.8]},
-        "landing": {"measured": True, "sector_angle_deg": 0.0, "distance_past_rim_m": 4.0},
+        "landing": {"measured": True, "sector_angle_deg": 0.0, "distance_past_rim_m": distance},
     }
+
+
+def run_folder(folder, starts):
+    """A run folder with one start per (planned distance, objective, its metrics.json)."""
+    phase = {"duration_s": 0.5, "set_by": "objective"}
+    for i, (planned, objective, replay) in enumerate(starts):
+        path = Path(folder) / f"start_{i:02d}"
+        path.mkdir()
+        summary = {"landing": {"distance_past_rim_m": planned}, "release": metrics()["release"],
+                   "timing": {"release_s": 1.0, "turn": phase, "strike": phase, "follow": phase},
+                   "violations": {"dynamics": 0.0}, "between_knots": {"trusted": True},
+                   "torque_integral_s": 1.0, "objective": {"total": objective}}
+        (path / "summary.json").write_text(json.dumps(summary))
+        (path / "metrics.json").write_text(json.dumps(replay))
+        (path / "config.yaml").write_text("selection: {max_violation: 0.01}\n")
+    return Path(folder)
 
 
 class ExperimentCollectorTests(unittest.TestCase):
@@ -28,21 +45,32 @@ class ExperimentCollectorTests(unittest.TestCase):
             self.assertEqual(physics_problem(metrics(actual=actual)), "release timing unavailable")
         self.assertEqual(physics_problem(dict(metrics(), release=None)), "shot not released")
 
-    def test_collector_skips_a_higher_scoring_grip_loss(self):
-        phase = {"duration_s": 0.5, "set_by": "objective"}
-        summary = {"landing": {"distance_past_rim_m": 4.0}, "release": metrics()["release"],
-                   "timing": {"release_s": 1.0, "turn": phase, "strike": phase, "follow": phase},
-                   "violations": {"dynamics": 0.0}, "between_knots": {"trusted": True},
-                   "torque_integral_s": 1.0}
+    def test_a_start_counts_only_if_the_robot_stood_and_the_shot_flew_free(self):
+        """metrics.json's stood (it never fell, and ended still on its soles alone) and its touch of the
+        shot after release; a replay made before those checks has to be played again."""
+        self.assertEqual(physics_problem(dict(metrics(), shot_touched_robot_after_release=True)),
+                         "the shot touched the robot after release")
+        lying = dict(metrics(), stood=False, end=dict(metrics()["end"], floor_touched_by=["torso_link"], still=False))
+        self.assertEqual(physics_problem(lying), "ended with more than its soles on the floor")
+        self.assertEqual(physics_problem(dict(lying, fell=True)), "fell")
+        moving = dict(metrics(), stood=False, end=dict(metrics()["end"], max_com_speed_m_s=0.2, still=False))
+        self.assertEqual(physics_problem(moving), "not still at the end")
+        old = metrics()
+        del old["stood"]
+        self.assertIn("--play it again", physics_problem(old))
+
+    def test_the_farthest_valid_physical_throw_is_reported(self):
+        """E1: of the valid starts, the one that throws farthest in physics (not the farthest plan, not
+        the lowest objective); E2 (farthest=False): the lowest objective. With none valid, best.json's
+        start (the farthest plan), with the reason it does not count."""
         with tempfile.TemporaryDirectory() as folder:
-            run = Path(folder)
-            for start, replay, score in ((0, metrics("grip_loss"), -5.0), (1, metrics(), -4.0)):
-                path = run / f"start_{start:02d}"
-                path.mkdir()
-                (path / "summary.json").write_text(json.dumps(dict(summary, objective={"total": score})))
-                (path / "metrics.json").write_text(json.dumps(replay))
-                (path / "config.yaml").write_text("selection: {max_violation: 0.01}\n")
+            run = run_folder(folder, [(5.0, -5.0, metrics("grip_loss", distance=5.0)),
+                                      (4.0, -4.0, metrics(distance=3.6)),
+                                      (3.9, -3.9, metrics(distance=3.8))])
             row = pick(run)
-            self.assertEqual((row["start"], row["valid"]), (1, 1))
-            (run / "start_01" / "metrics.json").unlink()
-            self.assertEqual((pick(run)["valid"], pick(run)["note"]), (0, "grip loss"))
+            self.assertEqual((row["start"], row["valid"], row["D_phys"], row["stood"]), (2, 2, 3.8, 1))
+            self.assertEqual(pick(run, farthest=False)["start"], 1)
+            for i in (1, 2):
+                (run / f"start_{i:02d}" / "metrics.json").unlink()
+            row = pick(run)
+            self.assertEqual((row["start"], row["valid"], row["note"]), (0, 0, "grip loss"))

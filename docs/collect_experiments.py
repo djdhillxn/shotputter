@@ -1,7 +1,8 @@
 """Collect the paper's experiments into the files the paper and the slides read.
 
-For every setting in configs/trajopt/experiments/ (E1: maximum distance at 100, 80 and 60 % of the
-nominal torque caps; E2: five target distances at least effort) this reads the run in its
+For every setting in configs/trajopt/experiments/ (E1: maximum distance with every body motor at 100,
+80 and 60 % strength, robot.motor_strength, in the plan and in physics; E2: five target distances at
+least effort) this reads the run in its
 output.dir (each start's summary.json and config.yaml, and metrics.json once --play has replayed
 it), picks the start to report and writes, in docs/experiments/:
 
@@ -14,10 +15,12 @@ the slides build while the sweep is still running.
 
 The start reported for a setting: of its starts that pass the optimizer's own test (largest
 constraint violation below selection.max_violation, trusted between knots) and that, replayed in
-physics, release on command near the planned time, stay upright, keep both feet inside the circle and
-land inside the sector, the one with the lowest objective. "valid" in the CSV counts those starts.
-If none passes, the lowest-objective start that passes the optimizer's test is reported with a note
-(and a dagger in the table).
+physics, release on command near the planned time, never touch the shot again after release, stand
+(never fall, and end still with only the soles on the floor: metrics.json's stood), keep both feet
+inside the circle and land inside the sector, the one that throws farthest in physics (E1) or has the
+lowest objective (E2). "valid" in the CSV counts those starts. If none passes, the start best.json
+takes is reported (of the starts that pass the optimizer's test, the farthest plan, or for E2 the
+lowest objective) with a note (and a dagger in the table).
 Planned numbers come from summary.json (D_plan, and E = sum_k dt_k |tau_k / tau_max|^2), physics
 numbers from metrics.json (D_phys and the release speed, elevation and height).
 
@@ -35,24 +38,23 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.configuration import load_optimization, load_yaml, repo_path  # noqa: E402
+from src.configuration import load_yaml, repo_path  # noqa: E402
 
 SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34.92 deg wide
 RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
 COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid",
            "D_plan", "D_phys", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan", "z_rel_plan",
            "E", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
-           "fell", "feet_radius_m", "sector_deg", "note")
+           "fell", "stood", "feet_radius_m", "sector_deg", "note")
 
 
 def settings(config_dir):
-    """Each experiment config: its name, cap (% of the nominal caps), target (None for E1), run folder."""
-    nominal = load_optimization()["limits"]["torque_fraction"]
+    """Each experiment config: its name, cap (the motors' strength, %), target (None for E1), run folder."""
     out = []
     for path in sorted(Path(config_dir).glob("*.yaml")):
         cfg = load_yaml(path)
         objective = cfg["objective"]
-        out.append({"setting": path.stem, "cap_pct": round(100 * cfg["limits"]["torque_fraction"] / nominal),
+        out.append({"setting": path.stem, "cap_pct": round(100 * cfg["robot"]["motor_strength"]),
                     "target_m": objective["target_distance_m"] if objective["kind"] == "target_distance" else None,
                     "tolerance_m": objective["target_tolerance_m"], "run": repo_path(cfg["output"]["dir"])})
     return out
@@ -64,6 +66,8 @@ def physics_problem(m):
         return "not replayed"
     if m["error"]:
         return f"error: {m['error']}"
+    if "stood" not in m:
+        return "replayed before the standing and shot-touch checks: --play it again"
     release = m.get("release")
     if not release:
         return "shot not released"
@@ -75,12 +79,17 @@ def physics_problem(m):
         return "release timing unavailable"
     if not planned - RELEASE_TIME_TOLERANCE_S <= actual <= planned + RELEASE_TIME_TOLERANCE_S:
         return "released outside the timing window"
+    if m["shot_touched_robot_after_release"]:
+        return "the shot touched the robot after release"
 
     landing = m.get("landing")
     if landing is None or not landing["measured"]:
         return "shot did not land"
     if m["fell"]:
         return "fell"
+    if not m["stood"]:
+        return ("ended with more than its soles on the floor" if m["end"]["floor_touched_by"]
+                else "not still at the end")
     if not m["feet_inside_circle"]:
         return "a foot outside the circle"
     if abs(landing["sector_angle_deg"]) > SECTOR_HALF_ANGLE_DEG:
@@ -106,18 +115,25 @@ def start_row(folder):
                    theta_rel=m["release"]["elevation_deg"], z_rel=m["release"]["pos_m"][2],
                    sector_deg=m["landing"]["sector_angle_deg"])
     if m is not None:
-        row.update(fell=int(m["fell"]), feet_radius_m=m["feet_max_radius_m"])
+        row.update(fell=int(m["fell"]), stood=int(m["stood"]) if "stood" in m else None,
+                   feet_radius_m=m["feet_max_radius_m"])
     return row, plan_ok, physics_problem(m), s["objective"]["total"]
 
 
-def pick(run):
-    """The start to report for a run folder (None before it is solved), with starts, valid and note."""
+def pick(run, farthest=True):
+    """The start to report for a run folder (None before it is solved), with starts, valid and note.
+    Of the valid starts (they pass the optimizer's test and the physics checks), the one that throws
+    farthest in physics; with farthest False (a target distance), the one with the lowest objective.
+    If none is valid, the one best.json takes: the farthest plan (or the lowest objective) of the
+    starts that pass the optimizer's test."""
     starts = [start_row(d) for d in sorted(Path(run).glob("start_*")) if (d / "summary.json").exists()]
     if not starts:
         return None
     valid = [st for st in starts if st[1] and st[2] is None]
     pool = valid or [st for st in starts if st[1]] or starts
-    row, plan_ok, problem, _ = min(pool, key=lambda st: st[3])
+    distance = "D_phys" if valid else "D_plan"
+    row, plan_ok, problem, _ = (max(pool, key=lambda st: st[0][distance]) if farthest
+                                else min(pool, key=lambda st: st[3]))
     note = "" if valid else (problem if plan_ok else "no start passes the optimizer's test")
     return dict(row, starts=len(starts), valid=len(valid), note=note)
 
@@ -205,7 +221,7 @@ def main():
     args = parser.parse_args()
     all_settings = settings(args.configs)
     for s in all_settings:
-        s["row"] = pick(s["run"])
+        s["row"] = pick(s["run"], farthest=s["target_m"] is None)
     e1 = [s for s in all_settings if s["target_m"] is None]
     e2 = [s for s in all_settings if s["target_m"] is not None]
     out = Path(args.out)

@@ -885,6 +885,61 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertLess(np.linalg.norm(d.qpos[a:a + 2] - [4.0, 0.0]), 1.0)          # it rolled a short way
         self.assertLess(np.linalg.norm(d.qvel[v:v + 3]), 0.05)                       # and stopped
 
+    def test_motor_strength_caps_the_plan_and_the_physics(self):
+        """robot.motor_strength s: the plan's torque bounds are s times limits.torque_fraction*, and the
+        playback holds every body motor (the fingers keep theirs), its finish's stance solve too, to s
+        times its URDF limit. E1's 80 and 60 % settings differ from the 100 % one in s alone. A run
+        solved before the key existed had full-strength motors; s outside (0, 1] is refused."""
+        from src.playback import BODY, PlanFollower
+        config = self.few_knots(self.bare(T.default_config()))
+        config["robot"]["motor_strength"] = 0.6
+        weak = T.ThrowProblem(self.model, config)
+        np.testing.assert_array_equal(weak.tau_frac, 0.6 * self.problem.tau_frac)
+        np.testing.assert_array_equal(weak.ub[weak.itau(0)], weak.tau_frac)
+        np.testing.assert_array_equal(weak.ub[weak.ihold()[0]], weak.tau_frac)
+        torques = np.concatenate([weak.itau(k) for k in range(weak.N)] + [weak.ihold()[0], weak.isettle()[0]])
+        np.testing.assert_array_equal(weak.ub != self.problem.ub, np.isin(np.arange(weak.n), torques))   # nothing else
+        hw = mujoco.MjModel.from_xml_path(T.scene_path(config)).actuator_ctrlrange
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(weak, self.z, run_dir)
+            follower = PlanFollower(run_dir)
+        np.testing.assert_array_equal(follower.model.actuator_ctrlrange[:BODY], 0.6 * hw[:BODY])
+        np.testing.assert_array_equal(follower.model.actuator_ctrlrange[BODY:], hw[BODY:])
+        np.testing.assert_array_equal(follower.statics.tau_max, 0.6 * hw[:BODY, 1])
+        experiments = T.ROOT / "configs/trajopt/experiments"
+        full = T.load_optimization(experiments / "e1_cap_100.yaml")
+        for name, strength in (("e1_cap_080", 0.8), ("e1_cap_060", 0.6)):
+            setting = T.check_config(T.load_optimization(experiments / f"{name}.yaml"))
+            self.assertEqual(setting["robot"]["motor_strength"], strength)
+            self.assertEqual(dict(setting, robot=dict(setting["robot"], motor_strength=1.0), output=full["output"]), full)
+        self.assertEqual(T.motor_strength({"robot": {"shot_mass_kg": 7.26}}), 1.0)
+        for bad in (0.0, 1.2, -0.5, "0.8", True):
+            config["robot"]["motor_strength"] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(config)
+
+    def test_playback_judges_whether_the_robot_stood(self):
+        """still_at_end: over the run's last window, the top speed of the robot's centre of mass and the
+        bodies other than its feet on the floor; still only when slow and on its soles alone (a robot
+        lying on the floor is slow too). _floor_touches: nothing but the soles in the start stance,
+        the trunk and an arm with the robot on its back."""
+        from src.playback import PlanFollower, still_at_end
+        samples = [(4.0, 0.5, {7}), (4.6, 0.004, set()), (5.0, 0.002, set())]
+        self.assertEqual(still_at_end(samples, 5.0, 0.5, 0.01), (0.004, [], True))
+        self.assertEqual(still_at_end(samples, 5.0, 1.0, 0.01), (0.5, [7], False))    # the window takes in the fall
+        self.assertEqual(still_at_end([(4.6, 0.0003, {3, 1}), (5.0, 0.0003, {1})], 5.0, 0.5, 0.01), (0.0003, [1, 3], False))
+        self.assertEqual(still_at_end([], 5.0, 0.5, 0.01), (None, [], False))
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            follower = PlanFollower(run_dir)
+        self.assertEqual(follower._floor_touches(), set())
+        m, d = follower.model, follower.data
+        d.qpos[2], d.qpos[3:7] = 0.12, [np.cos(-np.pi / 4), 0.0, np.sin(-np.pi / 4), 0.0]   # on its back
+        mujoco.mj_forward(m, d)
+        lying = {m.body(b).name for b in follower._floor_touches()}
+        self.assertIn("torso_link", lying)
+        self.assertFalse(lying & {m.body(m.geom_bodyid[g]).name for g in follower.foot_geoms.values()})
+
 
 class KeyframePathTests(unittest.TestCase):
     """The spline path through the keyframes that seeds the initial guess (src/dynamics.py)."""

@@ -3,8 +3,10 @@
 # start is also the end point of E2's effort-distance curve.
 # The nominal cap of each of the 27 body motors is a share of that motor's own URDF torque limit
 # (optimization.yaml, limits: 0.85, but 0.60 for the ankles, 0.80 for the shoulder pitch and roll
-# and 0.70 for the shoulder yaw, elbow and wrist motors). run_experiments.sh runs every file in
-# this folder; docs/collect_experiments.py turns the runs into the paper's table and figure.
+# and 0.70 for the shoulder yaw, elbow and wrist motors). The 80 and 60 % settings lower
+# robot.motor_strength (1.0 here), which scales those caps and holds the motors to it in physics.
+# run_experiments.sh runs every file in this folder; docs/collect_experiments.py turns the runs into
+# the paper's table and figure.
 extends: ../optimization.yaml
 robot:
   shot_mass_kg: 4.0                # shares the 110 mm diameter in optimization.yaml

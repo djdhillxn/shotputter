@@ -1,16 +1,9 @@
-# E1, maximum distance vs. torque budget, at 80 % of the nominal caps: every motor's share of its own
-# URDF torque limit is 0.8 times its share in optimization.yaml (see e1_cap_100.yaml).
+# E1, maximum distance vs. torque budget, at 80 % strength: every body motor has 0.8 of its URDF
+# torque limit, in the plan (its caps are 0.8 times those of optimization.yaml) and in physics
+# (see e1_cap_100.yaml).
 extends: ../optimization.yaml
 robot:
   shot_mass_kg: 4.0                # shares the 110 mm diameter in optimization.yaml
-limits:
-  torque_fraction: 0.68              # 0.85 x 0.8: hips, knees, torso
-  torque_fraction_by_joint:          # a list replaces the whole list, so all six are stated
-    - [ankle, 0.48]                  # 0.60 x 0.8
-    - [shoulder_pitch, 0.64]         # 0.80 x 0.8
-    - [shoulder_roll, 0.64]
-    - [shoulder_yaw, 0.56]           # 0.70 x 0.8
-    - [elbow, 0.56]
-    - [wrist, 0.56]
+  motor_strength: 0.8
 output:
   dir: docs/runs/experiments/110mm/e1_cap_080

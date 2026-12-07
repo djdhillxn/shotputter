@@ -1,0 +1,32 @@
+# Two rounds: the keyframe pull at x1 with the loose contact rules of the default's first round,
+# then x0.1 with its last round's.
+# slip is in weight x m^2. Solved before with slip 1e-3 then 1e-4 (docs/runs/the_one_where_we_pull_
+# more_first_than_less_and_run_for_longer, stopped in round 1), which let a loaded foot slide
+# centimetres, then millimetres, a step.
+extends: optimization.yaml
+robot:
+  shot_mass_kg: 4.0
+rounds:
+  #- {keyframe_scale: 0.0, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 500, tol: 1.0e-4}
+  # - {keyframe_scale: 1.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 300, tol: 1.0e-4}
+  # - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 1200, tol: 1.0e-4}
+  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 50, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, max_iter: 50, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 900, tol: 1.0e-4}
+
+initial_guess:
+  # Each start is a cold start: the keyframe path (joints on a cubic spline through the keyframes,
+  # the left foot flat and pivoting between its keyframe spots), timed with one of these phase
+  # durations in s (only where the solver starts: it chooses the durations); after release the
+  # joints move to the end keyframe's pose and arrive at rest; floor and hand forces are a least-
+  # squares fit to it, and the torques follow. --starts N uses the first N of them, and --warm
+  # RUN_DIR adds a start from an earlier solution, resampling its poses and refitting the inputs.
+  starts:                          # each within time.durations_s; a follow-through guessed under
+                                   # about 1 s swings to the end stance so hard that the cold start
+                                   # stalls (0.6 and 0.8 s did, 2026-11-26)
+    # - {turn: 0.6, strike: 0.3, follow: 1.1}
+    # - {turn: 0.45, strike: 0.24, follow: 1.0}
+    # - {turn: 0.75, strike: 0.34, follow: 1.0}
+    - {turn: 0.2, strike: 0.3, follow: 1.0}
+    - {turn: 0.3, strike: 0.3, follow: 1.0}
+    - {turn: 0.4, strike: 0.3, follow: 1.0}

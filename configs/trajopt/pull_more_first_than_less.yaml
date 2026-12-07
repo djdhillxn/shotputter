@@ -1,9 +1,9 @@
-# Two rounds: the keyframe pull at x1 with loose contact rules, then x0.1 with the final ones.
-# slip is in weight x m since 2026-11-27: 1e-4 is the default's last round (a point carrying the
-# full weight at both knots slides at most 0.05 mm a step, at 30 % of it 0.17 mm), 1e-3 its first.
-# Solved before that, both values were read as weight x m^2, about 30 and 100 times looser (its
-# run, docs/runs/the_one_where_we_pull_more_first_than_less_and_run_for_longer, stopped in round 1).
+# Two rounds: the keyframe pull at x1 with the loose contact rules of the default's first round,
+# then x0.1 with its last round's.
+# slip is in weight x m^2. Solved before with slip 1e-3 then 1e-4 (docs/runs/the_one_where_we_pull_
+# more_first_than_less_and_run_for_longer, stopped in round 1), which let a loaded foot slide
+# centimetres, then millimetres, a step.
 extends: optimization.yaml
 rounds:
-  - {keyframe_scale: 1.0, complementarity: 3.0e-3, slip: 1.0e-3, max_iter: 300, tol: 1.0e-4}
-  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-4, max_iter: 1200, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-3, slip: 1.0e-6, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 1200, tol: 1.0e-4}

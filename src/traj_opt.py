@@ -44,7 +44,8 @@ the others as the config lists them.
               (z, circle and lift rows at the outline points: tip, the middle of the tip+-y edge, follows)
               floor load inside the support band; each loaded foot's centre of pressure inside the
               outline of its sole points (but for the front edge, so a foot may stand on its tip)
-              joint ranges; |qdot| <= URDF speed; |tau| <= kappa tau_max (per joint)
+              joint ranges; |qdot| <= URDF speed; |tau| <= kappa s tau_max (per joint; s the motors'
+              strength, robot.motor_strength, which the physics playback holds every body motor to)
               body-part and carried-shot clearances >= margin
               sole points inside the circle; landing inside the sector
               put from the shoulder: the shot starts at the neck (within d_neck of it) and until release
@@ -223,7 +224,17 @@ def check_config(config):
         raise ValueError(f"robot.shot_mass_kg must be one of {sorted(SHOT_RULES)}, got {mass!r}")
     if not (number(diameter) and math.isclose(diameter, SHOT_DIAMETER_M, rel_tol=0.0, abs_tol=1e-9)):
         raise ValueError(f"robot.shot_diameter_m must be {SHOT_DIAMETER_M:.3f} m for both shots, got {diameter!r}")
+    strength = config["robot"]["motor_strength"]
+    if not (number(strength) and 0 < strength <= 1):
+        raise ValueError(f"robot.motor_strength: each body motor's share of its URDF torque limit, in (0, 1], "
+                         f"not {strength!r}")
     return config
+
+
+def motor_strength(config):
+    """robot.motor_strength of a config: each body motor's share of its URDF torque limit (a run
+    solved before the key existed had full-strength motors)."""
+    return float(config["robot"].get("motor_strength", 1.0))
 
 
 def scene_path(config):
@@ -595,8 +606,8 @@ class ThrowProblem:
         x_hi = np.r_[R, R, z_hi, 3 * math.pi, tilt, tilt, tm.q_hi - margin]
         for k in range(N + 1):
             lb[self.ix(k)], ub[self.ix(k)] = x_lo, x_hi
-        frac = np.array([next((f for key, f in lim["torque_fraction_by_joint"] if key in name), lim["torque_fraction"])
-                         for name in tm.names])
+        frac = motor_strength(self.cfg) * np.array([next((f for key, f in lim["torque_fraction_by_joint"]
+                                                          if key in name), lim["torque_fraction"]) for name in tm.names])
         self.tau_frac = frac
         # The floor only pushes, at most the support band's top share of the weight at any one point and
         # within friction of that sideways: bounds the support band and the friction cone imply, which keep

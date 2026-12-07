@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproduce the paper's experiments: E1, the maximum distance at 100, 80 and 60 % of the nominal
-# torque caps, and E2, five target distances at least effort. For every setting in
+# Reproduce the paper's experiments: E1, the maximum distance with every motor at 100, 80 and 60 %
+# strength (plan and physics), and E2, five target distances at least effort. For every setting in
 # configs/trajopt/experiments/ it solves the trajectory optimization (the config's three starts, in
 # parallel), replays each start in MuJoCo physics, and at the end collects the results into
 # docs/experiments/ (the paper's results table and the data of its experiment figure).

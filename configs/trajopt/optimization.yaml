@@ -37,6 +37,11 @@ robot:
   # the cradle, balancing the keyframes and replaying a new plan. Inertia is that of a uniform sphere.
   shot_mass_kg: 7.26               # [m_s]
   shot_diameter_m: 0.110
+  # How strong each of the 27 body motors is, as a share of its URDF torque limit (E1: 1.0, 0.8,
+  # 0.6). The plan's caps (limits.torque_fraction) are shares of this strength, and the physics
+  # playback holds every body motor to it. Effort and torque-rate costs still count torque in shares
+  # of the URDF limit, so they compare across strengths. The fingers keep their full strength.
+  motor_strength: 1.0
 
 keyframes:
   # The human priors [xhat_a]: pose files the plan is pulled toward at one knot each. A keyframe's
@@ -102,8 +107,9 @@ limits:
   joint_margin_rad_by_joint:       # [name fragment, margin in rad]; the first fragment found in the name wins
     - [hip_yaw, 0.08]              # keeps spinning hips 4.6 deg clear of the +/-0.43 rad hard stop
     - [ankle_roll, 0.05]           # keeps ankles clear of the +/-0.262 rad roll stop
-  # Share [kappa_tau] of each motor's torque limit the plan may use; the rest is headroom for the
-  # feedback that tracks the plan in the simulator. A saturated motor cannot correct anything, and
+  # Share [kappa_tau] of each motor's strength (robot.motor_strength times its URDF limit) the plan
+  # may use; the rest is headroom for the feedback that tracks the plan in the simulator, which may
+  # use all of that strength. A saturated motor cannot correct anything, and
   # the weak distal arm motors (18-19 N m) carry the 7.26 kg shot, so they keep the most.
   torque_fraction: 0.85            # every joint not matched below (hips, knees, torso)
   torque_fraction_by_joint:        # [name fragment, share]; the first fragment found in the name wins
@@ -198,11 +204,12 @@ finish:
   # and the swing foot comes down, are left free. The added knots extend the supported recovery.
   capture_knots: 48                # [N_cap] last knots with the capture point on the feet (0: off)
   capture_margin_m: 0.025          # [delta_cap] each sole's outline shrunk by this (the sole is 81 mm wide)
-  # Optionally, the end stance's sole centres at least this far apart sideways (in the pelvis's
-  # heading frame), for a stance like the end keyframe's 0.326 m with the feet under the hips; the
-  # rock_solid_finish plans ended 0.28-0.30 m apart without it, and the plans that ended under
-  # 0.21 m apart all fell. null: off (as in rock_solid_finish).
-  min_stance_width_m: null         # [d_feet]
+  # The end stance's sole centres at least this far apart sideways (in the pelvis's heading frame),
+  # for a stance like the end keyframe's 0.326 m with the feet under the hips. Of the 16 plans
+  # replayed by 2026-12-07, every one that ended 0.15-0.20 m apart fell and every one that ended
+  # 0.21-0.32 m apart stood (the rock_solid_finish plans ended 0.28-0.30 m apart without this row).
+  # null: off.
+  min_stance_width_m: 0.27         # [d_feet]
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -219,10 +226,10 @@ objective:
     joints: 1.0
   torque_integral: 0.0             # [w_E] sum over knots of dt_k sum_j (tau_j / tau_max_j)^2 (target_distance)
   # The price of time, in m of throw per s: what duration costs so free phase durations stay crisp
-  # (Berret & Jean 2016, J. Neurosci. 36). The time until the release costs more than the recovery
-  # after it, so the follow-through may take the time it needs to come to rest.
+  # (Berret & Jean 2016, J. Neurosci. 36). Only the time until the release costs: the follow-through
+  # may take the time it needs to come to rest (its knots allow up to 1.70 s).
   time_to_release: 0.1             # [w_rel] per s of T_turn + T_strike
-  recovery_time: 0.05              # [w_rec] per s of T_follow
+  recovery_time: 0.0               # [w_rec] per s of T_follow
   # Smoothness per unit of phase progress (each step divided by rho_k, skipping the release step):
   torque_rate: 2.8e-4              # [w_dtau] sum over knot steps of |d(tau / tau_max)|^2 / rho_k (27 motors)
   force_rate: 7.8e-3               # [w_df] sum over knot steps of |d(f / mg)|^2 / rho_k (all sole points)
@@ -310,7 +317,8 @@ output:
 #
 #  The robot starts in the plan's start stance with the free shot settled in its hand, holds still,
 #  then follows the plan in full MuJoCo physics (contacts, friction; nothing holds the shot): the
-#  planned torques plus feedback. The right fingers push the shot as planned and open at the
+#  planned torques plus feedback, every body motor held to the run's robot.motor_strength times
+#  its URDF limit. The right fingers push the shot as planned and open at the
 #  planned release; the simulator decides when the shot leaves the hand. When the plan ends the
 #  robot balances into its end stance (finish).
 playback:
@@ -382,6 +390,11 @@ playback:
                                      # above the floor; there is its mark, the throw is measured from it
     shot_rest_speed_m_s: 0.02        # the landed shot has stopped when it moves slower than this
     fallen_pelvis_height_m: 0.55     # the robot has fallen if its pelvis drops below this
+    # It has stood if it never fell and, over the run's last still_window_s, only its soles touch the
+    # floor and its centre of mass moves slower than still_com_speed_m_s (a robot lying on the floor
+    # is still too; the robots that stood by 2026-12-07 ended at about 0.0001 m/s)
+    still_window_s: 0.5
+    still_com_speed_m_s: 0.01
     foot_floor_height_m: 0.01        # foot vertices lower than this count for the inside-circle check
 
   recording:

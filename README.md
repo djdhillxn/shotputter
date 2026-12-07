@@ -62,13 +62,14 @@ The paper's two experiments (its section "Experimental design") have one config 
 
 | Experiment | Settings | Config files |
 |---|---|---|
-| E1, maximum distance vs. torque budget | every motor's torque cap at 100, 80 and 60 % of its nominal cap | `e1_cap_100.yaml`, `e1_cap_080.yaml`, `e1_cap_060.yaml` |
+| E1, maximum distance vs. torque budget | every motor at 100, 80 and 60 % strength, in the plan and in physics | `e1_cap_100.yaml`, `e1_cap_080.yaml`, `e1_cap_060.yaml` |
 | E2, target distance at least effort | land 1.5, 2.0, 2.5, 3.0 and 3.5 m past the rim (to within 1 cm) with the least torque effort, at the nominal caps | `e2_target_1.5m.yaml` to `e2_target_3.5m.yaml` |
 
 A motor's nominal cap is the share of its own URDF torque limit that `optimization.yaml` lets a plan
-use: 80 % for the hips, knees, torso and shoulder pitch and roll, 60 % for the ankles, and 70 % for
-the shoulder yaw, elbow and wrist motors (the rest is headroom for the feedback that tracks the plan
-in physics). E1 scales all 27 of them alike.
+use: 85 % for the hips, knees and torso, 80 % for the shoulder pitch and roll, 70 % for the shoulder
+yaw, elbow and wrist, and 60 % for the ankles (the rest is headroom for the feedback that tracks the
+plan in physics). E1 lowers `robot.motor_strength` for all 27 motors alike: it scales those caps,
+and the physics replay holds every motor to that share of its URDF limit.
 
 E1 and E2 use the 4 kg shot. Its diameter is 110 mm, the same as the 7.26 kg baseline.
 
@@ -81,8 +82,9 @@ bash run_experiments.sh
 For each setting, [run_experiments.sh](run_experiments.sh) solves the optimization from its three
 starts, replays every start in MuJoCo physics (`--play`), and at the end runs
 [docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
-(the lowest-objective start that the optimizer accepts, releases on command within 25 ms of plan,
-and stays upright and legal in physics)
+(of the starts that the optimizer accepts and that, in physics, release on command within 25 ms of
+plan, never touch the shot again, end standing still on their soles alone and stay legal: the
+farthest physical throw, or for E2 the least effort)
 and writes the paper's results table (`table.tex`) and the data of its experiment figure (`e1.csv`,
 `e2.csv`) to `docs/experiments/`. The eight settings take hours to solve. Runs with the current
 110 mm shot and 60-interval recovery grid go to `docs/runs/experiments/110mm/`.
@@ -295,7 +297,7 @@ variables   x_k    pelvis position and yaw/pitch/roll + 27 body joint angles, at
                    follow-through (to rest); each phase's knots sit at fixed fractions of it
 
 minimize    -(distance past the rim) + w_kf * |x - keyframes|^2 (shrinking round by round)
-            + w_T * (total duration) + w_u * (normalized torque and force rate terms)
+            + w_T * (time to release) + w_u * (normalized torque and force rate terms)
 
 subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]   (MuJoCo mj_inverse)
             m_shot (p_shot'' - g) = F_hand = sum lam_i n_i,  0 <= lam_i <= a finger's strength
@@ -303,12 +305,13 @@ subject to  M(q)a + c(q,v) - passive + J_s^T F_hand - sum J_c^T f_c = [0; tau]  
                              no sliding while loaded, lifted to move  (flat, toe, pivot or lifted)
             the floor carries 0.8-1.3 x the weight at every knot (no hops, no launches), and each
             loaded foot's centre of pressure stays inside its sole
-            |tau| <= 60-80% of each motor's limit (the rest is headroom for feedback in the simulator),
+            |tau| <= 60-85% of each motor's limit (the rest is headroom for feedback in the simulator),
             URDF joint speeds, joint ranges, self-collision
             put from the shoulder (the shot starts at the neck, never drops below it, never goes
             behind the shoulders), feet inside the circle, landing inside the sector
             after the release both feet share load over the recovery window;
-            the throw starts (x_0 = x_1) and ends (x_{N-2} = x_{N-1} = x_N) at rest on two flat feet
+            the throw starts (x_0 = x_1) and ends (x_{N-2} = x_{N-1} = x_N) at rest on two flat feet,
+            at the end at least 0.27 m apart sideways
 ```
 
 The hand's cradle is measured, not assumed: the pilot keyframe is held under physics, and each
@@ -320,8 +323,9 @@ of the physics playback is in [configs/trajopt/optimization.yaml](configs/trajop
 `--config`.
 
 `--play` runs the plan in the full contact simulation with the planned torques plus joint
-feedback; nothing holds or launches the shot. It writes `metrics.json` (release, landing,
-tracking), `filmstrip.png`, `plan_filmstrip.png` and `throw.gif`.
+feedback, each motor held to `robot.motor_strength` of its URDF limit; nothing holds or launches
+the shot. It writes `metrics.json` (release, landing, tracking, whether the robot stood and whether
+the shot touched it after release), `filmstrip.png`, `plan_filmstrip.png` and `throw.gif`.
 
 **A run, start to finish.** We give each run its own folder with `--out` (`traj_opt` reuses a
 folder without asking, so a new name for each experiment), then play and watch its best start:
@@ -337,15 +341,17 @@ python -m src.traj_opt --warm docs/latest_put --out docs/runs/continued_put
 ```
 
 The default follow-through has 60 intervals with a 35 ms maximum step and finer steps immediately
-after release. The grid permits up to 1.70 s of follow-through. A `--warm` start adds a saved motion
-to the three cold starts. Its poses are resampled on the current grid, its phase durations are
-preserved within the current bounds, and its forces and torques are refitted for the current model.
+after release. The grid permits up to 1.70 s of follow-through, and the follow-through costs no time
+(`objective.recovery_time: 0`), so the robot may take all of it to come to rest. A `--warm` start
+adds a saved motion to the three cold starts. Its poses are resampled on the current grid, its phase
+durations are preserved within the current bounds, and its forces and torques are refitted for the
+current model.
 
 The three starts of `optimization.yaml` (three guesses at how long each phase lasts; the solver
 then chooses the durations) solve in parallel, one process and one progress bar each.
 IPOPT's log of each round grows as it goes (`tail -f docs/runs/my_run/start_00/ipopt.round1.txt`).
 `best.json` picks, among the starts that meet every constraint and are trusted between knots, the
-one with the lowest objective. A run folder holds:
+one that throws farthest (for a target distance, the one with the lowest objective). A run folder holds:
 
 | File | What it holds |
 | --- | --- |
@@ -355,7 +361,7 @@ one with the lowest objective. A run folder holds:
 | `start_XX/config.yaml` | the whole config it was solved with (`--config` it to solve the same again) |
 | `start_XX/cradle.json` | the hand's cradle, measured from the pilot's physical hold |
 | `start_XX/ipopt.roundN.txt` | IPOPT's log of round N |
-| `start_XX/metrics.json`, `rollout.npz` | after `--play`: what the physics did (release, landing, tracking, fell or not, feet in the circle) and its frames |
+| `start_XX/metrics.json`, `rollout.npz` | after `--play`: what the physics did (release, landing, tracking, fell or stood, feet in the circle, a touch of the shot after release) and its frames |
 | `start_XX/filmstrip.png`, `plan_filmstrip.png`, `throw.gif` | after `--play`: stills of the physics rollout, stills of the plan itself, the whole rollout |
 
 `--view` replays `rollout.npz` (if `--play` has not made one, it runs the physics first, without

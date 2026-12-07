@@ -4,9 +4,11 @@ playback.py
 Everything done with a solved throw (a RUN_DIR of src/traj_opt.py): run it in full MuJoCo physics
 and look at it, list its knots, and write one knot as a keyframe pose file.
 
-The robot starts in the plan's start stance with the free shot settled in its hand, holds still
-for a moment, then follows the plan: the planned joint torques as feedforward plus feedback toward
-the planned angles and speeds, the robot's planned centre of mass (through the ankles) and the
+The robot is the plan's: every body motor gives at most robot.motor_strength of its URDF torque
+limit (E1's weaker robots; the plan used a share of that). It starts in the plan's start stance
+with the free shot settled in its hand, holds still for a moment, then follows the plan: the
+planned joint torques as feedforward plus feedback toward the planned angles and speeds, the
+robot's planned centre of mass (through the ankles) and the
 planned pelvis heading (through the hips), each foot only along the directions its planned load
 lets it push (an ankle on the front edge of its sole cannot move the centre of pressure fore and
 aft, it would only tip the foot). The right fingers and thumb push the shot as the plan has them
@@ -17,7 +19,9 @@ balance takes over: the end stance is solved again for where the feet actually a
 eases into it and stands. Where the shot first lands is its mark: the throw is measured from it,
 and the pictures and the viewer show it (a red disk on the floor) from then on, while the shot hops
 and rolls on over the landing ground (the scene's shot-floor contact) until it stops. The run goes
-on until after_s after the plan ends and the shot has stopped.
+on until after_s after the plan ends and the shot has stopped. metrics.json says whether the robot
+stood (it never fell, and over the last judging.still_window_s only its soles touched the floor and
+its centre of mass was still) and whether the released shot touched the robot again.
 
 Every number (timing, gains, the finish, what counts as landed or fallen, pictures) is
 in the playback section of the run's config.yaml (from configs/trajopt/optimization.yaml or the
@@ -54,7 +58,7 @@ from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import ballistic_flight
 from .stance import SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, solve_stance
-from .traj_opt import keyframe_files, load_run, load_scene
+from .traj_opt import keyframe_files, load_run, load_scene, motor_strength
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
 
 BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
@@ -81,6 +85,17 @@ def _marking(model, landing, times):
     """render_frames' before(i): the landing mark shows on the frames from the landing on.
     landing: (xy, time) or None; times: each frame's simulation time."""
     return lambda i: show_landing_mark(model, landing[0] if landing is not None and times[i] >= landing[1] else None)
+
+
+def still_at_end(samples, end_s, window_s, max_speed_m_s):
+    """Over the last window_s before end_s: the top speed of the robot's centre of mass, the bodies
+    other than its feet that touched the floor (sorted ids), and whether it was still: slower than
+    max_speed_m_s throughout, nothing but its soles on the floor. A robot lying on the floor is still
+    too, hence the floor. samples: (time, CoM speed, ids of the bodies on the floor) in time order."""
+    last = [(speed, bodies) for t, speed, bodies in samples if t >= end_s - window_s]
+    top = max((speed for speed, _ in last), default=None)
+    touched = sorted(set().union(*(bodies for _, bodies in last)))
+    return top, touched, bool(top is not None and top <= max_speed_m_s and not touched)
 
 
 class BalanceFinisher:
@@ -241,7 +256,9 @@ class PlanFollower:
         plan = np.load(run_dir / "plan.npz")
         self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
         self.model = load_scene(self.plan_config)
-        self.data = mujoco.MjData(self.model)
+        self.motor_strength = motor_strength(self.plan_config)        # the plan's robot: every body motor at
+        self.model.actuator_ctrlrange[:BODY] *= self.motor_strength   # that share of its URDF limit, for the
+        self.data = mujoco.MjData(self.model)                         # controller, the finish and the physics
         self.ctrl = WholeBodyShotPutController(self.model, self.data)
         kin = self.kin = self.ctrl.kinematics
         self.ctrl.reset(ThrowTrajectoryParams.from_config(keyframe_files(self.plan_config)[0]))
@@ -647,7 +664,8 @@ class PlanFollower:
         after_s = cfg["after_s"] if after_s is None else after_s
         max_s = cfg["max_s"] if max_s is None else max_s
         frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
-        landing, error = None, None
+        samples = []                                  # per frame: time, CoM speed, bodies on the floor but the feet
+        landing, error, touched_at = None, None, None
         self.landing = self.landing_time = None
         stop = self.hold_s + self.t_end + after_s
         step = 0
@@ -659,6 +677,8 @@ class PlanFollower:
                 break
             step += 1
             self._sim_steps = step
+            if touched_at is None and self.ctrl.post_release_robot_contact:
+                touched_at = float(d.time)            # the released shot touched the robot again
             t = self.plan_time()
             shot = d.qpos[kin.shot_qpos_adr:kin.shot_qpos_adr + 3].copy()
             if step % cfg["recording"]["every_steps"] == 0:
@@ -667,6 +687,7 @@ class PlanFollower:
                 shot_path.append(shot)
                 pelvis_z.append(float(d.qpos[2]))
                 feet_r.append(max(self._foot_reach(g) for g in (kin.left_foot_geom_id, kin.right_foot_geom_id)))
+                samples.append((float(d.time), self._com_speed(), self._floor_touches()))
                 if 0.0 <= t <= self.t_end:
                     q, _ = kin.get_actuated_q_dq()
                     tracking.append(np.abs(q[:BODY] - self.ref(t)))
@@ -677,7 +698,7 @@ class PlanFollower:
                 break
         self.landing = landing
         rel = self.ctrl.release_state
-        out = {"error": error, "release_reason": self.ctrl.release_reason}
+        out = {"error": error, "release_reason": self.ctrl.release_reason, "motor_strength": self.motor_strength}
         if rel is not None:
             vel = np.asarray(rel.vel_m_s)
             out["release"] = {
@@ -697,6 +718,8 @@ class PlanFollower:
                 out["landing"].update(time_after_start_s=round(self.landing_time - self.hold_s, 4),
                                       rolled_to_xy_m=np.round(end, 3).tolist(),
                                       rolled_m=round(float(np.linalg.norm(end - landing)), 3))
+        out["shot_touched_robot_after_release"] = touched_at is not None
+        out["shot_touched_robot_time_after_start_s"] = None if touched_at is None else round(touched_at - self.hold_s, 4)
         if tracking:
             err = np.array(tracking)
             names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
@@ -706,6 +729,12 @@ class PlanFollower:
             out["finish"] = self.finish_report
         out["lowest_pelvis_m"] = round(min(pelvis_z), 3) if pelvis_z else None
         out["fell"] = bool(pelvis_z) and min(pelvis_z) < judging["fallen_pelvis_height_m"]
+        top, touched, still = still_at_end(samples, float(d.time), judging["still_window_s"],
+                                           judging["still_com_speed_m_s"])
+        out["end"] = {"window_s": judging["still_window_s"],
+                      "max_com_speed_m_s": None if top is None else round(top, 4),
+                      "floor_touched_by": [m.body(b).name for b in touched], "still": still}
+        out["stood"] = error is None and not out["fell"] and still
         out["feet_max_radius_m"] = round(max(feet_r), 3) if feet_r else None
         out["feet_inside_circle"] = bool(feet_r) and max(feet_r) <= self.circle_r
         self.frames, self.times, self.shot_path = np.array(frames), np.array(times), np.array(shot_path)
@@ -715,6 +744,23 @@ class PlanFollower:
         """Whether the released shot has landed: its centre is within judging.landing_height_m of
         resting on the floor."""
         return shot[2] <= self.ctrl.shot_contact.radius_m + self.config["judging"]["landing_height_m"]
+
+    def _com_speed(self):
+        """How fast the robot's centre of mass (the shot not counted) moves now, in m/s."""
+        mujoco.mj_subtreeVel(self.model, self.data)
+        return float(np.linalg.norm(self.data.subtree_linvel[self.kin.pelvis_id]))
+
+    def _floor_touches(self):
+        """The ids of the robot's bodies other than its feet that touch the floor now."""
+        m, d = self.model, self.data
+        robot, feet = self.ctrl.shot_contact.robot_geom_set, set(self.foot_geoms.values())
+        out = set()
+        for i in range(d.ncon):
+            g1, g2 = int(d.contact[i].geom1), int(d.contact[i].geom2)
+            other = g2 if g1 == self.floor_geom else g1 if g2 == self.floor_geom else None
+            if other in robot and other not in feet:
+                out.add(int(m.geom_bodyid[other]))
+        return out
 
     def _foot_reach(self, geom):
         world = world_vertices(self.model, self.data, geom)
