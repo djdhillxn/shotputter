@@ -2,14 +2,15 @@
 # URDF torque limit is 0.8 times its share in optimization.yaml (see e1_cap_100.yaml).
 extends: ../optimization.yaml
 robot:
-  shot_mass_kg: 4.0                # the women's shot (World Athletics: 4 kg, 95-110 mm across); every
-  shot_diameter_m: 0.095           # setting here throws it
+  shot_mass_kg: 4.0                # shares the 110 mm diameter in optimization.yaml
 limits:
-  torque_fraction: 0.64              # 0.80 x 0.8: hips, knees, torso, shoulder pitch and roll
-  torque_fraction_by_joint:          # a list replaces the whole list, so all four are stated
+  torque_fraction: 0.68              # 0.85 x 0.8: hips, knees, torso
+  torque_fraction_by_joint:          # a list replaces the whole list, so all six are stated
     - [ankle, 0.48]                  # 0.60 x 0.8
+    - [shoulder_pitch, 0.64]         # 0.80 x 0.8
+    - [shoulder_roll, 0.64]
     - [shoulder_yaw, 0.56]           # 0.70 x 0.8
     - [elbow, 0.56]
     - [wrist, 0.56]
 output:
-  dir: docs/runs/experiments/e1_cap_080
+  dir: docs/runs/experiments/110mm/e1_cap_080
