@@ -1,0 +1,8 @@
+# Compare coupled contact and prior changes at the same total iteration budget.
+extends: experiments/e1_cap_100.yaml
+rounds:
+  - {keyframe_scale: 10.0, complementarity: 3.0e-3, slip: 1.0e-6, mu_max: 1.0e-3, max_iter: 250, tol: 1.0e-4}
+  - {keyframe_scale: 1.0, complementarity: 3.0e-4, slip: 1.0e-7, mu_max: 1.0e-4, max_iter: 300, tol: 1.0e-4}
+  - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, mu_max: 1.0e-5, max_iter: 450, tol: 1.0e-4}
+output:
+  dir: docs/runs/e1_three_rounds

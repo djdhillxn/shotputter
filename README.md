@@ -337,15 +337,18 @@ python -m src.traj_opt --play docs/runs/my_run/start_02             # that start
 mjpython -m src.traj_opt --view docs/runs/my_run/start_02           # watch it at quarter speed, looping
 python -m src.traj_opt --list docs/runs/my_run/start_02             # its knots: time, feet, loads
 python -m src.traj_opt --export docs/runs/my_run/start_02 --knot 10 --out configs/waypoints/MY_POSE.json
-python -m src.traj_opt --warm docs/latest_put --out docs/runs/continued_put
 ```
 
 The default follow-through has 60 intervals with a 35 ms maximum step and finer steps immediately
 after release. The grid permits up to 1.70 s of follow-through, and the follow-through costs no time
-(`objective.recovery_time: 0`), so the robot may take all of it to come to rest. A `--warm` start
+(`objective.recovery_time: 0`), so the robot may take all of it to come to rest.
+
+<!-- removed with --warm (2026-12-13):
+python -m src.traj_opt --warm docs/latest_put --out docs/runs/continued_put
+A `--warm` start
 adds a saved motion to the three cold starts. Its poses are resampled on the current grid, its phase
 durations are preserved within the current bounds, and its forces and torques are refitted for the
-current model.
+current model. -->
 
 The three starts of `optimization.yaml` (three guesses at how long each phase lasts; the solver
 then chooses the durations) solve in parallel, one process and one progress bar each.

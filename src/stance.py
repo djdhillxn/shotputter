@@ -202,6 +202,31 @@ NX = 6 + BODY             # pose coordinates: pelvis x, y, z, yaw, pitch, roll a
 CLEARANCE = {"min_distance_m": 0.005, "horizon_m": 0.05}   # StanceModel's default clearances
 
 
+def self_collision_pairs(m, root):
+    """The pairs of the robot's geoms (the body tree from root) that MuJoCo's physics collides, filtered
+    as mj_collision does (contype and conaffinity; not one welded body, nor a welded body and its
+    parent unless that filter is off; not excluded), less the pairs inside one hand (bodies below the
+    same wrist yaw link): those are the grip's own. (n, 2), each pair (a, b) with a < b."""
+    weld, parent = m.body_weldid, m.body_parentid
+    palms = [m.body(f"{side}_wrist_yaw_link").id for side in SIDES]
+    hand = [next((p for p in palms if descends(m, b, p)), -1) for b in range(m.nbody)]
+    excluded = set(m.exclude_signature.tolist())
+    filter_parent = not m.opt.disableflags & mujoco.mjtDisableBit.mjDSBL_FILTERPARENT
+    geoms = [g for g in range(m.ngeom)
+             if m.body_rootid[m.geom_bodyid[g]] == root and (m.geom_contype[g] or m.geom_conaffinity[g])]
+    out = []
+    for i, a in enumerate(geoms):
+        for b in geoms[i + 1:]:
+            ba, bb = int(m.geom_bodyid[a]), int(m.geom_bodyid[b])
+            wa, wb = int(weld[ba]), int(weld[bb])
+            if (wa == wb or filter_parent and wa and wb and (wa == weld[parent[wb]] or wb == weld[parent[wa]])
+                    or not (m.geom_contype[a] & m.geom_conaffinity[b] or m.geom_contype[b] & m.geom_conaffinity[a])
+                    or {(ba << 16) + bb, (bb << 16) + ba} & excluded or hand[ba] >= 0 and hand[ba] == hand[bb]):
+                continue
+            out.append((a, b))
+    return np.array(out, dtype=int).reshape(-1, 2)
+
+
 class StanceModel:
     """The robot as the stance and the trajectory optimization model it: MuJoCo's own model with
     contacts, joint limits and equality constraints switched off in the equations of motion, so
@@ -303,13 +328,18 @@ class StanceModel:
         geoms = lambda bodies: [g for g in colliding if names[m.geom_bodyid[g]] in bodies]
         hand = {names[b] for b in range(m.nbody) if descends(m, b, self.wrist)}
         robot = {names[b] for b in range(1, m.nbody) if m.body_rootid[b] == self.pelvis}
+        # the shoulder pitch and roll links, which the arm groups leave out (an arm starts at its yaw link)
+        shoulders = {f"{s}_shoulder_{j}_link" for s in ("left", "right") for j in ("pitch", "roll")}
         groups = [
             ("legs", geoms(leg("left")), geoms(leg("right")), margin_m),
             ("right arm-trunk", geoms(arm("right", "R_")), geoms(trunk), margin_m),
             ("left arm-trunk", geoms(arm("left", "L_")), geoms(trunk), margin_m),
             ("arms", geoms(arm("left", "L_")), geoms(arm("right", "R_")), margin_m),
             ("arms-legs", geoms(arm("left", "L_") | arm("right", "R_")), geoms(leg("left") | leg("right")), margin_m),
-            ("shot-body", [self.shot_geom], geoms(robot - hand), margin_m),
+            ("right hand-shoulders", geoms(hand | {"right_wrist_roll_link", "right_wrist_pitch_link"}),    # forearm and hand
+             geoms(shoulders), margin_m),
+            ("shoulders-torso", geoms({"left_shoulder_roll_link", "right_shoulder_roll_link"}), geoms({"torso_link"}), margin_m),
+            ("shot-body", [self.shot_geom], geoms(robot - hand), margin_m),        # last: grip_groups takes it
         ]
         pairs = lambda name, a, b, margin: (name, *(g.ravel() for g in np.meshgrid(np.array(a), np.array(b), indexing="ij")),
                                              margin)

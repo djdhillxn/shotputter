@@ -15,10 +15,12 @@ the slides build while the sweep is still running.
 
 The start reported for a setting: of its starts that pass the optimizer's own test (largest
 constraint violation below selection.max_violation, trusted between knots) and that, replayed in
-physics, release on command near the planned time, never touch the shot again after release, stand
-(never fall, and end still with only the soles on the floor: metrics.json's stood), keep both feet
-inside the circle and land inside the sector, the one that throws farthest in physics (E1) or has the
-least torque effort (E2), including its target-distance checks. "valid" in the CSV counts those starts.
+physics, release on command near the planned time, never touch the shot again after release, never
+hit themselves (no two of the robot's bodies press on each other harder than SELF_CONTACT_LIMIT_N:
+metrics.json's self_contact), stand (never fall, and end still with only the soles on the floor:
+metrics.json's stood), keep both feet inside the circle and land inside the sector, the one that
+throws farthest in physics (E1) or has the least torque effort (E2), including its target-distance
+checks. "valid" in the CSV counts those starts.
 If none passes, a diagnostic start is reported with a note (and a dagger in the table). E2 misses
 are excluded from the numerical results in the CSV and table; their run artifacts are preserved.
 Planned numbers come from summary.json (D_plan, and E = sum_k dt_k |tau_k / tau_max|^2), physics
@@ -43,6 +45,7 @@ from src.configuration import load_yaml, repo_path  # noqa: E402
 SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34.92 deg wide
 RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
 TARGET_PHYSICS_TOLERANCE_M = 0.20   # default for older configs without the field
+SELF_CONTACT_LIMIT_N = 50.0          # the robot's bodies on each other: a hit above this, a graze below
 COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid",
            "D_plan", "D_phys", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan", "z_rel_plan",
            "E", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
@@ -73,6 +76,10 @@ def physics_problem(m, target=None, tolerance=TARGET_PHYSICS_TOLERANCE_M):
         return f"error: {m['error']}"
     if "stood" not in m:
         return "replayed before the standing and shot-touch checks: --play it again"
+    if "self_contact" not in m:
+        return "replayed before the self-contact check: --play it again"
+    if m["self_contact"]["carry"]["peak_n"] > SELF_CONTACT_LIMIT_N:
+        return "the robot hit itself while carrying the shot"
     release = m.get("release")
     if not release:
         return "shot not released"
@@ -95,6 +102,8 @@ def physics_problem(m, target=None, tolerance=TARGET_PHYSICS_TOLERANCE_M):
     if not m["stood"]:
         return ("ended with more than its soles on the floor" if m["end"]["floor_touched_by"]
                 else "not still at the end")
+    if m["self_contact"]["after_release"]["peak_n"] > SELF_CONTACT_LIMIT_N:
+        return "the robot hit itself after release"
     if not m["feet_inside_circle"]:
         return "a foot outside the circle"
     if abs(landing["sector_angle_deg"]) > SECTOR_HALF_ANGLE_DEG:

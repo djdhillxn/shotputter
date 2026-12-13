@@ -19,8 +19,7 @@ initial_guess:
   # the left foot flat and pivoting between its keyframe spots), timed with one of these phase
   # durations in s (only where the solver starts: it chooses the durations); after release the
   # joints move to the end keyframe's pose and arrive at rest; floor and hand forces are a least-
-  # squares fit to it, and the torques follow. --starts N uses the first N of them, and --warm
-  # RUN_DIR adds a start from an earlier solution, resampling its poses and refitting the inputs.
+  # squares fit to it, and the torques follow. --starts N uses the first N of them.
   starts:                          # each within time.durations_s; a follow-through guessed under
                                    # about 1 s swings to the end stance so hard that the cold start
                                    # stalls (0.6 and 0.8 s did, 2026-11-26)

@@ -6,10 +6,13 @@ import unittest
 from docs.collect_experiments import physics_problem, pick, start_row
 
 
-def metrics(reason="commanded_release", actual=1.005, distance=4.0):
+def metrics(reason="commanded_release", actual=1.005, distance=4.0, carry_n=0.0, after_n=0.0):
+    hit = lambda force: {"peak_n": force, "bodies": ["torso_link", "left_shoulder_roll_link"] if force else None,
+                         "time_after_start_s": 0.5 if force else None}
     return {
         "error": None, "release_reason": reason, "fell": False, "stood": True, "feet_inside_circle": True,
         "feet_max_radius_m": 1.0, "shot_touched_robot_after_release": False,
+        "self_contact": {"carry": hit(carry_n), "after_release": hit(after_n)},
         "end": {"window_s": 0.5, "max_com_speed_m_s": 0.0001, "floor_touched_by": [], "still": True},
         "release": {"planned_time_s": 1.0, "time_after_start_s": actual,
                     "speed_m_s": 5.0, "elevation_deg": 20.0, "pos_m": [0.0, 0.0, 1.8]},
@@ -58,6 +61,19 @@ class ExperimentCollectorTests(unittest.TestCase):
         old = metrics()
         del old["stood"]
         self.assertIn("--play it again", physics_problem(old))
+
+    def test_a_start_counts_only_if_the_robot_never_hit_itself(self):
+        """metrics.json's self_contact: two of the robot's bodies pressing on each other harder than
+        SELF_CONTACT_LIMIT_N, while it carries the shot (before the release checks: such a hit is what
+        loses the grip) or after release (after the fall checks); a graze does not count, and a
+        replay made before the check has to be played again."""
+        self.assertIsNone(physics_problem(metrics(carry_n=50.0, after_n=50.0)))
+        self.assertEqual(physics_problem(metrics("grip_loss", carry_n=50.1)), "the robot hit itself while carrying the shot")
+        self.assertEqual(physics_problem(metrics(after_n=50.1)), "the robot hit itself after release")
+        self.assertEqual(physics_problem(dict(metrics(after_n=300.0), fell=True)), "fell")
+        old = metrics()
+        del old["self_contact"]
+        self.assertEqual(physics_problem(old), "replayed before the self-contact check: --play it again")
 
     def test_the_farthest_valid_physical_throw_is_reported(self):
         """E1: of the valid starts, the one that throws farthest in physics (not the farthest plan, not

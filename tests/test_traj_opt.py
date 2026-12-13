@@ -1,6 +1,5 @@
 """Whole-body trajectory optimization (src/traj_opt.py): model terms, derivatives, ballistics."""
 
-from pathlib import Path
 import tempfile
 import unittest
 
@@ -136,6 +135,70 @@ class ThrowOptimizationTests(unittest.TestCase):
             err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
             self.assertLess(err[~clear_rows].max(), 1e-6, f"column {c}")
             self.assertLess(err[clear_rows].max(), 1e-2, f"column {c} (clearances)")
+
+    def test_the_shoulders_are_kept_clear_of_the_hand_and_the_torso(self):
+        """clearance: an arm group starts at the shoulder's yaw link, so two more groups keep the right
+        forearm and hand off both shoulders' pitch and roll links, and each shoulder's roll link off the
+        torso (MuJoCo skips only parent-child pairs, so a roll link and the torso collide). The carried
+        shot's group stays last, for the stance grip. Every keyframe clears every body group."""
+        from src.dynamics import keyframe_poses
+        tm, m = self.model, self.model.m
+        names = [g[0] for g in tm.groups]
+        self.assertEqual(names[-1], "shot-body")
+        self.assertIs(tm.grip_groups[0], tm.groups[-1])
+        sides = lambda name: [{m.body(m.geom_bodyid[g]).name for g in side} for side in tm.groups[names.index(name)][1:3]]
+        hand, shoulders = sides("right hand-shoulders")
+        self.assertTrue({"right_wrist_roll_link", "right_wrist_pitch_link", "right_wrist_yaw_link", "R_thumb_distal"} <= hand)
+        self.assertFalse(any(n.startswith(("left_", "L_")) for n in hand))
+        self.assertEqual(shoulders, {f"{s}_shoulder_{j}_link" for s in ("left", "right") for j in ("pitch", "roll")})
+        self.assertEqual(sides("shoulders-torso"), [{"left_shoulder_roll_link", "right_shoulder_roll_link"}, {"torso_link"}])
+        config = T.default_config()
+        for q in keyframe_poses(T.load_scene(config), T.keyframe_files(config)):
+            gaps, _ = tm.clearances(tm.fk(tm.pose(q)), False)
+            self.assertGreaterEqual(gaps.min(), config["clearance"]["min_distance_m"])
+
+    def test_the_self_distance_report_counts_the_pairs_physics_collides(self):
+        """summary.json's self_distance: self_collision_pairs are the robot's geom pairs MuJoCo's own
+        collision finds (in random poses, every robot contact outside one hand is one of them, and
+        every one of them that overlaps is a contact), and the report's least distances, over all of
+        them and over those no collision group covers, are the least at the knots."""
+        from src.stance import self_collision_pairs
+        from src.utils import descends
+        tm, m = self.model, self.model.m
+        pairs = self_collision_pairs(m, tm.pelvis)
+        listed = set(map(tuple, pairs.tolist()))
+        palms = [m.body(f"{side}_wrist_yaw_link").id for side in ("left", "right")]
+        hand = [next((p for p in palms if descends(m, int(b), p)), -1) for b in m.geom_bodyid]
+        robot = m.body_rootid[m.geom_bodyid] == tm.pelvis
+        sim = tm.sim                              # the same scene with its contacts on (tm.m has them off)
+        d, rng, fromto = mujoco.MjData(sim), np.random.default_rng(0), np.zeros(6)
+        hinges = [j for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE
+                  and m.body_rootid[m.jnt_bodyid[j]] == tm.pelvis]
+        for _ in range(60):
+            d.qpos[:] = sim.qpos0
+            d.qpos[m.jnt_qposadr[hinges]] = rng.uniform(*m.jnt_range[hinges].T)
+            mujoco.mj_forward(sim, d)
+            found = set(map(tuple, np.sort(d.contact.geom, axis=1).tolist()))
+            self.assertLessEqual({(a, b) for a, b in found if robot[a] and robot[b] and (hand[a] < 0 or hand[a] != hand[b])},
+                                 listed)
+            self.assertLessEqual({(a, b) for a, b in listed if mujoco.mj_geomDistance(sim, d, a, b, 0.01, fromto) < -1e-3},
+                                 found)
+        p = self.problem
+        X = p.unpack(self.z)[0]
+        covered = {tuple(sorted(pair)) for _, A, B, _ in tm.groups for pair in zip(A.tolist(), B.tolist())}
+        least = {"all_pairs": np.inf, "pairs_no_group_covers": np.inf}
+        for k in range(p.N + 1):
+            dk = tm.fk(X[k])
+            for a, b in pairs.tolist():
+                gap = mujoco.mj_geomDistance(m, dk, a, b, 1.0, fromto)
+                for key in ("all_pairs", "pairs_no_group_covers")[:1 if (a, b) in covered else 2]:
+                    least[key] = min(least[key], gap)
+        report = T.summarize(p, self.z)["self_distance"]
+        for key, gap in least.items():
+            if gap < tm.horizon:
+                self.assertAlmostEqual(report[key]["least_m"], gap, delta=1e-4)
+            else:
+                self.assertIsNone(report[key])
 
     def test_gradient_matches_finite_differences(self):
         """The objective's gradient, the torques and floor forces on both sides of the release among
@@ -403,38 +466,6 @@ class ThrowOptimizationTests(unittest.TestCase):
                 self.assertEqual(experiment["time"], config["time"])
                 self.assertEqual(experiment["finish"], config["finish"])
                 self.assertEqual(experiment["robot"]["shot_diameter_m"], 0.110)
-
-    def test_warm_start_resamples_phases_and_refits_saved_inputs(self):
-        old = self.problem
-        config = self.few_knots(self.bare(T.default_config()), follow=6)
-        config["time"]["knots"]["turn"] = 6
-        config["time"]["max_step_ms"]["follow"] = 180.0
-        config["finish"]["capture_knots"] = 2
-        problem = T.ThrowProblem(self.model, config)
-        poses, _, _, _, old_durations = old.unpack(self.z)
-        qpos = np.array([self.model.qpos(x) for x in poses])
-        with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            T.dump_yaml(old.cfg, folder / "config.yaml")
-            motion = dict(t=old.times(old_durations), qpos=qpos, release_knot=old.r)
-            np.savez(folder / "plan.npz", **motion, tau=np.full((old.N, 27), np.nan),
-                     forces=np.full((old.N, 2, 3), np.nan), cradle_forces=np.full((old.r, 1), np.nan))
-            z = T.guess_from_plan(problem, folder)
-            np.savez(folder / "plan.npz", **motion)
-            np.testing.assert_array_equal(z, T.guess_from_plan(problem, folder))
-            np.savez(folder / "plan.npz", **dict(motion, release_knot=old.r - 1))
-            with self.assertRaisesRegex(ValueError, "saved phase grid"):
-                T.guess_from_plan(problem, folder)
-
-        X, tau, forces, cradle, durations = problem.unpack(z)
-        old_boundaries = poses[[0, old.na, old.r, old.N]]
-        np.testing.assert_allclose(X[[0, problem.na, problem.r, problem.N]], old_boundaries, atol=1e-12)
-        np.testing.assert_allclose(durations, [*old_durations[:2], problem.reach[2]])
-        np.testing.assert_array_equal(X[-3:], np.tile(X[-1], (3, 1)))
-        self.assertTrue(np.all(np.isfinite(z)))
-        self.assertTrue(np.all(z >= problem.lb) and np.all(z <= problem.ub))
-        for fitted in (tau, forces, cradle, *problem.hold(z), *problem.settle(z), z[problem.ibeta(problem.N)]):
-            self.assertGreater(np.linalg.norm(fitted), 0.0)
 
     def test_every_edge_of_a_moving_foot_holds_its_centre_of_pressure(self):
         """The moving feet's centre-of-pressure rows cover every edge of each foot's outline but the
@@ -944,6 +975,22 @@ class ThrowOptimizationTests(unittest.TestCase):
         lying = {m.body(b).name for b in follower._floor_touches()}
         self.assertIn("torso_link", lying)
         self.assertFalse(lying & {m.body(m.geom_bodyid[g]).name for g in follower.foot_geoms.values()})
+
+    def test_playback_measures_how_hard_the_robot_presses_on_itself(self):
+        """_self_contact (metrics.json's self_contact): nothing in the start stance; the left shoulder's
+        roll link at its lower limit, which its URDF range allows, presses into the torso."""
+        from src.playback import PlanFollower
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            follower = PlanFollower(run_dir)
+        self.assertEqual(follower._self_contact(), (0.0, None))
+        m, d = follower.model, follower.data
+        roll = m.joint("left_shoulder_roll_joint").id
+        d.qpos[m.jnt_qposadr[roll]] = m.jnt_range[roll, 0]
+        mujoco.mj_forward(m, d)
+        force, bodies = follower._self_contact()
+        self.assertGreater(force, 50.0)
+        self.assertEqual({m.body(b).name for b in bodies}, {"torso_link", "left_shoulder_roll_link"})
 
 
 class KeyframePathTests(unittest.TestCase):

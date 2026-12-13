@@ -21,7 +21,9 @@ and the pictures and the viewer show it (a red disk on the floor) from then on, 
 and rolls on over the landing ground (the scene's shot-floor contact) until it stops. The run goes
 on until after_s after the plan ends and the shot has stopped. metrics.json says whether the robot
 stood (it never fell, and over the last judging.still_window_s only its soles touched the floor and
-its centre of mass was still) and whether the released shot touched the robot again.
+its centre of mass was still), whether the released shot touched the robot again, and how hard the
+robot pressed on itself (self_contact: two of its bodies, one hand's fingers among themselves aside),
+while it held the shot and after.
 
 Every number (timing, gains, the finish, what counts as landed or fallen, pictures) is
 in the playback section of the run's config.yaml (from configs/trajopt/optimization.yaml or the
@@ -57,7 +59,8 @@ from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_confi
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import ballistic_flight
-from .stance import SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, solve_stance
+from .stance import (SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, self_collision_pairs,
+                     solve_stance)
 from .traj_opt import keyframe_files, load_run, load_scene, motor_strength
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
 
@@ -270,6 +273,10 @@ class PlanFollower:
         self.circle_r = float(self.model.geom_size[self.model.geom("throwing_circle").id, 0])
         self.floor_geom = self.model.geom("floor").id
         self.foot_geoms = {"left": kin.left_foot_geom_id, "right": kin.right_foot_geom_id}
+        pairs = self_collision_pairs(self.model, kin.pelvis_id)    # the robot's own pairs (_self_contact)
+        self.self_pair = np.zeros((self.model.ngeom, self.model.ngeom), dtype=bool)
+        self.self_pair[pairs[:, 0], pairs[:, 1]] = self.self_pair[pairs[:, 1], pairs[:, 0]] = True
+        self._force = np.zeros(6)
         t = self.plan["t"]
         self.t_end = float(t[-1])
         self.t_release = float(t[int(self.plan["release_knot"])])
@@ -666,6 +673,7 @@ class PlanFollower:
         frames, times, shot_path, tracking, feet_r, pelvis_z = [], [], [], [], [], []
         samples = []                                  # per frame: time, CoM speed, bodies on the floor but the feet
         landing, error, touched_at = None, None, None
+        self_hit = {"carry": (0.0, None, None), "after_release": (0.0, None, None)}   # (force, bodies, time)
         self.landing = self.landing_time = None
         stop = self.hold_s + self.t_end + after_s
         step = 0
@@ -677,6 +685,10 @@ class PlanFollower:
                 break
             step += 1
             self._sim_steps = step
+            force, bodies = self._self_contact()     # the shot in the hand (carry) or gone (after release)
+            phase = "after_release" if self.ctrl.released else "carry"
+            if force > self_hit[phase][0]:
+                self_hit[phase] = (force, bodies, float(d.time))
             if touched_at is None and self.ctrl.post_release_robot_contact:
                 touched_at = float(d.time)            # the released shot touched the robot again
             t = self.plan_time()
@@ -720,6 +732,10 @@ class PlanFollower:
                                       rolled_m=round(float(np.linalg.norm(end - landing)), 3))
         out["shot_touched_robot_after_release"] = touched_at is not None
         out["shot_touched_robot_time_after_start_s"] = None if touched_at is None else round(touched_at - self.hold_s, 4)
+        out["self_contact"] = {phase: {"peak_n": round(force, 1),        # the hardest the robot pressed on itself
+                                       "bodies": None if bodies is None else [m.body(b).name for b in bodies],
+                                       "time_after_start_s": None if at is None else round(at - self.hold_s, 4)}
+                               for phase, (force, bodies, at) in self_hit.items()}
         if tracking:
             err = np.array(tracking)
             names = [m.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
@@ -761,6 +777,22 @@ class PlanFollower:
             if other in robot and other not in feet:
                 out.add(int(m.geom_bodyid[other]))
         return out
+
+    def _self_contact(self):
+        """How hard the robot presses on itself now: the largest normal force (N), summed over the
+        contacts between two of its bodies (the pairs of self_collision_pairs: one hand's fingers
+        among themselves aside), and those two bodies' ids; (0.0, None) when none touches another."""
+        m, d = self.model, self.data
+        geoms = d.contact.geom
+        totals = {}
+        for i in np.flatnonzero(self.self_pair[geoms[:, 0], geoms[:, 1]]):
+            mujoco.mj_contactForce(m, d, int(i), self._force)
+            pair = tuple(sorted(int(m.geom_bodyid[g]) for g in geoms[i]))
+            totals[pair] = totals.get(pair, 0.0) + float(self._force[0])
+        if not totals:
+            return 0.0, None
+        pair = max(totals, key=totals.get)
+        return totals[pair], pair
 
     def _foot_reach(self, geom):
         world = world_vertices(self.model, self.data, geom)

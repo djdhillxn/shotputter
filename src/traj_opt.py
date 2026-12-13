@@ -94,7 +94,6 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-from scipy.interpolate import PchipInterpolator
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, QhullError
 
@@ -102,7 +101,7 @@ from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .shot import SHOT_DIAMETER_M, SHOT_RULES, ballistic_flight
-from .stance import BODY, FLAT_POINTS, NX, StanceModel, static_forces
+from .stance import BODY, FLAT_POINTS, NX, StanceModel, self_collision_pairs, static_forces
 from .utils import azimuth_deg, descends, elevation_deg, skew
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1623,41 +1622,6 @@ def initial_guess(problem, durations=None):
     return _refit_inputs(problem, z)
 
 
-def guess_from_plan(problem, run_dir):
-    """Resample a saved motion phase by phase, then fit inputs to the current model and bounds."""
-    run_dir = Path(run_dir)
-    tm = problem.tm
-    old_grid = load_yaml(run_dir / "config.yaml")["time"]["knots"]
-    old_counts = [old_grid[name] for name in SEGMENTS]
-    if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in old_counts):
-        raise ValueError(f"{run_dir}: invalid warm-start phase knot counts {old_counts}")
-    old_knots = np.cumsum([0, *old_counts])
-    with np.load(run_dir / "plan.npz") as plan:
-        t, qpos = plan["t"], plan["qpos"]
-        if (t.shape != (old_knots[-1] + 1,) or int(plan["release_knot"]) != old_knots[2]
-                or not np.all(np.isfinite(t)) or not np.all(np.diff(t) > 0.0)):
-            raise ValueError(f"{run_dir}: warm-start knot times must be increasing and match the saved phase grid")
-    if qpos.shape != (len(t), tm.m.nq) or not np.all(np.isfinite(qpos)):
-        raise ValueError(f"{run_dir}: warm-start poses must match the current robot model")
-
-    z = np.zeros(problem.n)
-    duration_ids = [problem.idur(p) for p in range(len(SEGMENTS))]
-    old_phase_times = t[old_knots]
-    z[duration_ids] = np.clip(np.diff(old_phase_times) / problem.time_unit,
-                              problem.lb[duration_ids], problem.ub[duration_ids])
-    X, _, _, _, dur = problem.unpack(z)
-    new_times = problem.times(dur)
-    new_knots = [0, problem.na, problem.r, problem.N]
-    source_times = np.interp(new_times, new_times[new_knots], old_phase_times)
-    poses = np.array([tm.pose(q) for q in qpos])
-    poses[:, 3] = np.unwrap(poses[:, 3])
-    X[:] = PchipInterpolator(t, poses, axis=0)(source_times)
-    X[-(problem.rest_knots + 1):] = X[-1]
-    pose_bounds = slice(problem.off["x"], problem.off["tau"])
-    np.clip(X, problem.lb[pose_bounds].reshape(X.shape), problem.ub[pose_bounds].reshape(X.shape), out=X)
-    return _refit_inputs(problem, z)
-
-
 def _refit_inputs(problem, z):
     """Fit cradle forces, floor loads, motor torques, both static endpoints and capture weights."""
     X, T, F, L, dur = problem.unpack(z)
@@ -1919,9 +1883,36 @@ def _inside(p, pts):
     return -float(np.min(np.linalg.norm(pts - p, axis=1)))
 
 
+def _self_distance(problem, X, t):
+    """How close the plan brings two body parts over its knots: the least distance over every pair of
+    geoms MuJoCo's physics collides on the robot (self_collision_pairs), and over those of them that no
+    collision group covers, so a gap in the groups shows up before a replay finds it. A report only;
+    an entry is None when no pair comes within clearance.horizon_m."""
+    tm = problem.tm
+    m, horizon = tm.m, tm.horizon
+    pairs = self_collision_pairs(m, tm.pelvis)
+    covered = {(min(ga, gb), max(ga, gb)) for _, A, B, _ in tm.groups for ga, gb in zip(A.tolist(), B.tolist())}
+    uncovered = [(a, b) not in covered for a, b in pairs.tolist()]
+    a, b = pairs.T
+    best = {"all_pairs": None, "pairs_no_group_covers": None}        # (distance, pair, knot)
+    fromto = np.zeros(6)
+    for k in range(problem.N + 1):
+        d = tm.fk(X[k])
+        near = np.linalg.norm(d.geom_xpos[a] - d.geom_xpos[b], axis=1) - m.geom_rbound[a] - m.geom_rbound[b] < horizon
+        for i in np.flatnonzero(near):
+            dist = mujoco.mj_geomDistance(m, d, int(a[i]), int(b[i]), horizon, fromto)
+            for key in ("all_pairs", "pairs_no_group_covers")[:2 if uncovered[i] else 1]:
+                if dist < horizon and (best[key] is None or dist < best[key][0]):
+                    best[key] = (dist, i, k)
+    body = lambda g: m.body(int(m.geom_bodyid[g])).name
+    return {key: None if v is None else {"least_m": round(float(v[0]), 4), "between": [body(a[v[1]]), body(b[v[1]])],
+                                         "knot": v[2], "at_s": round(float(t[v[2]]), 3)}
+            for key, v in best.items()}
+
+
 def summarize(problem, z):
     """Plain report of a solution: timing, release, landing, limits, feet and hand usage, the end
-    stance and how the capture point stays on the feet."""
+    stance, how the capture point stays on the feet and how close body parts come."""
     tm = problem.tm
     X, T, F, L, dur = problem.unpack(z)
     rel = problem.release(X, dur)
@@ -1990,7 +1981,8 @@ def summarize(problem, z):
         "keyframe_gaps": gaps,
         "end": end,
         **({"capture": capture} if capture else {}),
-        "objective": {k: round(v, 5) for k, v in problem.objective_terms(z).items()},
+        "self_distance": _self_distance(problem, X, t),
+        "objective":{k: round(v, 5) for k, v in problem.objective_terms(z).items()},
         "violations": {k: float(f"{v:.3g}") for k, v in problem.violations(z).items()},
     }
 
@@ -2032,7 +2024,7 @@ def _run_start(args):
     step = lambda *values: queue.put((index, "step", values))
     model = ThrowModel(cradle, config, keyframe_qpos)
     problem = ThrowProblem(model, config)
-    z0 = guess_from_plan(problem, durations["warm"]) if "warm" in durations else initial_guess(problem, durations)
+    z0 = initial_guess(problem, durations)
     run_dir = Path(out_dir) / f"start_{index:02d}"
     run_dir.mkdir(parents=True, exist_ok=True)
     say(f"{durations}: initial distance {problem.objective_terms(z0)['distance']:.3f} m")
@@ -2138,9 +2130,7 @@ def main():
                                        "with --export, the pose file to write")
     solving.add_argument("--starts", type=int, help="use the first N start timings of the config (default: all)")
     solving.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
-    solving.add_argument("--warm", metavar="RUN_DIR", action="append", default=[],
-                         help="also start from an earlier motion, resampled and refitted; repeatable")
-    solved = parser.add_argument_group("a solved run (src/playback.py)")
+    solved =parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
     solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
@@ -2166,12 +2156,12 @@ def main():
             else:
                 playback.view(args.view, settings)
         return
+    if args.starts is not None and args.starts < 1:
+        parser.error("--starts needs N >= 1")
     config = check_config(load_optimization(args.config))
-    timings = config["initial_guess"]["starts"]
-    count = len(timings) if args.starts is None else max(0, args.starts)
-    starts = [dict(t) for t in timings[:count]] + [{"warm": str(Path(w).resolve())} for w in args.warm]
+    starts = [dict(t) for t in config["initial_guess"]["starts"][:args.starts]]
     out = args.out or str(repo_path(config["output"]["dir"]))
-    optimize(out, starts or [dict(timings[0])], config, args.workers)
+    optimize(out, starts, config, args.workers)
 
 
 if __name__ == "__main__":

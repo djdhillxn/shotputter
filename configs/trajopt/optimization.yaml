@@ -174,7 +174,8 @@ rules:
 
 clearance:
   # Signed distances between body parts (MuJoCo's collision geometry) stay above a margin, at every
-  # knot: legs-legs, each arm-trunk, arm-arm, arms-legs, and the carried shot against the body.
+  # knot: legs-legs, each arm-trunk, arm-arm, arms-legs, the right forearm and hand against both
+  # shoulders, each shoulder's roll link against the torso, and the carried shot against the body.
   min_distance_m: 0.005            # [d_min] between body parts, and carried shot against the body
   horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
@@ -282,8 +283,7 @@ initial_guess:
   # the left foot flat and pivoting between its keyframe spots), timed with one of these phase
   # durations in s (only where the solver starts: it chooses the durations); after release the
   # joints move to the end keyframe's pose and arrive at rest; floor and hand forces are a least-
-  # squares fit to it, and the torques follow. --starts N uses the first N of them, and --warm
-  # RUN_DIR adds a start from an earlier solution, resampling its poses and refitting the inputs.
+  # squares fit to it, and the torques follow. --starts N uses the first N of them.
   starts:                          # each within time.durations_s; a follow-through guessed under
                                    # about 1 s swings to the end stance so hard that the cold start
                                    # stalls (0.6 and 0.8 s did, 2026-11-26)
@@ -380,7 +380,8 @@ playback:
     kp_joints: 400.0                 # 1/s^2
     damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp)
     friction: 0.7                    # friction pyramid of each touching sole point
-    touch_height_m: 0.004            # a sole point lower than this touches the floor
+    touch_height_m: 0.0005           # a sole point lower than this touches the floor (at 4 mm a foot
+                                     # hovering above it counted as down and was never brought down)
     weights:
       base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
       contact: 1.0e2                 # touching points do not accelerate
