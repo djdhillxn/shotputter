@@ -13,6 +13,61 @@ from src.shot import ballistic_flight
 from src.utils import euler_to_quat, quat_to_euler
 
 
+class ContactScalingTests(unittest.TestCase):
+    def test_synthetic_rows_and_solver_feasibility(self):
+        # Exercise the actual row mapper and solver interface without needing a robot state.
+        p = object.__new__(T.ThrowProblem)
+        p.cfg = T.default_config()
+        p.kind = "max_distance"
+        p.blocks = [{"kind": "feet", "k": 1, "start": 0, "size": 3},
+                    {"kind": "capture", "k": 2, "start": 3, "size": 5}]
+        p._feet_columns = lambda k: (None, None, [("z", 0), ("comp", 0), ("slip", 0)])
+        p.m_rows = 8
+        p.jac_rows = np.array([0, 1, 2, 2, 3, 4, 5, 6, 7])
+        p.cl = np.array([0., -np.inf, -np.inf, 0., 0., 0., -np.inf, -np.inf])
+        p.cu = np.array([np.inf, 0., 0., 0., 0., 0., 0., 0.])
+        p.lb, p.ub = np.array([-1.]), np.array([1.])
+        p._scale_contact_rows()
+        np.testing.assert_array_equal(p.row_scale, [1, 100, 1e5, 1, 1, 1, 100, 100])
+        np.testing.assert_array_equal(p.jac_scale, p.row_scale[p.jac_rows])
+        for rnd in p.cfg["rounds"]:
+            p.set_round(rnd)
+            self.assertAlmostEqual(p.cu[1], 100 * rnd["complementarity"])
+            self.assertAlmostEqual(p.cu[2], 1e5 * rnd["slip"])
+            np.testing.assert_allclose(p.cu[6:], 100 * rnd["complementarity"])
+        g = np.zeros(8)
+        jac = np.arange(1., 10.)
+        p.evaluate = lambda z, want_jac: (g, jac if want_jac else None)
+        z = np.zeros(1)
+        np.testing.assert_array_equal(p.jacobian(z), jac * p.jac_scale)
+        self.assertTrue(p.contact_feasibility(z)["valid"])
+        for name, row in (("complementarity", 1), ("slip", 2), ("capture_complementarity", 7)):
+            g[:] = 0
+            g[row] = (p.cu[row] + 2e-4) / p.row_scale[row]
+            self.assertAlmostEqual(p.worst_violation(z), 2e-4, places=12)
+            self.assertFalse(p.contact_feasibility(z)[name]["valid"])
+            self.assertFalse(p.contact_feasibility(z)["valid"])
+            g[row] = (p.cu[row] + 0.5e-4) / p.row_scale[row]
+            self.assertTrue(p.contact_feasibility(z)["valid"])
+        g[7] = np.nan
+        self.assertFalse(p.contact_feasibility(z)["valid"])
+        self.assertEqual(p.worst_violation(z), float("inf"))
+
+    def test_contact_scaling_config_validation(self):
+        config = T.default_config()
+        T.check_config(config)
+        del config["solver"]["contact_scaling"]
+        self.assertEqual(set(T.contact_scales(config).values()), {1.0})
+        for bad in (0, -1, True, "100", float("inf"), float("nan")):
+            config["solver"]["contact_scaling"] = {"slip": bad}
+            with self.assertRaises(ValueError):
+                T.check_config(config)
+        for bad in (None, [], {"typo": 1}):
+            config["solver"]["contact_scaling"] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(config)
+
+
 class ThrowOptimizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -48,6 +103,84 @@ class ThrowOptimizationTests(unittest.TestCase):
         config["time"]["fine"] = {"ratio": 3.0, "into_strike": 2, "after_release": 1, "out_of_strike": 1}
         config["time"]["max_step_ms"] = {"turn": 250.0, "strike": 100.0, "follow": 400.0}
         return config
+
+    def test_contact_scaling_preserves_formulation_and_continuation(self):
+        """Compare the real sparse NLPs, including capture rows and E2's final effort-only objective."""
+        from copy import deepcopy
+        for kind in ("max_distance", "target_distance"):
+            config = self.few_knots(self.bare(T.default_config()), follow=6)
+            config["finish"].update(capture_knots=4, capture_margin_m=0.025)
+            if kind == "target_distance":
+                config = self.with_target(config, 3.5)
+            unit = deepcopy(config)
+            unit["solver"]["contact_scaling"] = {name: 1.0 for name in T.contact_scales(config)}
+            tm = T.ThrowModel(self.cradle, config)
+            original, scaled = T.ThrowProblem(tm, unit), T.ThrowProblem(tm, config)
+            z = T.initial_guess(original)
+            X, _, F, _, _ = original.unpack(z)
+            F[:, :, 2] += 0.05  # exercise loaded contact derivatives
+            X[2, 0] += 0.002
+            for old, new in zip(original.jacobianstructure(), scaled.jacobianstructure()):
+                np.testing.assert_array_equal(old, new)
+            fixed_scale = scaled.row_scale.copy()
+            self.assertEqual(len(scaled.contact_rows["slip"]), scaled.N * scaled.nc)
+            self.assertEqual(len(scaled.contact_rows["complementarity"]), scaled.N * scaled.nc)
+            self.assertEqual(len(scaled.contact_rows["capture_complementarity"]), 4 * scaled.ns)
+            for rnd in config["rounds"]:
+                for problem in (original, scaled):
+                    problem.set_round(rnd, target_guidance=0.0 if rnd is config["rounds"][-1] else 1.0)
+                np.testing.assert_array_equal(scaled.row_scale, fixed_scale)
+                np.testing.assert_allclose(scaled.cl / fixed_scale, original.cl, rtol=1e-14, atol=0)
+                np.testing.assert_allclose(scaled.cu / fixed_scale, original.cu, rtol=1e-14, atol=0)
+                for name, indices in scaled.contact_rows.items():
+                    budget = rnd["slip" if name == "slip" else "complementarity"]
+                    np.testing.assert_allclose(scaled.cu[indices] / fixed_scale[indices], budget,
+                                               rtol=1e-14, atol=0)
+                np.testing.assert_allclose(scaled.constraints(z), fixed_scale * original.constraints(z))
+                np.testing.assert_allclose(scaled.jacobian(z), scaled.jac_scale * original.jacobian(z))
+                self.assertEqual(scaled.objective(z), original.objective(z))
+                np.testing.assert_allclose(scaled.gradient(z), original.gradient(z))
+                a, b = original.violations(z), scaled.violations(z)
+                self.assertEqual(a.keys(), b.keys())
+                np.testing.assert_allclose(list(a.values()), list(b.values()), rtol=1e-12, atol=1e-15)
+
+    def test_contact_scaling_rejects_loaded_foot_slip(self):
+        """A 2 mm move under 0.2 normalized load is below the old absolute tolerance but not the new one."""
+        from unittest.mock import patch
+        p = T.ThrowProblem(self.model, self.problem.cfg)
+        p.set_round(p.cfg["rounds"][-1])
+        k, c = 2, 1
+        X, _, F, _, _ = p.unpack(self.z)
+        KT = p._kinematic_terms(X, False)
+        before = KT[k - 1]["P"].copy()
+        after = before.copy()
+        before[c, 2] = after[c, 2] = 0.0
+        after[c, 0] += 0.002
+        KT[k - 1]["P"], KT[k]["P"] = before, after
+        F = F.copy()
+        F[k - 1:k + 1, c, 2] = 0.1
+        local = p._feet_columns(k)[2].index(("slip", c))
+        value = p._feet_block(k, KT, F, False)[0][local]
+        self.assertAlmostEqual(value, 8e-7, places=15)
+        block = next(b for b in p.blocks if b["kind"] == "feet" and b["k"] == k)
+        row = block["start"] + local
+        # Isolate this constraint from unrelated violations in the initial guess.
+        g = np.zeros(p.m_rows)
+        g[row] = value
+        with patch.object(p, "evaluate", return_value=(g, None)):
+            report = p.contact_feasibility(self.z)
+            self.assertFalse(report["valid"])
+            self.assertFalse(report["slip"]["valid"])
+            self.assertAlmostEqual(report["slip"]["max_excess"], 7.9e-7, places=15)
+            self.assertAlmostEqual(report["slip"]["allowed_excess"], 1e-9, places=15)
+            self.assertAlmostEqual(p.violations(self.z)["feet slip"], 7.9e-7, places=15)
+            self.assertTrue(report["capture_complementarity"]["valid"])
+        g[row] = np.nan
+        with patch.object(p, "evaluate", return_value=(g, None)):
+            report = p.contact_feasibility(self.z)
+            self.assertFalse(report["valid"])
+            self.assertIsNone(report["slip"]["max_excess"])
+            self.assertEqual(p.worst_violation(self.z), float("inf"))
 
     def test_the_phases_last_what_the_solver_chooses(self):
         """time: the three phase durations are the time variables. Each knot interval takes a fixed
@@ -132,7 +265,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
-            err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
+            err = np.abs(fd - dense[:, c]) / np.maximum(p.row_scale, np.abs(fd))
             self.assertLess(err[~clear_rows].max(), 1e-6, f"column {c}")
             self.assertLess(err[clear_rows].max(), 1e-2, f"column {c} (clearances)")
 
@@ -422,7 +555,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
-            err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
+            err = np.abs(fd - dense[:, c]) / np.maximum(p.row_scale, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {c}")
 
     def test_a_womens_shot(self):
@@ -909,7 +1042,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[c] += 1e-6
             zm[c] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
-            err = np.abs(fd - dense[:, c]) / np.maximum(1.0, np.abs(fd))
+            err = np.abs(fd - dense[:, c]) / np.maximum(p.row_scale, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-8, f"column {c}")
 
     def test_a_follow_through_that_can_stop_on_feet_apart(self):
@@ -960,7 +1093,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             zp[col] += 1e-6
             zm[col] -= 1e-6
             fd = (p.constraints(zp) - p.constraints(zm)) / 2e-6
-            err = np.abs(fd - dense[:, col]) / np.maximum(1.0, np.abs(fd))
+            err = np.abs(fd - dense[:, col]) / np.maximum(p.row_scale, np.abs(fd))
             self.assertLess(err[checked].max(), 1e-6, f"column {col}")
 
     def test_the_last_round_returns_its_farthest_feasible_trusted_iterate(self):

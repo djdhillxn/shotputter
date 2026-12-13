@@ -343,3 +343,27 @@ def repo_path(relative):
 
 def load_optimization(path=None):
     return load_yaml(path or OPTIMIZATION_YAML)
+
+
+CONTACT_SCALE_KEYS = ("slip", "complementarity", "capture_complementarity")
+
+
+def contact_scales(config):
+    """Explicit NLP row scales; resolved pre-scaling configs retain unit scales."""
+    settings = config.get("solver", {}).get("contact_scaling", {})
+    if not isinstance(settings, dict) or set(settings) - set(CONTACT_SCALE_KEYS):
+        raise ValueError(f"solver.contact_scaling: expected a map of {CONTACT_SCALE_KEYS}")
+    scales = {name: settings.get(name, 1.0) for name in CONTACT_SCALE_KEYS}
+    for name, value in scales.items():
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"solver.contact_scaling.{name}: expected a finite positive number, got {value!r}")
+    return scales
+
+
+def contact_feasibility_ok(config, summary):
+    """Scaled campaigns require a contact report; historical/unit-scale campaigns keep their gate."""
+    if all(scale == 1.0 for scale in contact_scales(config).values()):
+        return True
+    report = summary.get("contact_feasibility")
+    return isinstance(report, dict) and report.get("valid") is True

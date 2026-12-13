@@ -254,6 +254,12 @@ rounds:
   - {keyframe_scale: 0.1, complementarity: 3.0e-5, slip: 1.0e-8, max_iter: 450, tol: 1.0e-4}
 
 solver:
+  # Explicit row scaling: constr_viol_tol applies after these scales, before IPOPT's
+  # own internal scaling. Keep fixed across rounds (warm-start multipliers).
+  contact_scaling:
+    slip: 1.0e5                    # 1e-4 / 1e5 = 1e-9 physical excess
+    complementarity: 1.0e2         # 1e-6 physical excess
+    capture_complementarity: 1.0e2 # 1e-6 physical excess
   ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)
     hessian_approximation: limited-memory
     limited_memory_max_history: 12
@@ -264,6 +270,7 @@ solver:
     acceptable_tol: 1.0e-3
     acceptable_iter: 10
     constr_viol_tol: 1.0e-4
+    acceptable_constr_viol_tol: 1.0e-4
     mu_strategy: adaptive
     nlp_scaling_method: gradient-based
     print_level: 0
@@ -294,7 +301,8 @@ initial_guess:
 
 selection:
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
-                                   # is below this
+                                   # is below this (original units); scaled contact rows also
+                                   # must pass the stricter solver.ipopt.constr_viol_tol test
   max_between_knots_error: 0.25    # [eps_knot] and as trusted when its equations of motion between the knots are
                                    # off by less than this share of a motor's limit (or of the weight,
                                    # on the pelvis): summary.json's between_knots. The best start is the

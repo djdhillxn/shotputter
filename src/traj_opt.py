@@ -97,7 +97,7 @@ import numpy as np
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, QhullError
 
-from .configuration import dump_yaml, load_optimization, load_yaml, repo_path
+from .configuration import contact_feasibility_ok, contact_scales, dump_yaml, load_optimization, load_yaml, repo_path
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .shot import SHOT_DIAMETER_M, SHOT_RULES, ballistic_flight
@@ -133,6 +133,7 @@ def default_config():
 
 def check_config(config):
     """Reject a config this version of the optimizer cannot solve as written."""
+    contact_scales(config)
     knots = [kf.get("knot") for kf in config["keyframes"]]
     order = [KEYFRAME_KNOTS.index(k) for k in knots if k in KEYFRAME_KNOTS]
     if (len([k for k in knots if k != "end"]) < 2 or knots[0] != "start" or len(order) != len(knots)
@@ -784,6 +785,32 @@ class ThrowProblem:
         self.m_rows = len(self.cl)
         self.jac_rows, self.jac_cols = np.concatenate(rows), np.concatenate(cols)
 
+        self._scale_contact_rows()
+
+    def _scale_contact_rows(self):
+        # Explicit scaling is part of the NLP seen by IPOPT (including its unscaled
+        # feasibility test), not IPOPT's internal gradient-based scaling. Keep it
+        # fixed across continuation rounds so warm-start multipliers stay compatible.
+        scales = contact_scales(self.cfg)
+        contact_rows = {name: [] for name in scales}
+        for b in self.blocks:
+            start = b["start"]
+            if b["kind"] == "feet":
+                _, _, spec = self._feet_columns(b["k"])
+                for row, (kind, _) in enumerate(spec):
+                    if kind in ("slip", "comp"):
+                        name = "complementarity" if kind == "comp" else kind
+                        contact_rows[name].append(start + row)
+            elif b["kind"] == "capture":
+                contact_rows["capture_complementarity"].extend(range(start + 3, start + b["size"]))
+        self.contact_rows = {name: np.asarray(indices, dtype=int) for name, indices in contact_rows.items()}
+        self.row_scale = np.ones(self.m_rows)
+        for name, indices in self.contact_rows.items():
+            self.row_scale[indices] = scales[name]
+        self.cl *= self.row_scale
+        self.cu *= self.row_scale
+        self.jac_scale = self.row_scale[self.jac_rows]
+
     def _still_rows(self, with_walls):
         """Bounds and sparsity pattern of a still stance (StanceModel.static_rows) over its columns:
         the pose (33), the torques (27), the sole-point forces (3 each) and, holding the shot, the
@@ -897,17 +924,9 @@ class ThrowProblem:
         self.round = rnd
         self.rate_scale = target_guidance if self.kind == "target_distance" else 1.0
         self.prior_scale = rnd["keyframe_scale"] if self.rate_scale else 0.0
-        cu = self.cu
-        for b in self.blocks:
-            if b["kind"] == "feet":
-                _, _, spec = self._feet_columns(b["k"])
-                for row, (kind, _) in enumerate(spec):
-                    if kind == "comp":
-                        cu[b["start"] + row] = rnd["complementarity"]
-                    elif kind == "slip":
-                        cu[b["start"] + row] = rnd["slip"]
-            elif b["kind"] == "capture":           # a vertex above the floor carries no weight
-                cu[b["start"] + 3:b["start"] + b["size"]] = rnd["complementarity"]
+        for name, indices in self.contact_rows.items():
+            budget = rnd["slip" if name == "slip" else "complementarity"]
+            self.cu[indices] = self.row_scale[indices] * budget
 
     # -------------------------------------------------------------------- knot dynamics
     def _differences(self, qp, q, qn):
@@ -1520,10 +1539,10 @@ class ThrowProblem:
         return grad
 
     def constraints(self, z):
-        return self.evaluate(z, False)[0]
+        return self.row_scale * self.evaluate(z, False)[0]
 
     def jacobian(self, z):
-        return self.evaluate(z, True)[1]
+        return self.jac_scale * self.evaluate(z, True)[1]
 
     def jacobianstructure(self):
         return self.jac_rows, self.jac_cols
@@ -1537,18 +1556,41 @@ class ThrowProblem:
         return True
 
     def worst_violation(self, z):
-        """The largest violation of any constraint row or variable bound at z (0 when feasible)."""
+        """Largest violation in the explicitly scaled NLP, including variable bounds."""
         g = self.constraints(z)
+        if not np.all(np.isfinite(g)) or not np.all(np.isfinite(z)):
+            return math.inf
         return float(max(np.max(self.cl - g, initial=0.0), np.max(g - self.cu, initial=0.0),
                          np.max(self.lb - z, initial=0.0), np.max(z - self.ub, initial=0.0)))
 
+    def contact_feasibility(self, z):
+        """Check the three sensitive row groups at the current continuation round.
+
+        Report physical excess over the budget, without rounding near the acceptance threshold.
+        Empty groups (e.g. capture disabled) pass. Non-finite rows fail rather than silently pass.
+        """
+        g = self.constraints(z)
+        tol = float(self.cfg["solver"]["ipopt"].get("constr_viol_tol", 1e-4))
+        scales = contact_scales(self.cfg)
+        report = {}
+        valid = True
+        for name, indices in self.contact_rows.items():
+            scale = float(scales[name])
+            finite = bool(np.all(np.isfinite(g[indices])))
+            worst = float(np.max(np.maximum(g[indices] - self.cu[indices], 0.0), initial=0.0)) if finite else None
+            ok = finite and worst <= tol
+            report[name] = {"valid": bool(ok), "rows": len(indices), "scale": scale,
+                            "max_excess": worst / scale if finite else None, "allowed_excess": tol / scale}
+            valid = valid and ok
+        return {"valid": bool(valid), **report}
+
     def violations(self, z):
-        """Largest violation in each constraint kind (0 when satisfied)."""
+        """Largest violation in each constraint kind, in the original unscaled units."""
         g = self.constraints(z)
         out = {}
         for b in self.blocks:
             sl = slice(b["start"], b["start"] + b["size"])
-            v = np.maximum(self.cl[sl] - g[sl], 0.0) + np.maximum(g[sl] - self.cu[sl], 0.0)
+            v = (np.maximum(self.cl[sl] - g[sl], 0.0) + np.maximum(g[sl] - self.cu[sl], 0.0)) / self.row_scale[sl]
             name = b["kind"]
             if name == "dyn":
                 out["dynamics"] = max(out.get("dynamics", 0.0), float(v[:NX].max()))
@@ -1711,8 +1753,8 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     IPOPT returns its last iterate, and a round that ends at its max_iter can leave that one shorter
     than, or less feasible than, one it passed. So the last round returns the best plan it met
     (_pick): among its iterates within solver.ipopt.constr_viol_tol of every constraint and bound
-    (unscaled; restoration iterations do not count) and its final point, the one that throws
-    farthest (objective.kind max_distance; for target_distance, the least torque effort), preferring
+    (after our explicit row scaling, before IPOPT's internal scaling; restoration iterations do
+    not count) and its final point, the one that throws farthest (objective.kind max_distance; for target_distance, the least torque effort), preferring
     one the between-knots check trusts. Each round's history says which iteration it returned
     (best_iteration), why (chosen) and the dual infeasibility IPOPT ended it with
     (final_dual_infeasibility)."""
@@ -1984,6 +2026,7 @@ def summarize(problem, z):
         "self_distance": _self_distance(problem, X, t),
         "objective":{k: round(v, 5) for k, v in problem.objective_terms(z).items()},
         "violations": {k: float(f"{v:.3g}") for k, v in problem.violations(z).items()},
+        "contact_feasibility": problem.contact_feasibility(z),
     }
 
 
@@ -2100,7 +2143,8 @@ def optimize(out_dir, starts=None, config=None, workers=None):
         results = [f.result() for f in futures]
     def score(item):                 # feasible and trusted between knots first; then the farthest throw
         s = item[1]                  # (for a target distance, the least torque effort)
-        ok = max(s["violations"].values()) < config["selection"]["max_violation"] and s["between_knots"]["trusted"]
+        ok = (max(s["violations"].values()) < config["selection"]["max_violation"]
+              and s["between_knots"]["trusted"] and contact_feasibility_ok(config, s))
         distance = s["landing"]["distance_past_rim_m"]
         objective = config["objective"]
         if objective["kind"] == "target_distance":
@@ -2109,13 +2153,14 @@ def optimize(out_dir, starts=None, config=None, workers=None):
         return ok, distance
     best = max(results, key=score)
     (out_dir / "best.json").write_text(json.dumps({"best_start": best[0],
-        **({"best_plan_valid": bool(score(best)[0])} if objective["kind"] == "target_distance" else {}),
+        "best_plan_valid": bool(score(best)[0]),
         "results": {
         i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "release_s": s["timing"]["release_s"],
             "objective": s["objective"]["total"], "trusted_between_knots": s["between_knots"]["trusted"],
-            "torque_integral_s": s["torque_integral_s"], "violations": s["violations"]}
+            "torque_integral_s": s["torque_integral_s"], "violations": s["violations"],
+            "contact_feasibility": s["contact_feasibility"]}
         for i, s in results}}, indent=2))
-    label = "Diagnostic (no valid plan)" if objective["kind"] == "target_distance" and not score(best)[0] else "Best"
+    label = "Diagnostic (no valid plan)" if not score(best)[0] else "Best"
     print(f"{label}: start {best[0]}, {best[1]['landing']['distance_past_rim_m']} m past the rim, release at "
           f"{best[1]['timing']['release_s']} s, objective {best[1]['objective']['total']}", flush=True)
     return results
