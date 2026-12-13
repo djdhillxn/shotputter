@@ -1,0 +1,12 @@
+extends: optimization.yaml
+
+robot:
+  shot_mass_kg: 4.0
+  shot_diameter_m: 0.110
+  motor_strength: 1.0
+
+objective:
+  kind: target_distance
+  target_distance_m: 4.0
+  target_tolerance_m: 0.05
+  target_physics_tolerance_m: 0.20

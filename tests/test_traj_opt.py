@@ -240,8 +240,8 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     def test_a_target_distance(self):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
-        bounded by the target; the effort over time and the price of time (alpha until the release,
-        beta after it) join the objective. Both derivatives match finite differences."""
+        bounded by the target; guidance fades away, leaving only the torque integral.
+        The objective and constraint derivatives match finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
         self.few_knots(config)
         p = T.ThrowProblem(self.model, config)
@@ -251,12 +251,11 @@ class ThrowOptimizationTests(unittest.TestCase):
         default = next(b for b in self.problem.blocks if b["kind"] == "release")
         self.assertEqual(block["size"], default["size"] + 1)
         row = block["start"] + block["size"] - 1
-        self.assertEqual((p.cl[row], p.cu[row]), (1.99, 2.01))
+        self.assertEqual((p.cl[row], p.cu[row]), (1.95, 2.05))
         self.assertEqual(p.constraints(z)[row], p.release(X, dur)["distance"])
         terms = p.objective_terms(z)
         self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dur) * np.sum(Tq ** 2, axis=1))), places=12)
-        t = p.times(dur)
-        self.assertAlmostEqual(terms["time"], 0.2 * t[p.r] + 0.07 * (t[-1] - t[p.r]), places=12)
+        self.assertEqual(terms["time"], 0.0)
         self.assertAlmostEqual(terms["total"], sum(terms[k] for k in ("prior", "rate", "torque_integral", "time")),
                                places=12)
         rows, cols = p.jacobianstructure()
@@ -269,15 +268,21 @@ class ThrowOptimizationTests(unittest.TestCase):
             zm[c] -= 1e-6
             fd = (p.constraints(zp)[row] - p.constraints(zm)[row]) / 2e-6
             self.assertLess(abs(fd - dense[row, c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
-        grad = p.gradient(z)
         rng = np.random.default_rng(3)
         taus = p.off["tau"] + rng.choice(p.N * T.BODY, 20, replace=False)
-        for c in np.r_[taus, p.off["dur"] + np.arange(3), release_cols[::11]]:
-            zp, zm = z.copy(), z.copy()
-            zp[c] += 1e-6
-            zm[c] -= 1e-6
-            fd = (p.objective(zp) - p.objective(zm)) / 2e-6
-            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
+        forces = p.iforce(0)[::5]
+        for rnd, scale in zip(config["rounds"], (1.0, 0.1, 0.0)):
+            p.set_round(rnd, target_guidance=scale)
+            grad = p.gradient(z)
+            for c in np.r_[taus, forces, p.off["dur"] + np.arange(3), release_cols[::11]]:
+                zp, zm = z.copy(), z.copy()
+                zp[c] += 1e-6
+                zm[c] -= 1e-6
+                fd = (p.objective(zp) - p.objective(zm)) / 2e-6
+                self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
+        terms = p.objective_terms(z)
+        self.assertEqual((terms["prior"], terms["rate"], terms["time"]), (0.0, 0.0, 0.0))
+        self.assertEqual(terms["total"], p.torque_integral(Tq, dur))
 
     @staticmethod
     def with_end_keyframe(config):

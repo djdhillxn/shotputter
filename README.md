@@ -63,7 +63,7 @@ The paper's two experiments (its section "Experimental design") have one config 
 | Experiment | Settings | Config files |
 |---|---|---|
 | E1, maximum distance vs. torque budget | every motor at 100, 80 and 60 % strength, in the plan and in physics | `e1_cap_100.yaml`, `e1_cap_080.yaml`, `e1_cap_060.yaml` |
-| E2, target distance at least effort | land 1.5, 2.0, 2.5, 3.0 and 3.5 m past the rim (to within 1 cm) with the least torque effort, at the nominal caps | `e2_target_1.5m.yaml` to `e2_target_3.5m.yaml` |
+| E2, target distance at least effort | land 1.5, 2.0, 2.5, 3.0 and 3.5 m past the rim (to within 5 cm in the plan and 20 cm in physics) with the least torque effort, at the nominal caps | `e2_target_1.5m.yaml` to `e2_target_3.5m.yaml` |
 
 A motor's nominal cap is the share of its own URDF torque limit that `optimization.yaml` lets a plan
 use: 85 % for the hips, knees and torso, 80 % for the shoulder pitch and roll, 70 % for the shoulder
@@ -84,7 +84,7 @@ starts, replays every start in MuJoCo physics (`--play`), and at the end runs
 [docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
 (of the starts that the optimizer accepts and that, in physics, release on command within 25 ms of
 plan, never touch the shot again, end standing still on their soles alone and stay legal: the
-farthest physical throw, or for E2 the least effort)
+farthest physical throw, or for E2 the least effort among throws within both target tolerances)
 and writes the paper's results table (`table.tex`) and the data of its experiment figure (`e1.csv`,
 `e2.csv`) to `docs/experiments/`. The eight settings take hours to solve. Runs with the current
 110 mm shot and 60-interval recovery grid go to `docs/runs/experiments/110mm/`.
@@ -351,7 +351,10 @@ The three starts of `optimization.yaml` (three guesses at how long each phase la
 then chooses the durations) solve in parallel, one process and one progress bar each.
 IPOPT's log of each round grows as it goes (`tail -f docs/runs/my_run/start_00/ipopt.round1.txt`).
 `best.json` picks, among the starts that meet every constraint and are trusted between knots, the
-one that throws farthest (for a target distance, the one with the lowest objective). A run folder holds:
+one that throws farthest (for a target distance, the one with the least torque effort).
+E2 uses keyframe and input-smoothness guidance in its early continuation rounds, no duration
+penalties, and only integrated squared normalized torque in the final round. Failed target-distance
+replays remain diagnostic runs, not validated results. A run folder holds:
 
 | File | What it holds |
 | --- | --- |

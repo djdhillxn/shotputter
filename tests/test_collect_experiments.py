@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from docs.collect_experiments import physics_problem, pick
+from docs.collect_experiments import physics_problem, pick, start_row
 
 
 def metrics(reason="commanded_release", actual=1.005, distance=4.0):
@@ -61,7 +61,7 @@ class ExperimentCollectorTests(unittest.TestCase):
 
     def test_the_farthest_valid_physical_throw_is_reported(self):
         """E1: of the valid starts, the one that throws farthest in physics (not the farthest plan, not
-        the lowest objective); E2 (farthest=False): the lowest objective. With none valid, best.json's
+        the lowest objective); E2 (farthest=False): the least effort. With none valid, best.json's
         start (the farthest plan), with the reason it does not count."""
         with tempfile.TemporaryDirectory() as folder:
             run = run_folder(folder, [(5.0, -5.0, metrics("grip_loss", distance=5.0)),
@@ -74,3 +74,26 @@ class ExperimentCollectorTests(unittest.TestCase):
                 (run / f"start_{i:02d}" / "metrics.json").unlink()
             row = pick(run)
             self.assertEqual((row["start"], row["valid"], row["note"]), (0, 0, "grip loss"))
+
+    def test_target_requires_both_distances_and_ranks_by_effort(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = run_folder(folder, [(4.0, 0.1, metrics(distance=4.0)),
+                                      (4.05, 2.0, metrics(distance=3.8)),
+                                      (4.0, 0.0, metrics(distance=4.201)),
+                                      (3.94, 0.0, metrics(distance=4.0))])
+            for i, effort in enumerate((2.0, 1.0, 0.1, 0.1)):
+                path = run / f"start_{i:02d}"
+                summary = json.loads((path / "summary.json").read_text())
+                summary["torque_integral_s"] = effort
+                (path / "summary.json").write_text(json.dumps(summary))
+                (path / "config.yaml").write_text(
+                    "selection: {max_violation: 0.01}\n"
+                    "objective: {kind: target_distance, target_distance_m: 4.0, "
+                    "target_tolerance_m: 0.05, target_physics_tolerance_m: 0.20}\n")
+            row = pick(run, farthest=False)
+            self.assertEqual((row["start"], row["valid"], row["E"]), (1, 2, 1.0))
+            self.assertEqual(start_row(run / "start_02")[1:3], (True, "missed target in physics"))
+            self.assertEqual(start_row(run / "start_03")[1:3], (False, "missed target in plan"))
+            self.assertIsNone(physics_problem(metrics(distance=4.201)))  # E1 unchanged
+            self.assertIsNone(physics_problem(metrics(distance=4.2), 4.0))
+            self.assertEqual(physics_problem(metrics(distance=float("nan")), 4.0), "missed target in physics")

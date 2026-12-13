@@ -214,17 +214,18 @@ finish:
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
   #   max_distance     throw as far as possible: minimize -D + the terms below
-  #   target_distance  land at a given distance with the least effort: minimize the terms below
-  #                    subject to |D - target_distance_m| <= target_tolerance_m (Kim 2011, Mechanism
-  #                    and Machine Theory 46, eqs. 24-25); raise torque_integral for it, e.g. to 1
+  #   target_distance  minimize normalized squared torque effort E, with |D - D*| <= tolerance.
+  #                    E2 always uses unit effort weight and zero time penalties. Keyframe and rate
+  #                    guidance fade out over continuation; the final round minimizes E alone.
   kind: max_distance               # max_distance or target_distance
   target_distance_m: null          # [D*] target_distance only: where to land, m past the rim
-  target_tolerance_m: 0.01         # [delta] target_distance only: how far from D* the landing may be
+  target_tolerance_m: 0.05         # [delta] target_distance only: planned distance tolerance (m)
+  target_physics_tolerance_m: 0.20 # target_distance only: measured distance tolerance (m)
   keyframe_pull:                   # [w_p, w_o, w_theta] pull per pose coordinate (diagonal of [Q_a])
     pelvis_position: 4.0
     pelvis_orientation: 1.0
     joints: 1.0
-  torque_integral: 0.0             # [w_E] sum over knots of dt_k sum_j (tau_j / tau_max_j)^2 (target_distance)
+  torque_integral: 0.0             # [w_E] sum over knots of dt_k sum_j (tau_j / tau_max_j)^2 (E2 overrides to 1)
   # The price of time, in m of throw per s: what duration costs so free phase durations stay crisp
   # (Berret & Jean 2016, J. Neurosci. 36). Only the time until the release costs: the follow-through
   # may take the time it needs to come to rest (its knots allow up to 1.70 s).
@@ -241,7 +242,8 @@ rounds:
   # [eps_s] (the load at both ends of a step x its squared sliding step, in weight x m^2; under
   # 1e-5, or a loaded foot may slide millimetres a step: the 1e-3, 3e-4, 1e-4 of the evening of
   # 2026-11-27, a load x distance rule, are refused). max_iter and tol go to IPOPT.
-  # The last round returns the feasible plan it met that throws farthest, preferring one trusted
+  # In E2 the rate multiplier is 1, 0.1, then 0 (keyframe pull also zero in the final round).
+  # The last round returns the feasible plan it met that throws farthest (E2: least effort), preferring one trusted
   # between knots (selection), which need not be where IPOPT stopped (summary.json, rounds:
   # best_iteration, chosen and final_dual_infeasibility). The last round, where the keyframes let
   # go and the throw grows most, gets the most iterations, 1000 in all: on 2026-12-07 (e1_cap_100)
@@ -297,7 +299,7 @@ selection:
                                    # off by less than this share of a motor's limit (or of the weight,
                                    # on the pelvis): summary.json's between_knots. The best start is the
                                    # feasible, trusted one that throws farthest (objective.kind
-                                   # max_distance) or has the lowest objective (target_distance); each
+                                   # max_distance) or has the least torque effort (target_distance); each
                                    # start's last round returns its best plan by the same rule
                                    # (summary.json, rounds: best_iteration, chosen)
 

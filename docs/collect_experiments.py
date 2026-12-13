@@ -18,9 +18,9 @@ constraint violation below selection.max_violation, trusted between knots) and t
 physics, release on command near the planned time, never touch the shot again after release, stand
 (never fall, and end still with only the soles on the floor: metrics.json's stood), keep both feet
 inside the circle and land inside the sector, the one that throws farthest in physics (E1) or has the
-lowest objective (E2). "valid" in the CSV counts those starts. If none passes, the start best.json
-takes is reported (of the starts that pass the optimizer's test, the farthest plan, or for E2 the
-lowest objective) with a note (and a dagger in the table).
+least torque effort (E2), including its target-distance checks. "valid" in the CSV counts those starts.
+If none passes, a diagnostic start is reported with a note (and a dagger in the table). E2 misses
+are excluded from the numerical results in the CSV and table; their run artifacts are preserved.
 Planned numbers come from summary.json (D_plan, and E = sum_k dt_k |tau_k / tau_max|^2), physics
 numbers from metrics.json (D_phys and the release speed, elevation and height).
 
@@ -42,6 +42,7 @@ from src.configuration import load_yaml, repo_path  # noqa: E402
 
 SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34.92 deg wide
 RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
+TARGET_PHYSICS_TOLERANCE_M = 0.20   # default for older configs without the field
 COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid",
            "D_plan", "D_phys", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan", "z_rel_plan",
            "E", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
@@ -60,7 +61,11 @@ def settings(config_dir):
     return out
 
 
-def physics_problem(m):
+def within_target(distance, target, tolerance):
+    return distance is not None and math.isfinite(distance) and abs(distance - target) <= tolerance + 1e-9
+
+
+def physics_problem(m, target=None, tolerance=TARGET_PHYSICS_TOLERANCE_M):
     """Why a replay does not count (None when it does)."""
     if m is None:
         return "not replayed"
@@ -94,6 +99,8 @@ def physics_problem(m):
         return "a foot outside the circle"
     if abs(landing["sector_angle_deg"]) > SECTOR_HALF_ANGLE_DEG:
         return "landed outside the sector"
+    if target is not None and not within_target(landing.get("distance_past_rim_m"), target, tolerance):
+        return "missed target in physics"
     return None
 
 
@@ -102,7 +109,10 @@ def start_row(folder):
     s = json.loads((folder / "summary.json").read_text())
     path = folder / "metrics.json"
     m = json.loads(path.read_text()) if path.exists() else None
-    limit = load_yaml(folder / "config.yaml")["selection"]["max_violation"]
+    cfg = load_yaml(folder / "config.yaml")
+    limit = cfg["selection"]["max_violation"]
+    objective = cfg.get("objective", {})
+    target = objective["target_distance_m"] if objective.get("kind") == "target_distance" else None
     plan_ok = max(s["violations"].values()) < limit and s["between_knots"]["trusted"]
     t, rel = s["timing"], s["release"]
     row = {"start": int(folder.name.split("_")[-1]), "D_plan": s["landing"]["distance_past_rim_m"],
@@ -117,14 +127,18 @@ def start_row(folder):
     if m is not None:
         row.update(fell=int(m["fell"]), stood=int(m["stood"]) if "stood" in m else None,
                    feet_radius_m=m["feet_max_radius_m"])
-    return row, plan_ok, physics_problem(m), s["objective"]["total"]
+    problem = physics_problem(m, target, objective.get("target_physics_tolerance_m", TARGET_PHYSICS_TOLERANCE_M))
+    if target is not None and not within_target(row["D_plan"], target, objective["target_tolerance_m"]):
+        plan_ok = False
+        problem = "missed target in plan"
+    return row, plan_ok, problem, s["objective"]["total"]
 
 
 def pick(run, farthest=True):
     """The start to report for a run folder (None before it is solved), with starts, valid and note.
     Of the valid starts (they pass the optimizer's test and the physics checks), the one that throws
-    farthest in physics; with farthest False (a target distance), the one with the lowest objective.
-    If none is valid, the one best.json takes: the farthest plan (or the lowest objective) of the
+    farthest in physics; with farthest False (a target distance), the one with the least torque effort.
+    If none is valid, a diagnostic start: the farthest plan (or the least effort) of the
     starts that pass the optimizer's test."""
     starts = [start_row(d) for d in sorted(Path(run).glob("start_*")) if (d / "summary.json").exists()]
     if not starts:
@@ -133,8 +147,9 @@ def pick(run, farthest=True):
     pool = valid or [st for st in starts if st[1]] or starts
     distance = "D_phys" if valid else "D_plan"
     row, plan_ok, problem, _ = (max(pool, key=lambda st: st[0][distance]) if farthest
-                                else min(pool, key=lambda st: st[3]))
-    note = "" if valid else (problem if plan_ok else "no start passes the optimizer's test")
+                                else min(pool, key=lambda st: st[0]["E"]))
+    note = "" if valid else (problem if plan_ok or problem == "missed target in plan"
+                             else "no start passes the optimizer's test")
     return dict(row, starts=len(starts), valid=len(valid), note=note)
 
 
@@ -160,7 +175,9 @@ def table_tex(e1, e2):
     from 100 % down, a rule, the targets from the farthest down, each group under its italic name.
     Whole, because \\input inside a tabular leaves a stray cell behind it, which breaks the
     \\bottomrule after it."""
-    def line(label, row):
+    def line(label, row, target=False):
+        if target and row is not None and not row["valid"]:
+            return f"{label}$^\\dagger$ & " + " & ".join(["--"] * 6) + r" \\"
         if row is None:
             return f"{label} & " + " & ".join([r"\tbd{--}"] * 6) + r" \\"
         cells = [(row["D_plan"], 2), (row.get("D_phys"), 2), (row.get("v_rel"), 2), (row.get("theta_rel"), 1),
@@ -174,7 +191,7 @@ def table_tex(e1, e2):
     lines.append(r"\multicolumn{7}{@{}l}{\emph{Maximum distance at a torque cap}} \\")
     lines += [line(rf"${s['cap_pct']}\%$", s["row"]) for s in sorted(e1, key=lambda s: -s["cap_pct"])]
     lines += [r"\midrule", r"\multicolumn{7}{@{}l}{\emph{Least effort for a target distance}} \\"]
-    lines += [line(rf"$D^*{{=}}{s['target_m']:.1f}$\,m", s["row"]) for s in sorted(e2, key=lambda s: -s["target_m"])]
+    lines += [line(rf"$D^*{{=}}{s['target_m']:g}$\,m", s["row"], target=True) for s in sorted(e2, key=lambda s: -s["target_m"])]
     lines += [r"\bottomrule", r"\end{tabular*}"]
     return "\n".join(lines) + "\n"
 
@@ -202,7 +219,8 @@ def report(e1, e2):
             print(f"  {s['setting']:16s} {100 * d / d0:5.1f} % of the distance at {100 * r['E'] / top['E']:5.1f} % of the effort")
     print("\nChecks:")
     done1 = sorted((s for s in e1 if s["row"]), key=lambda s: s["cap_pct"])
-    done2 = sorted((s for s in e2 if s["row"]), key=lambda s: s["target_m"])
+    done2 = sorted((s for s in e2 if s["row"] and s["row"]["valid"]), key=lambda s: s["target_m"])
+    print(f"  E2: {len(done2)}/{len(e2)} targets validated")
     verdict = lambda done, bad: "not enough runs yet" if not done else "yes" if not bad else "NO (" + ", ".join(bad) + ")"
     falls = [f"{a['setting']} > {b['setting']}" for a, b in zip(done1, done1[1:]) if a["row"]["D_plan"] > b["row"]["D_plan"] + 0.01]
     print("  E1: the planned distance grows with the cap:", verdict(done1[1:], falls))
@@ -229,8 +247,8 @@ def main():
     rows = lambda group: [dict(s["row"], setting=s["setting"], cap_pct=s["cap_pct"], target_m=s["target_m"])
                           for s in group if s["row"]]
     write_csv(out / "e1.csv", sorted(rows(e1), key=lambda r: r["cap_pct"]))
-    end = [r for r in rows(e1) if r["cap_pct"] == 100]                   # E2's curve ends at the max throw
-    write_csv(out / "e2.csv", sorted(rows(e2), key=lambda r: r["target_m"]) + end)
+    end = [r for r in rows(e1) if r["cap_pct"] == 100 and r["valid"]]                   # E2's curve ends at the max throw
+    write_csv(out / "e2.csv", sorted((r for r in rows(e2) if r["valid"]), key=lambda r: r["target_m"]) + end)
     (out / "table.tex").write_text(table_tex(e1, e2))
     report(e1, e2)
     print(f"\nwrote e1.csv, e2.csv and table.tex in {out}")

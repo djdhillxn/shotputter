@@ -33,8 +33,8 @@ the others as the config lists them.
               rates (d_k: from knot k - 1 to k) are per unit of each phase's progress, so neither the
               knot count nor the phase's length changes what they measure, and skip the release step,
               where the arm's load drops at once. That is objective.kind max_distance;
-              target_distance drops -D and adds |D - D*| <= delta to the constraints: reach a given
-              distance with the least effort (Kim 2011)
+              target_distance adds |D - D*| <= delta and minimizes E alone in the final round.
+              Earlier rounds use keyframe and smoothness guidance, without a price of time.
 
   subject to  M(q) a + c(q, v) - passive + J_s^T F_h - sum_c J_c^T f_c = [0_6; tau]    (mj_inverse)
               m_s (p_s'' - g) = F_h = R_hand sum_i lam_i n_i,  0 <= lam_i <= cap_i (a finger's strength)
@@ -454,9 +454,9 @@ class ThrowProblem:
         self.limit_r2 = (model.circle_r - config["rules"]["circle_margin_m"]) ** 2
         self.tan_sector = math.tan(math.radians(config["rules"]["sector_half_angle_deg"]))
         self.kind = config["objective"]["kind"]
-        self.w_integral = config["objective"]["torque_integral"]
-        self.w_release = config["objective"]["time_to_release"]        # [w_rel] per s of T_turn + T_strike
-        self.w_recovery = config["objective"]["recovery_time"]         # [w_rec] per s of T_follow
+        self.w_integral = 1.0 if self.kind == "target_distance" else config["objective"]["torque_integral"]
+        self.w_release = 0.0 if self.kind == "target_distance" else config["objective"]["time_to_release"]
+        self.w_recovery = 0.0 if self.kind == "target_distance" else config["objective"]["recovery_time"]
         self.shot_at_neck = config["rules"]["shot_at_neck_m"]
         self.keyframe_x = [model.pose(q) for q in model.keyframe_qpos]
         at = dict(zip(KEYFRAME_KNOTS, (0, self.na, self.r, self.N)))
@@ -893,10 +893,11 @@ class ThrowProblem:
         cols.extend(self.ibeta(k))
         return np.array(cols), pos
 
-    def set_round(self, rnd):
-        """Apply one continuation round: keyframe pull strength and contact tolerances."""
+    def set_round(self, rnd, target_guidance=1.0):
+        """Apply contact tolerances and objective weights; E2 drops guidance in the final round."""
         self.round = rnd
-        self.prior_scale = rnd["keyframe_scale"]
+        self.rate_scale = target_guidance if self.kind == "target_distance" else 1.0
+        self.prior_scale = rnd["keyframe_scale"] if self.rate_scale else 0.0
         cu = self.cu
         for b in self.blocks:
             if b["kind"] == "feet":
@@ -1455,8 +1456,8 @@ class ThrowProblem:
                     for k, xh, wv in zip(self.keyframe_knots, self.keyframe_x, self.prior_w))
         w = self.cfg["objective"]
         per = self._per_progress()
-        rate = (w["torque_rate"] * float(per @ np.sum(self._changes(T) ** 2, axis=1))
-                + w["force_rate"] * float(per @ np.sum(self._changes(F).reshape(self.N - 1, -1) ** 2, axis=1)))
+        rate = self.rate_scale * (w["torque_rate"] * float(per @ np.sum(self._changes(T) ** 2, axis=1))
+                                  + w["force_rate"] * float(per @ np.sum(self._changes(F).reshape(self.N - 1, -1) ** 2, axis=1)))
         integral = self.w_integral * self.torque_integral(T, dur)
         priced = self.w_release * float(dur[0] + dur[1]) + self.w_recovery * float(dur[2])   # until and after release
         dist = self.release(X, dur)["distance"]
@@ -1482,6 +1483,9 @@ class ThrowProblem:
         return float(self.steps(dur) @ np.sum(T ** 2, axis=1))
 
     def objective(self, z):
+        if self.kind == "target_distance" and self.rate_scale == 0.0:
+            _, T, _, _, dur = self.unpack(z)
+            return self.torque_integral(T, dur)
         return self.objective_terms(z)["total"]
 
     def gradient(self, z):
@@ -1494,8 +1498,8 @@ class ThrowProblem:
         per = self._per_progress()
         gT = np.zeros_like(T)
         dT = self._changes(T) * per[:, None]
-        gT[1:] += 2 * w["torque_rate"] * dT
-        gT[:-1] -= 2 * w["torque_rate"] * dT
+        gT[1:] += 2 * self.rate_scale * w["torque_rate"] * dT
+        gT[:-1] -= 2 * self.rate_scale * w["torque_rate"] * dT
         if self.w_integral:
             gT += 2 * self.w_integral * self.steps(dur)[:, None] * T
             squares = np.sum(T ** 2, axis=1)
@@ -1505,8 +1509,8 @@ class ThrowProblem:
         grad[it0:it0 + self.N * BODY] += gT.ravel()
         dF = self._changes(F) * per[:, None, None]
         gF = np.zeros_like(F)
-        gF[1:] += 2 * w["force_rate"] * dF
-        gF[:-1] -= 2 * w["force_rate"] * dF
+        gF[1:] += 2 * self.rate_scale * w["force_rate"] * dF
+        gF[:-1] -= 2 * self.rate_scale * w["force_rate"] * dF
         grad[self.off["f"]:self.off["f"] + F.size] += gF.ravel()
         if self.kind == "max_distance":             # -D, exact (_release_derivatives)
             J = []
@@ -1744,7 +1748,7 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     than, or less feasible than, one it passed. So the last round returns the best plan it met
     (_pick): among its iterates within solver.ipopt.constr_viol_tol of every constraint and bound
     (unscaled; restoration iterations do not count) and its final point, the one that throws
-    farthest (objective.kind max_distance; for target_distance, the lowest objective), preferring
+    farthest (objective.kind max_distance; for target_distance, the least torque effort), preferring
     one the between-knots check trusts. Each round's history says which iteration it returned
     (best_iteration), why (chosen) and the dual infeasibility IPOPT ended it with
     (final_dual_infeasibility)."""
@@ -1752,14 +1756,17 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     rounds = rounds or problem.cfg["rounds"]
     options = problem.cfg["solver"]
     feasible = float(options["ipopt"].get("constr_viol_tol", 1e-4))
-    score = ((lambda x: problem.release(*problem._x_dur(x))["distance"]) if problem.kind == "max_distance"
-             else (lambda x: -problem.objective(x)))           # larger is better
+    def score(x):  # larger is better
+        if problem.kind == "max_distance":
+            return problem.release(*problem._x_dur(x))["distance"]
+        _, T, _, _, dur = problem.unpack(x)
+        return -problem.torque_integral(T, dur)
     say = say or (lambda text: None)
     z, mult, info = z0.copy(), None, None
     history = []
     for i, rnd in enumerate(rounds):
         last = i == len(rounds) - 1
-        problem.set_round(rnd)
+        problem.set_round(rnd, target_guidance=0.0 if last else (1.0 if i == 0 else 0.1))
         nlp = cyipopt.Problem(n=problem.n, m=problem.m_rows, problem_obj=problem,
                               lb=problem.lb, ub=problem.ub, cl=problem.cl, cu=problem.cu)
         for key, value in {**options["ipopt"], "max_iter": int(rnd["max_iter"]), "tol": float(rnd["tol"])}.items():
@@ -1788,7 +1795,8 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
                 step(number, iteration, problem.release(*problem._x_dur(x))["distance"], objective, infeasibility)
 
         problem.on_iteration = watch
-        say(f"round {i + 1}/{len(rounds)}: keyframe pull x{rnd['keyframe_scale']}, "
+        say(f"round {i + 1}/{len(rounds)}: keyframe pull x{problem.prior_scale}, "
+            f"rate scale x{problem.rate_scale}, "
             f"complementarity {rnd['complementarity']:.0e}, slip {rnd['slip']:.0e}")
         start, logged = time.time(), len(problem.log)
         if mult is None:
@@ -1806,7 +1814,8 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
                         "iterations": iterations, "best_iteration": returned, "chosen": chosen,
                         "final_dual_infeasibility": (float(f"{problem.log[-1][3]:.3g}") if len(problem.log) > logged else None),
                         "seconds": round(time.time() - start, 1),
-                        "distance_m": round(terms["distance"], 4), "objective": round(terms["total"], 5)})
+                        "distance_m": round(terms["distance"], 4), "objective": round(terms["total"], 5),
+                        "keyframe_scale": problem.prior_scale, "rate_scale": problem.rate_scale})
         which = "" if returned == iterations else f", returned iteration {returned}: {chosen}"
         say(f"round {i + 1}: {history[-1]['message']}  distance {terms['distance']:.3f} m  "
             f"({iterations} iterations{which}, {history[-1]['seconds']} s)")
@@ -1816,7 +1825,7 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
 
 def _pick(problem, z_final, final_iteration, kept, feasible, score):
     """The last round's result (solve): of its kept feasible iterates and its final point (if
-    feasible), the best scoring (score: the distance for max_distance, minus the objective for
+    feasible), the best scoring (score: the distance for max_distance, minus the torque effort for
     target_distance) that the between-knots check trusts (timing; of the plans it did not trust, most
     lost the shot in physics); none trusted, the best scoring; nothing feasible, the final point.
     Returns (z, its iteration, why it was chosen)."""
@@ -1826,7 +1835,7 @@ def _pick(problem, z_final, final_iteration, kept, feasible, score):
     if not pool:
         return z_final, final_iteration, "final point, no feasible iterate"
     pool.sort(key=lambda c: (-c[0], -c[1]))          # best first; of two alike, the later
-    what = "largest distance" if problem.kind == "max_distance" else "lowest objective"
+    what = "largest distance" if problem.kind == "max_distance" else "least torque effort"
     for value, iteration, z in pool:
         if timing(problem, z)[1]["trusted"]:
             return z, iteration, f"{what}, trusted between knots"
@@ -2098,17 +2107,24 @@ def optimize(out_dir, starts=None, config=None, workers=None):
                        or objective["time_to_release"] > 0 or objective["recovery_time"] > 0)
         results = [f.result() for f in futures]
     def score(item):                 # feasible and trusted between knots first; then the farthest throw
-        s = item[1]                  # (for a target distance, the lowest objective)
+        s = item[1]                  # (for a target distance, the least torque effort)
         ok = max(s["violations"].values()) < config["selection"]["max_violation"] and s["between_knots"]["trusted"]
-        return (ok, s["landing"]["distance_past_rim_m"] if config["objective"]["kind"] == "max_distance"
-                else -s["objective"]["total"])
+        distance = s["landing"]["distance_past_rim_m"]
+        objective = config["objective"]
+        if objective["kind"] == "target_distance":
+            ok = ok and abs(distance - objective["target_distance_m"]) <= objective["target_tolerance_m"] + 1e-9
+            return ok, -s["torque_integral_s"]
+        return ok, distance
     best = max(results, key=score)
-    (out_dir / "best.json").write_text(json.dumps({"best_start": best[0], "results": {
+    (out_dir / "best.json").write_text(json.dumps({"best_start": best[0],
+        **({"best_plan_valid": bool(score(best)[0])} if objective["kind"] == "target_distance" else {}),
+        "results": {
         i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "release_s": s["timing"]["release_s"],
             "objective": s["objective"]["total"], "trusted_between_knots": s["between_knots"]["trusted"],
             "torque_integral_s": s["torque_integral_s"], "violations": s["violations"]}
         for i, s in results}}, indent=2))
-    print(f"Best: start {best[0]}, {best[1]['landing']['distance_past_rim_m']} m past the rim, release at "
+    label = "Diagnostic (no valid plan)" if objective["kind"] == "target_distance" and not score(best)[0] else "Best"
+    print(f"{label}: start {best[0]}, {best[1]['landing']['distance_past_rim_m']} m past the rim, release at "
           f"{best[1]['timing']['release_s']} s, objective {best[1]['objective']['total']}", flush=True)
     return results
 

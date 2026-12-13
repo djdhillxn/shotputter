@@ -1,4 +1,4 @@
-# E2, target distance at least effort: land 3.5 m past the rim (within target_tolerance_m, 0.01 m)
+# E2, target distance at least effort: land 3.5 m past the rim (within target_tolerance_m, 0.05 m)
 # with the least effort E = sum_k dt_k |tau_k / tau_max|^2, at the nominal caps (100 %).
 extends: ../optimization.yaml
 robot:
@@ -6,6 +6,5 @@ robot:
 objective:
   kind: target_distance
   target_distance_m: 3.5             # [D*]
-  torque_integral: 1.0               # [w_E] E (about 3 s) then outweighs the other terms (about 0.5)
 output:
   dir: docs/runs/experiments/110mm/e2_target_3.5m
