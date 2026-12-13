@@ -20,7 +20,8 @@ on the floor, without pushing into it. No loaded foot's ankles ask for more than
 a centre of pressure past its edge would only tip the foot and roll it. Once both feet are
 flat and loaded after release and the centre of mass has slowed (or when the plan ends), whole-body
 balance takes over: the end stance is solved again for where the feet actually are and the robot
-eases into it and stands. Where the shot first lands is its mark: the throw is measured from it,
+eases into it and stands, its centre of mass pulled back over the stance's and its spin braked, as
+fast as its soles allow. Where the shot first lands is its mark: the throw is measured from it,
 and the pictures and the viewer show it (a red disk on the floor) from then on, while the shot hops
 and rolls on over the landing ground (the scene's shot-floor contact) until it stops. The run goes
 on until after_s after the plan ends and the shot has stopped. metrics.json says whether the robot
@@ -58,6 +59,7 @@ import mujoco
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 from scipy.optimize import lsq_linear
+from scipy.spatial import ConvexHull, QhullError
 
 from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_config
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
@@ -105,6 +107,20 @@ def still_at_end(samples, end_s, window_s, max_speed_m_s):
     return top, touched, bool(top is not None and top <= max_speed_m_s and not touched)
 
 
+def toward(origin, p, normal, limit):
+    """p if it satisfies normal @ p <= limit (a convex polygon's edges: outward normals, limits);
+    else the point where the segment from origin (which satisfies it) to p meets that limit, or p
+    itself if no edge's normal grows along the segment (origin then off a limit by rounding only)."""
+    if (normal @ p <= limit).all():
+        return p
+    step = normal @ (p - origin)
+    out = step > 0.0
+    if not out.any():
+        return p
+    s = float(np.min((limit[out] - normal[out] @ origin) / step[out]))
+    return origin + min(max(s, 0.0), 1.0) * (p - origin)
+
+
 class BalanceFinisher:
     """Post-release task-space inverse-dynamics (TSID) balance controller that eases the robot from
     its current state at handover time t0 into a re-solved static stance (q_target, tau_static) over
@@ -116,11 +132,18 @@ class BalanceFinisher:
 
         floating base:  M_b a + h_b - J_cb^T f = 0                                  (physics)
         touching points do not accelerate:  J_c a + Jdot_c v = 0                    (no slip)
+        centroidal momentum:  sum_c f_c,xy = m cdd*,  sum_c (p_c - c) x f_c = hdot*  (balance)
         ease path:  a = a_ref + Kp (q_ref - q) + Kd (v_ref - v)                     (pelvis + joints)
         static torque prior:  tau = tau_static                                      (feedforward)
 
-    Joint torques follow from the actuated rows of the equations of motion, with active-set pinning
-    at motor limits. Gains and weights come from the playback config's "tsid" section."""
+    The balance rows (_centroidal_rows) bring the robot's CoM c over the stance's along the posture's
+    ease curve c_ref, cdd* = cdd_ref + Kp_com (c_ref - c) + Kd_com (cdot_ref - cdot) (horizontal), and
+    brake its angular momentum h about c, hdot* = -h / brake_s, the CoM first: where the two would
+    ask for a centre of pressure within cop_margin_m of the touching points' outline, the horizontal
+    angular momentum rate gives way (down to swinging the trunk and arms, the hip strategy). While
+    they lead the CoM the pelvis tracks only its height and orientation. Joint torques follow from
+    the actuated rows of the equations of motion, with active-set pinning at motor limits. Gains and
+    weights come from the playback config's "tsid" section."""
 
     def __init__(self, model, data, kin, soles, settings, q_target, tau_static, t0, ease_s, brake_s=0.25):
         w = settings["weights"]
@@ -147,6 +170,23 @@ class BalanceFinisher:
         self.T = max(float(ease_s), 1e-3)
         self.tau_b = max(min(float(brake_s), 0.5 * self.T), 1e-3)
         self.tau_static = np.asarray(tau_static, dtype=float).copy()
+        self.body = kin.pelvis_id                  # the robot's own bodies (the shot is not among them)
+        self.KP_COM = settings["kp_com"]
+        self.KD_COM = 2.0 * settings["damping_ratio"] * math.sqrt(self.KP_COM)
+        self.W_COM, self.W_H = w["track_com"], w["track_angular_momentum"]
+        self.COP_MARGIN = settings["cop_margin_m"]
+        if self.W_COM > 0.0:
+            self.W_TRACK[:2] = 0.0                 # the CoM, not the pelvis, leads the horizontal motion
+        stance = mujoco.MjData(model)
+        stance.qpos[:] = q_target
+        mujoco.mj_kinematics(model, stance)
+        mujoco.mj_comPos(model, stance)
+        self.com_target = stance.subtree_com[self.body].copy()     # c*, the stance's CoM
+        self.com0, self.vcom0 = np.zeros(2), np.zeros(2)            # the CoM's horizontal start, and speed
+        if self.W_COM > 0.0:
+            mujoco.mj_subtreeVel(model, data)
+            self.com0 = data.subtree_com[self.body][:2].copy()
+            self.vcom0 = data.subtree_linvel[self.body][:2].copy()
 
     @staticmethod
     def _ease_curve(s, T, tau_b, v0, delta):
@@ -176,6 +216,63 @@ class BalanceFinisher:
         mujoco.mj_integratePos(self.m, q, full, 1.0)
         return q, v, a
 
+    def _centroidal_rows(self, points, n, t):
+        """The balance rows in (a, beta) at plan time t: the rate of the robot's centroidal momentum
+        (the shot not counted) that the touching points' forces give (points: their world positions,
+        in beta's order), set to what balance asks of it. Gravity acts at the CoM c, so
+            m cdd = sum_c f_c (horizontal),  cdd* = cdd_ref + Kp_com (c_ref - c) + Kd_com (cdot_ref - cdot)
+            hdot = sum_c (p_c - c) x f_c,    hdot* = -h / brake_s
+        with c_ref the CoM's path on the posture's ease curve (from where it was at t0, at its speed
+        then, braking that drift over brake_s and easing into the stance's CoM c* over ease_s, so a
+        robot at rest is never jerked toward c*) and h the angular momentum about c; the floating-base
+        rows tie the forces to the motion. Both move the centre of pressure,
+            p = c_xy - (z/g) (cdd_xy + (hdot_y, -hdot_x) / (m z))       (z the CoM's height),
+        so the angular rows are hdot / (m z), in m/s^2 like the CoM's. With cop_margin_m, what they ask
+        keeps p that far inside the touching points' convex hull, the CoM first (as in momentum-based
+        balance control): its request stays as asked, and if the p of both lies outside, p moves
+        toward the hull's centre until inside and the horizontal angular momentum rate becomes what
+        puts p there (less braking of the robot's tilt, or even the trunk and arms swinging to make
+        the moment the soles cannot: the hip strategy). The vertical part, the floor's twist on the
+        soles, stays as asked. Returns the rows and right-hand sides of the tasks that are on."""
+        m, d = self.m, self.d
+        mujoco.mj_subtreeVel(m, d)
+        c = d.subtree_com[self.body].copy()
+        z, g = float(c[2]), float(-m.opt.gravity[2])
+        acc = np.zeros(2)
+        if self.W_COM > 0.0:
+            ref, vref, aref = self._ease_curve(t - self.t0, self.T, self.tau_b, self.vcom0,
+                                               self.com_target[:2] - self.com0)
+            acc = (aref + self.KP_COM * (self.com0 + ref - c[:2])
+                   + self.KD_COM * (vref - d.subtree_linvel[self.body][:2]))
+        hdot = -d.subtree_angmom[self.body] / self.tau_b
+        if self.COP_MARGIN is not None and len(points) >= 3:
+            try:
+                hull = ConvexHull(points[:, :2])
+            except QhullError:                     # the touching points on a line: no area to keep p in
+                hull = None
+            if hull is not None:
+                normal, limit = hull.equations[:, :2], -hull.equations[:, 2] - self.COP_MARGIN
+                center = points[hull.vertices, :2].mean(axis=0)
+                if (normal @ center < limit).all():
+                    k = z / g
+                    tilt = np.array([hdot[1], -hdot[0]]) / (self.mass * z)
+                    cop = toward(center, c[:2] - k * (acc + tilt), normal, limit)
+                    tilt = (c[:2] - cop) / k - acc
+                    hdot[:2] = self.mass * z * np.array([-tilt[1], tilt[0]])
+        lin = np.zeros((2, n + 4 * len(points)))
+        ang = np.zeros((3, n + 4 * len(points)))
+        for i, p in enumerate(points):
+            lin[:, n + 4 * i:n + 4 * i + 4] = self.pyramid[:2]
+            ang[:, n + 4 * i:n + 4 * i + 4] = np.cross(p - c, self.pyramid.T).T     # (p - c) x each edge
+        rows_a, rows_b = [], []
+        if self.W_COM > 0.0:
+            rows_a.append(self.W_COM / self.mass * lin)
+            rows_b.append(self.W_COM * acc)
+        if self.W_H > 0.0:
+            rows_a.append(self.W_H / (self.mass * z) * ang)
+            rows_b.append(self.W_H / (self.mass * z) * hdot)
+        return rows_a, rows_b
+
     def torques(self, t):
         m, d = self.m, self.d
         q_ref, v_ref, a_ref = self.reference(t)
@@ -188,11 +285,12 @@ class BalanceFinisher:
         h = (d.qfrc_bias - d.qfrc_passive)[self.dofs]
         points = self.soles.points_world(d)
         per = self.soles.per_foot
-        jac, jdv = [], []
+        jac, jdv, touching = [], [], []
         touched_foot = [False, False]
         for c, (body, point) in enumerate(zip(self.soles.point_body, points)):
             if point[2] > self.TOUCH_M:
                 continue
+            touching.append(c)
             touched_foot[c // per] = True
             jp, jd = np.zeros((3, m.nv)), np.zeros((3, m.nv))
             mujoco.mj_jac(m, d, jp, None, point, body)
@@ -224,6 +322,10 @@ class BalanceFinisher:
             Jc = np.vstack(jac)
             rows_a.append(self.W_CONTACT * np.c_[Jc, np.zeros((len(Jc), nb))])
             rows_b.append(-self.W_CONTACT * np.concatenate(jdv))
+            if self.W_COM > 0.0 or self.W_H > 0.0:         # balance: the centroidal momentum rate
+                more_a, more_b = self._centroidal_rows(points[touching], n, t)
+                rows_a += more_a
+                rows_b += more_b
         lo = np.r_[np.full(n, -np.inf), np.zeros(nb)]
         torque_rows = np.c_[M[6:], -Jt_G[6:]]            # tau = torque_rows @ [a; beta] + h
         rows_a.append(self.W_FF * torque_rows / self.tau_max[:, None])
@@ -713,11 +815,7 @@ class PlanFollower:
         limit = offset - self.sole_margin
         if (normal @ p <= limit).all():
             return None
-        center = self.soles.center[side][:2]
-        step = normal @ (p - center)
-        out = step > 0.0
-        s = float(np.min((limit[out] - normal[out] @ center) / step[out]))
-        return center + min(max(s, 0.0), 1.0) * (p - center)
+        return toward(self.soles.center[side][:2], p, normal, limit)
 
     def _start_state(self):
         """The plan's first pose, soles on the floor, the shot at its cradle spot in the hand."""

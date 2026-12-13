@@ -706,6 +706,76 @@ class ThrowOptimizationTests(unittest.TestCase):
         q_mid, _, _ = f.finisher.reference(t0 + 0.3 * f.finish["ease_s"])
         self.assertLess(q_mid[0] - q0[0], 0.05)
 
+    def test_playback_finish_asks_for_a_momentum_rate_its_soles_can_carry(self):
+        """tsid track_com and track_angular_momentum: the finish asks the touching sole points' forces
+        for the rate of the robot's centroidal momentum. For any forces its rows give the net
+        horizontal force over the robot's mass and the net moment about its CoM over m z (the cross
+        product's order and sign included); a robot at rest over its target CoM is asked for nothing,
+        and one at rest 5 cm from it is eased toward it, not jerked (the posture's ease curve, then
+        kp_com); one drifting slowly gets the CoM pull and the angular momentum decay as asked; one
+        sliding fast gets the CoM pull as asked, against its slide, and a horizontal angular momentum
+        rate that keeps the centre of pressure of the two tsid.cop_margin_m inside the touching points'
+        outline; the twist is always braked as asked, and the pelvis then tracks only its height and
+        orientation."""
+        import tempfile
+        from scipy.spatial import ConvexHull
+        from src.dynamics import keyframe_poses
+        from src.playback import PlanFollower
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            f = PlanFollower(run_dir)
+        m, d, kin, cfg = f.model, f.data, f.kin, f.config["tsid"]
+        stance = keyframe_poses(m, ["configs/waypoints/the_final_resting_one.json"])[0]
+        f.plan["qpos"][-1][kin.act_qpos_adr[:T.BODY]] = stance[kin.act_qpos_adr[:T.BODY]]
+        d.qpos[:] = stance
+        d.qvel[:] = 0.0
+        mujoco.mj_forward(m, d)
+        f._begin_balance(f.t_end)
+        b = f.finisher
+        self.assertTrue(b.W_COM > 0.0 and b.W_H > 0.0)
+        np.testing.assert_array_equal(b.W_TRACK[:6], [0.0, 0.0] + [cfg["weights"]["track_pelvis"]] * 4)
+        points = f.soles.points_world(d)
+        points = points[points[:, 2] <= cfg["touch_height_m"]]
+        self.assertEqual(len(points), 2 * f.soles.per_foot)            # both soles flat on the floor
+        n, g = 6 + T.BODY, -m.opt.gravity[2]
+        mujoco.mj_subtreeVel(m, d)
+        c = d.subtree_com[kin.pelvis_id].copy()
+        b.com_target, b.com0, b.vcom0 = c.copy(), c[:2].copy(), np.zeros(2)   # at rest over its target CoM
+        rows, rhs = b._centroidal_rows(points, n, b.t0)
+        np.testing.assert_array_equal(np.concatenate(rhs), 0.0)
+        b.com_target = c + np.array([0.05, 0.0, 0.0])                   # a stance 5 cm off: eased into,
+        for t, pull in ((b.t0, 6.0 / b.T ** 2), (b.t0 + b.T + 0.1, b.KP_COM)):   # never jumped at
+            np.testing.assert_allclose(b._centroidal_rows(points, n, t)[1][0] / b.W_COM, [pull * 0.05, 0.0],
+                                       atol=1e-12)
+        b.com_target = c.copy()
+        beta = np.random.default_rng(0).uniform(0.0, 50.0, 4 * len(points))
+        force = beta.reshape(-1, 4) @ b.pyramid.T                        # each point's force
+        x = np.r_[np.zeros(n), beta]
+        np.testing.assert_allclose(rows[0] @ x, b.W_COM * force[:, :2].sum(axis=0) / b.mass, atol=1e-9)
+        np.testing.assert_allclose(rows[1] @ x, b.W_H * np.cross(points - c, force).sum(axis=0) / (b.mass * c[2]),
+                                   atol=1e-9)
+        hull = ConvexHull(points[:, :2])
+        for slide, spin, fits in (([0.02, 0.01], 0.2, True), ([0.5, 0.0], 1.0, False), ([0.0, 0.5], 1.0, False),
+                                  ([-0.4, -0.3], 1.0, False)):
+            d.qvel[:] = 0.0
+            d.qvel[:2] = slide                                           # the whole robot sliding
+            d.qvel[5] = spin                                             # and turning about its pelvis
+            mujoco.mj_forward(m, d)
+            mujoco.mj_subtreeVel(m, d)
+            v, h = d.subtree_linvel[kin.pelvis_id][:2].copy(), d.subtree_angmom[kin.pelvis_id].copy()
+            _, rhs = b._centroidal_rows(points, n, b.t0)
+            acc, hdot = rhs[0] / b.W_COM, rhs[1] / b.W_H * b.mass * c[2]
+            np.testing.assert_allclose(acc, -b.KD_COM * v, atol=1e-12)  # the CoM's pull as asked
+            self.assertLess(acc @ v, 0.0)                                # against the slide
+            self.assertAlmostEqual(hdot[2], -h[2] / b.tau_b, places=9)   # the twist braked as asked
+            cop = c[:2] - c[2] / g * (acc + np.array([hdot[1], -hdot[0]]) / (b.mass * c[2]))
+            room = -(hull.equations[:, :2] @ cop + hull.equations[:, 2]).max()
+            if fits:                                                     # all of it fits on the soles
+                np.testing.assert_allclose(hdot, -h / b.tau_b, atol=1e-9)
+                self.assertGreater(room, cfg["cop_margin_m"])
+            else:                                                        # the tilt's rate gives way
+                self.assertAlmostEqual(room, cfg["cop_margin_m"], places=9)
+
     def test_playback_asks_a_loaded_foot_only_for_what_its_sole_can_carry(self):
         """pd.sole_margin_m: ankle torques that call for a centre of pressure beyond a loaded sole (40 N m
         on the left ankle's roll) become those of the point where the line from

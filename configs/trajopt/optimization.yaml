@@ -383,19 +383,30 @@ playback:
 
   tsid:
     # Post-release whole-body balance (BalanceFinisher): at each control step, a bounded least-squares
-    # problem in the whole-body acceleration and the touching sole points' friction-pyramid forces.
+    # problem in the whole-body acceleration and the touching sole points' friction-pyramid forces,
+    # which also set the rate of the robot's centroidal momentum (its CoM, its angular momentum).
     control_every_steps: 2           # physics steps per solve (1 kHz at the 0.5 ms physics step)
     kp_pelvis: 100.0                 # 1/s^2, pelvis position and orientation
     kp_joints: 400.0                 # 1/s^2
-    damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp)
+    kp_com: 16.0                     # 1/s^2, the CoM's horizontal feedback about its path into the
+                                     # stance's CoM on the posture's ease curve (kd 8 1/s)
+    damping_ratio: 1.0               # kd = 2 * damping_ratio * sqrt(kp), the CoM's too
+    cop_margin_m: 0.01               # the CoM row stays as asked; the horizontal angular momentum rate
+                                     # gives way so the centre of pressure the two ask for stays this far
+                                     # inside the touching sole points (null: no limit)
     friction: 0.7                    # friction pyramid of each touching sole point
     touch_height_m: 0.0005           # a sole point lower than this touches the floor (at 4 mm a foot
                                      # hovering above it counted as down and was never brought down)
     weights:
       base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
       contact: 1.0e2                 # touching points do not accelerate
-      track_pelvis: 10.0             # the pelvis task outranks the posture
+      track_pelvis: 10.0             # the pelvis task outranks the posture (its height and orientation
+                                     # only while track_com > 0: the CoM then leads the horizontal motion)
       track_joints: 1.0
+      track_com: 20.0                # the CoM's horizontal acceleration: its path plus kp_com's feedback
+                                     # (m/s^2; 0: off)
+      track_angular_momentum: 10.0   # the angular momentum about the CoM decays over finish.brake_s
+                                     # (rows hdot / (m z), m/s^2 like the CoM's; 0: off)
       limit: 1.0e3                   # a saturated motor is pinned at its limit
       feedforward: 3.0               # pull toward the static stance torques (per tau_max)
 
