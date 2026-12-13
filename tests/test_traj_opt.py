@@ -148,6 +148,153 @@ class CandidatePortfolioTests(unittest.TestCase):
         self.assertTrue({1., 2., 79.} <= kept)  # early points survive the top-20 heap
         self.assertTrue({100., 200., 300.}.isdisjoint(kept))
 
+class RecoveryRefinementTests(unittest.TestCase):
+    def test_recovery_caps_are_time_based_and_preserve_strength(self):
+        cfg = T.default_config()
+        names = ["hip_pitch", "ankle_roll", "torso", "shoulder_pitch", "wrist_yaw"]
+        progress = np.array([0., 0.125, 0.25, 0.8, 1.])
+        for strength in (0.6, 0.8, 1.0):
+            cfg["robot"]["motor_strength"] = strength
+            base, caps, end = T.recovery_torque_caps(cfg, names, progress)
+            np.testing.assert_allclose(base / strength, [.85, .60, .85, .80, .70])
+            np.testing.assert_allclose(end / strength, [.70, .50, .65, .65, .65])
+            np.testing.assert_allclose(caps[0], base)
+            np.testing.assert_allclose(caps[1], (base + end) / 2)
+            np.testing.assert_allclose(caps[2:], np.tile(end, (3, 1)))
+            self.assertTrue(np.all(np.diff(caps, axis=0) <= 0.))
+            self.assertTrue(np.all(caps <= strength))
+        cfg["limits"]["torque_fraction_by_joint"].insert(0, ["hip", .4])
+        base, caps, end = T.recovery_torque_caps(cfg, names, progress)
+        np.testing.assert_allclose(caps[:, 0], .4)
+        del cfg["limits"]["recovery_torque"]
+        base, caps, end = T.recovery_torque_caps(cfg, names, progress)
+        np.testing.assert_array_equal(caps, np.tile(base, (len(progress), 1)))
+        np.testing.assert_array_equal(end, base)
+
+    def test_actual_bounds_on_refined_grid(self):
+        from types import SimpleNamespace
+        cfg = T.default_config()
+        p = object.__new__(T.ThrowProblem)
+        p.cfg = cfg
+        p.na, p.nb, p.nf = (cfg["time"]["knots"][s] for s in T.SEGMENTS)
+        p.r, p.N = p.na + p.nb, p.na + p.nb + p.nf
+        p.seg = np.repeat([0, 1, 2], [p.na, p.nb, p.nf])
+        p.C = p._grid(cfg["time"]["fine"])
+        p.ds = p.C[np.arange(p.N), p.seg]
+        p.nc, p.nw = 14, 5
+        p.mu, p.time_unit = cfg["feet"]["friction"], T.TIME_UNIT_S
+        p.capture_knots, p.ns = list(range(p.N - 66, p.N + 1)), 12
+        p.tm = SimpleNamespace(names=["ankle_roll"] + ["hip_pitch"] * (T.BODY - 1),
+                               q_lo=-np.ones(T.BODY), q_hi=np.ones(T.BODY), circle_r=1.,
+                               caps=np.ones(p.nw), shot_weight=40.)
+        p.off, n = {}, 0
+        for name, size in (("x", (p.N + 1) * T.NX), ("tau", p.N * T.BODY),
+                           ("f", p.N * p.nc * 3), ("lam", p.r * p.nw),
+                           ("hold", T.BODY + p.nc * 3 + p.nw), ("settle", T.BODY + p.nc * 3),
+                           ("dur", 3), ("beta", len(p.capture_knots) * p.ns)):
+            p.off[name] = n
+            n += size
+        p.n = n
+        for strength in (.6, .8, 1.):
+            cfg["robot"]["motor_strength"] = strength
+            p._bounds()
+            for k in range(p.N):
+                np.testing.assert_array_equal(p.ub[p.itau(k)], p.tau_caps[k])
+                np.testing.assert_array_equal(p.lb[p.itau(k)], -p.tau_caps[k])
+            np.testing.assert_allclose(p.ub[p.ihold()[0]], p.tau_frac)
+            np.testing.assert_allclose(p.tau_caps[:p.r + 1], np.tile(p.tau_frac, (p.r + 1, 1)))
+            np.testing.assert_allclose(p.ub[p.isettle()[0]], p.settle_tau_frac)
+            np.testing.assert_allclose(p.tau_caps[-1, :2], strength * np.array([.5, .7]))
+            self.assertAlmostEqual(p.ub[p.idur(2)] * p.time_unit, 2.)
+            # No change to effort normalization or definition, even with tighter caps.
+            torques = np.full((p.N, T.BODY), .1)
+            durations = np.array([.8, .3, 1.5])
+            self.assertAlmostEqual(p.torque_integral(torques, durations), T.BODY * .01 * durations.sum())
+        old_bounds = p.ub.copy()
+        cfg["limits"]["recovery_torque"] = None
+        p._bounds()
+        changed = np.flatnonzero(p.ub != old_bounds)
+        self.assertTrue(len(changed))
+        self.assertTrue(set(changed) <= set(np.r_[np.concatenate([p.itau(k) for k in range(p.r, p.N)]), p.isettle()[0]]))
+
+    def test_recovery_config_validation(self):
+        for field, bad in (("fraction", 0), ("fraction", float("nan")),
+                           ("ramp_fraction", 1.1), ("ramp_fraction", True),
+                           ("by_joint", [["ankle", -1]]), ("by_joint", "ankle")):
+            cfg = T.default_config()
+            cfg["limits"]["recovery_torque"][field] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(cfg)
+        for bad in (True, 1, 84, 3.5):
+            cfg = T.default_config()
+            cfg["finish"]["rest_knots"] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(cfg)
+        cfg = T.default_config()
+        cfg["limits"]["recovery_torque"] = None
+        del cfg["finish"]["rest_knots"]
+        T.check_config(cfg)
+
+    def test_refined_grid_preserves_recovery_windows(self):
+        cfg = T.default_config()
+        p = object.__new__(T.ThrowProblem)
+        p.na, p.nb, p.nf = (cfg["time"]["knots"][s] for s in T.SEGMENTS)
+        p.r, p.N = p.na + p.nb, p.na + p.nb + p.nf
+        p.seg = np.repeat([0, 1, 2], [p.na, p.nb, p.nf])
+        p.C = p._grid(cfg["time"]["fine"])
+        steps = p.steps(np.array([1., .42, 2.]))
+        np.testing.assert_allclose([steps[p.seg == i].sum() for i in range(3)], [1., .42, 2.])
+        self.assertLessEqual(steps[p.r:].max(), .030)
+        self.assertLessEqual(steps[p.na:p.r].max(), .015 + 1e-12)
+        # Time fractions from the original grid, not just proportional knot counts.
+        old = object.__new__(T.ThrowProblem)
+        old.na, old.nb, old.nf, old.r, old.N = 32, 20, 60, 52, 112
+        old.seg = np.repeat([0, 1, 2], [32, 20, 60])
+        old.C = old._grid(dict(ratio=3.5, into_strike=6, after_release=12, out_of_strike=8))
+        for k, k_old in ((17, 12), (20, 14), (14, 10)):
+            self.assertAlmostEqual(p.C[p.r:p.r + k, 2].sum(), old.C[old.r:old.r + k_old, 2].sum(), delta=.01)
+
+    def test_sampled_residual_includes_release_and_uses_playback_torques(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scipy.interpolate import CubicHermiteSpline
+        # Linear joint motion, constant residual except for feedforward interpolation.
+        t = np.array([0., .2, .3, .6])
+        X = np.zeros((4, T.NX)); X[:, 6] = t
+        V = np.zeros_like(X); V[:, 6] = 1.
+        tau = np.zeros((3, T.BODY)); tau[:, 0] = [0., 1., 2.]
+        F = np.zeros((3, 1, 3)); L = np.array([[3.], [5.]])
+        seen = []
+        def contact(f, lam):
+            seen.append(None if lam is None else float(lam[0]))
+            return np.zeros(T.NX), {}
+        tm = SimpleNamespace(euler_rates=T.StanceModel.euler_rates, qpos=lambda x: x,
+                             inverse=lambda q, v, a: a,
+                             contact_terms=contact,
+                             scale=lambda res, torque: res - np.r_[np.zeros(6), torque])
+        p = SimpleNamespace(tm=tm, N=3, r=2, seg=np.array([0, 1, 2]),
+                            unpack=lambda z: (X, tau, F, L, None), times=lambda d: t)
+        with patch.object(T, "_pose_spline", return_value=CubicHermiteSpline(t, X, V)):
+            report = T.sampled_dynamics(p, None)
+        self.assertTrue(report["finite"])
+        self.assertEqual(report["samples_per_interval"], 3)
+        self.assertEqual(seen, [3.5, 4., 4.5, 5., 5., 5., None, None, None])
+        self.assertAlmostEqual(report["phase_errors"]["strike"]["motors"], 1.75)
+        self.assertAlmostEqual(report["phase_errors"]["follow"]["motors"], 2.)
+        self.assertEqual(report["worst"]["interval"], 2)
+
+    def test_euler_rate_conversion(self):
+        x = np.zeros(T.NX); x[3:6] = [.7, .3, -.2]
+        dx = np.linspace(-.5, .7, T.NX); ddx = np.linspace(.6, -.3, T.NX)
+        v, a = T._tangent_rates(T.StanceModel, x, dx, ddx)
+        h = 1e-5
+        omega = lambda t: T.StanceModel.euler_rates(x + t * dx + .5 * t*t * ddx) @ (dx + t * ddx)[3:6]
+        np.testing.assert_allclose(v[3:6], omega(0.))
+        np.testing.assert_allclose(a[3:6], (omega(h) - omega(-h)) / (2*h), atol=1e-9)
+        np.testing.assert_array_equal(v[6:], dx[6:])
+        np.testing.assert_array_equal(a[6:], ddx[6:])
+
+
 class ThrowOptimizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -180,6 +327,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         every derivative test runs through the grid too; its knots reach far enough for the phases'
         durations."""
         config["time"]["knots"] = {"turn": 5, "strike": 4, "follow": follow}
+        config["finish"]["rest_knots"] = 2
         config["time"]["fine"] = {"ratio": 3.0, "into_strike": 2, "after_release": 1, "out_of_strike": 1}
         config["time"]["max_step_ms"] = {"turn": 250.0, "strike": 100.0, "follow": 400.0}
         return config
@@ -667,13 +815,38 @@ class ThrowOptimizationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 T.check_config(bad)
 
+    def test_sampled_dynamics_matches_saved_joint_reference(self):
+        from scipy.interpolate import CubicHermiteSpline
+        p = self.problem
+        X, _, _, _, dur = p.unpack(self.z)
+        qpos = np.array([p.tm.qpos(x) for x in X])
+        vel = T.reference_velocities(p, dur, qpos)
+        joint_ref = CubicHermiteSpline(p.times(dur), qpos[:, p.tm.qadr], vel[:, 6:])
+        pose_ref = T._pose_spline(p, X, dur)
+        t = p.times(dur)
+        mid = (t[:-1] + t[1:]) / 2
+        for derivative in (0, 1, 2):
+            np.testing.assert_allclose(pose_ref(mid, derivative)[:, 6:], joint_ref(mid, derivative), atol=1e-9)
+        report = T.sampled_dynamics(p, self.z)
+        self.assertTrue(report["finite"])
+        self.assertEqual(set(report["phase_errors"]), set(T.SEGMENTS))
+        self.assertGreaterEqual(report["worst"]["error"], 0.)
+
     def test_experiments_inherit_the_extended_recovery_grid(self):
         config = T.default_config()
         problem = T.ThrowProblem(self.model, config)
-        self.assertEqual(problem.nf, 60)
-        self.assertAlmostEqual(problem.reach[2], 1.7)
-        self.assertEqual(problem.capture_knots[0] - problem.r, 13)
-        self.assertEqual(problem.two_feet_from - problem.r, 14)
+        self.assertEqual((problem.na, problem.nb, problem.nf), (32, 28, 84))
+        self.assertAlmostEqual(problem.reach[2], 2.04, places=2)
+        self.assertAlmostEqual(problem.ub[problem.idur(2)] * problem.time_unit, 2.0)
+        self.assertEqual(problem.capture_knots[0] - problem.r, 18)
+        self.assertEqual(problem.two_feet_from - problem.r, 20)
+        self.assertEqual(problem.n_sep, 14)
+        self.assertEqual(problem.rest_knots, 3)
+        self.assertEqual([b["k"] for b in problem.blocks if b["kind"] == "rest"],
+                         list(range(problem.N - 2, problem.N + 1)))
+        np.testing.assert_allclose(problem.ub[problem.itau(problem.r)], problem.tau_frac)
+        np.testing.assert_allclose(problem.ub[problem.itau(problem.N - 1)], problem.settle_tau_frac)
+        np.testing.assert_allclose(problem.ub[problem.isettle()[0]], problem.settle_tau_frac)
         for path in sorted((T.ROOT / "configs/trajopt/experiments").glob("*.yaml")):
             with self.subTest(experiment=path.name):
                 experiment = T.check_config(T.load_optimization(path))

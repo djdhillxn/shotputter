@@ -79,19 +79,19 @@ time:
   # (max_step_ms: the phase wants more knots) or a bound (durations_s).
   knots:
     turn: 32                       # [N_1] start stance -> turned keyframe
-    strike: 20                     # [N_2] turned keyframe -> release
-    follow: 60                     # [N_3] release -> at rest in the end stance
+    strike: 28                     # [N_2] turned keyframe -> release
+    follow: 84                     # [N_3] release -> at rest in the end stance
   durations_s:                     # [T_min, T_max] of each phase: broad, physical bounds, never the
     turn: [0.25, 1.5]              # reason a phase lasts what it does
     strike: [0.08, 0.5]
     follow: [0.3, 2.0]
   # The equations of motion hold only at the knots, so no step may grow longer than this: the knots
-  # reach that far (with the grid below: the turn up to about 1.05 s, the strike 0.36 s, the follow
-  # 1.70 s). A phase that wants longer needs more knots.
+  # reach that far (with the grid below: the turn up to about 1.05 s, the strike 0.42 s, the follow
+  # about 2.04 s (capped at 2.0 s by durations_s)). A phase that wants longer needs more knots.
   max_step_ms:                     # [dt_max] per phase
     turn: 35.0
-    strike: 18.0
-    follow: 35.0
+    strike: 15.0
+    follow: 30.0
   # A phase's steps are even, but finer next to the release, inside each phase, so the step does not
   # jump at the release (it once jumped 3.5x into the strike and 4x at the release) and the moments
   # after it, where physics used to leave the plan (the arm brakes, the free foot lands), are seen
@@ -99,8 +99,8 @@ time:
   fine:
     ratio: 3.5                     # [kappa_fine] the fine steps are this many times shorter than the phase's others
     into_strike: 6                 # [n_in] the turn's last 6 steps shrink toward them
-    after_release: 12              # [n_keep] the follow's first 12 steps are fine
-    out_of_strike: 8               # [n_out] and the next 8 grow back
+    after_release: 17              # [n_keep] the follow's first 17 steps are fine
+    out_of_strike: 11               # [n_out] and the next 11 grow back
 
 limits:
   joint_margin_rad: 0.02           # [delta_q] every joint not matched below stays this far inside its URDF range
@@ -119,6 +119,19 @@ limits:
     - [shoulder_yaw, 0.70]
     - [elbow, 0.70]
     - [wrist, 0.70]
+  # After release, smoothly tighten the nominal caps over the first 25% of
+  # follow-through elapsed time. The controller still has the full configured
+  # motor_strength. Recovery caps never exceed the original per-joint caps.
+  # null (or absent in a historical resolved config): uniform legacy caps.
+  recovery_torque:
+    fraction: 0.70                # hips, knees and unmatched joints
+    by_joint:
+      - [ankle, 0.50]
+      - [torso, 0.65]
+      - [shoulder, 0.65]
+      - [elbow, 0.65]
+      - [wrist, 0.65]
+    ramp_fraction: 0.25
 
 feet:
   # Floor contact is free: every sole point may push (then it must touch the floor and not slide)
@@ -180,7 +193,7 @@ clearance:
   horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
 release:
-  separation_knots: 10             # [n_sep] after release, the hand moves away from the flying
+  separation_knots: 14             # [n_sep] after release, the hand moves away from the flying
                                    # shot at this many knots (about 0.1 s: the follow's first steps
                                    # are fine)
 
@@ -189,21 +202,22 @@ finish:
   # torques and floor forces (x_0 also with its cradle pushes, holding the shot), on both soles flat
   # on the floor (three points of each at z = 0, so all of them), each loaded foot's centre of
   # pressure feet.cop_margin_m.still inside its sole, within feet.still_friction. The plan leaves
-  # x_0 at rest (v_0 = 0) and arrives in x_N at rest over its last 2 steps (velocity and
+  # x_0 at rest (v_0 = 0) and arrives in x_N at rest over its final rest_knots steps (velocity and
   # acceleration zero at the end), with the weight shared between the two feet within end_left_share.
   # After release the free foot comes down promptly: over the last recovery_knots steps of the
   # follow-through each foot carries at least min_foot_share of the robot's weight (stopping half-
   # second one-leg tightropes). This is the finish of the rock_solid_finish runs (2026-11-26), all
   # three of which stood in physics; the 2026-11-27 rework (start and end stances merged into the
   # throw's own first and last knots, 30 % shares) lost that.
-  recovery_knots: 46               # [N_2f] last follow steps where both feet must share load (0: off)
+  rest_knots: 3                   # preserve roughly the old terminal settling duration on the finer grid
+  recovery_knots: 64               # [N_2f] last follow steps where both feet must share load (0: off)
   min_foot_share: 0.20             # [kappa_2f] minimum share of the robot's weight on each foot then
   end_left_share: [0.35, 0.65]     # [s_lo, s_hi] left-foot load share in the end stance x_N (null: free)
   # Over the last capture_knots knots the capture point [p_cap = c + cdot sqrt(z_c / g)] stays on
   # the feet that are on the floor, each sole's outline shrunk by capture_margin_m: from there on the
-  # robot could stop where it stands. The first 12 fine steps after release, while the arm brakes
+  # robot could stop where it stands. The first 17 fine steps after release, while the arm brakes
   # and the swing foot comes down, are left free. The added knots extend the supported recovery.
-  capture_knots: 48                # [N_cap] last knots with the capture point on the feet (0: off)
+  capture_knots: 67                # [N_cap] last knots with the capture point on the feet (0: off)
   capture_margin_m: 0.025          # [delta_cap] each sole's outline shrunk by this (the sole is 81 mm wide)
   # The end stance's sole centres at least this far apart sideways (in the pelvis's heading frame),
   # for a stance like the end keyframe's 0.326 m with the feet under the hips. Of the 16 plans
@@ -229,7 +243,7 @@ objective:
   torque_integral: 0.0             # [w_E] sum over knots of dt_k sum_j (tau_j / tau_max_j)^2 (E2 overrides to 1)
   # The price of time, in m of throw per s: what duration costs so free phase durations stay crisp
   # (Berret & Jean 2016, J. Neurosci. 36). Only the time until the release costs: the follow-through
-  # may take the time it needs to come to rest (its knots allow up to 1.70 s).
+  # may take the time it needs to come to rest (its knots allow the full 2.0 s).
   time_to_release: 0.1             # [w_rel] per s of T_turn + T_strike
   recovery_time: 0.0               # [w_rec] per s of T_follow
   # Smoothness per unit of phase progress (each step divided by rho_k, skipping the release step):

@@ -96,6 +96,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from scipy.interpolate import CubicHermiteSpline
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, QhullError
 
@@ -190,7 +191,11 @@ def check_config(config):
                                              and isinstance(item[0], str) and number(item[1]) and item[1] >= 0
                                              for item in by_joint)):
         raise ValueError(f"limits.joint_margin_rad_by_joint: list of [name, rad >= 0], not {by_joint!r}")
+    recovery_torque_settings(config)
     follow, finish = knots["follow"], config["finish"]
+    rest = finish.get("rest_knots", REST_KNOTS)
+    if not (whole(rest) and 2 <= rest < follow):
+        raise ValueError("finish.rest_knots: at least 2 and fewer than the follow knots")
     rec, min_share = finish["recovery_knots"], finish.get("min_foot_share")
     if not (whole(rec) and rec <= follow):
         raise ValueError(f"finish.recovery_knots: a whole number from 0 (off) to the follow knots ({follow}), not {rec!r}")
@@ -233,6 +238,51 @@ def check_config(config):
         raise ValueError(f"robot.motor_strength: each body motor's share of its URDF torque limit, in (0, 1], "
                          f"not {strength!r}")
     return config
+
+
+def recovery_torque_settings(config):
+    """Optional recovery caps, as fractions of available strength (not nominal URDF limits).
+
+    Missing/null means the historical uniform caps. The more restrictive of the existing
+    per-joint cap and the recovery cap wins, including for custom experiment configs.
+    """
+    settings = config["limits"].get("recovery_torque")
+    if settings is None:
+        return None
+    if not isinstance(settings, dict) or set(settings) != {"fraction", "by_joint", "ramp_fraction"}:
+        raise ValueError("limits.recovery_torque: expected fraction, by_joint, ramp_fraction")
+    share = lambda v: type(v) in (int, float) and math.isfinite(v) and 0 < v <= 1
+    by_joint = settings["by_joint"]
+    if (not share(settings["fraction"]) or not share(settings["ramp_fraction"])
+            or not isinstance(by_joint, list)
+            or not all(isinstance(item, (list, tuple)) and len(item) == 2
+                       and isinstance(item[0], str) and item[0] and share(item[1]) for item in by_joint)):
+        raise ValueError("limits.recovery_torque: fractions in (0, 1], by_joint list of [name, fraction]")
+    return settings
+
+
+def recovery_torque_caps(config, names, progress):
+    """Normalized URDF caps at follow knots and the static end.
+
+    progress is elapsed fraction of follow duration at the torque's own knot, not knot index.
+    Smoothstep leaves the release torque cap unchanged and reaches the tighter cap by
+    ramp_fraction of follow-through, independently of the optimized phase duration.
+    """
+    lim = config["limits"]
+    strength = motor_strength(config)
+    base = strength * np.array([next((f for key, f in lim["torque_fraction_by_joint"]
+                                      if key in name), lim["torque_fraction"]) for name in names])
+    settings = recovery_torque_settings(config)
+    end = base.copy()
+    if settings is not None:
+        end = np.minimum(base, strength * np.array([
+            next((f for key, f in settings["by_joint"] if key in name), settings["fraction"])
+            for name in names]))
+        u = np.clip(np.asarray(progress, dtype=float) / settings["ramp_fraction"], 0., 1.)
+        blend = u * u * (3. - 2. * u)
+    else:
+        blend = np.zeros_like(progress, dtype=float)
+    return base, base + np.asarray(blend)[..., None] * (end - base), end
 
 
 def motor_strength(config):
@@ -439,7 +489,7 @@ class ThrowProblem:
         self.com_knots = set(range(self.capture_knots[0] - 1, N + 1)) if self.capture_knots else set()   # read by the capture rows
         self.min_width = finish["min_stance_width_m"]                    # None: no stance-width row
         self.end_left_share = None if finish["end_left_share"] is None else tuple(finish["end_left_share"])
-        self.rest_knots = REST_KNOTS
+        self.rest_knots = finish.get("rest_knots", REST_KNOTS)
         lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"])
         # The sole points whose height, circle and lift rows are stated: all but tip, the middle of the
@@ -602,7 +652,6 @@ class ThrowProblem:
 
     def _bounds(self):
         tm, N = self.tm, self.N
-        lim = self.cfg["limits"]
         lb, ub = np.full(self.n, -np.inf), np.full(self.n, np.inf)
         margin = self.joint_margins()
         (z_lo, z_hi), tilt, R = PELVIS_HEIGHT_M, PELVIS_TILT_RAD, tm.circle_r
@@ -610,9 +659,11 @@ class ThrowProblem:
         x_hi = np.r_[R, R, z_hi, 3 * math.pi, tilt, tilt, tm.q_hi - margin]
         for k in range(N + 1):
             lb[self.ix(k)], ub[self.ix(k)] = x_lo, x_hi
-        frac = motor_strength(self.cfg) * np.array([next((f for key, f in lim["torque_fraction_by_joint"]
-                                                          if key in name), lim["torque_fraction"]) for name in tm.names])
-        self.tau_frac = frac
+        # T[k] acts at knot k; T[r] is the first unloaded-shot knot. Do not
+        # use the end of interval k, or a knot count on this nonuniform mesh.
+        progress = np.r_[np.zeros(self.r), np.r_[0., np.cumsum(self.ds[self.r:])[:-1]]]
+        self.tau_frac, self.tau_caps, self.settle_tau_frac = recovery_torque_caps(self.cfg, tm.names, progress)
+        frac = self.tau_frac
         # The floor only pushes, at most the support band's top share of the weight at any one point and
         # within friction of that sideways: bounds the support band and the friction cone imply, which keep
         # the guess's least-squares fit and IPOPT's iterates in range (without them a cold start began with
@@ -621,7 +672,7 @@ class ThrowProblem:
         f_lo, f_hi = np.tile([-self.mu * top, -self.mu * top, 0.0], self.nc), np.tile([self.mu * top, self.mu * top, top], self.nc)
         cap = tm.caps / tm.shot_weight
         for k in range(N):
-            lb[self.itau(k)], ub[self.itau(k)] = -frac, frac
+            lb[self.itau(k)], ub[self.itau(k)] = -self.tau_caps[k], self.tau_caps[k]
             lb[self.iforce(k)], ub[self.iforce(k)] = f_lo, f_hi
         for k in range(self.r):
             lb[self.ilam(k)], ub[self.ilam(k)] = 0.0, cap
@@ -630,7 +681,7 @@ class ThrowProblem:
         lb[i_f], ub[i_f] = f_lo, f_hi
         lb[il], ub[il] = 0.0, cap
         it, i_f = self.isettle()
-        lb[it], ub[it] = -frac, frac
+        lb[it], ub[it] = -self.settle_tau_frac, self.settle_tau_frac
         lb[i_f], ub[i_f] = f_lo, f_hi
         for k in self.capture_knots:
             lb[self.ibeta(k)], ub[self.ibeta(k)] = 0.0, 1.0
@@ -1617,7 +1668,7 @@ def initial_guess(problem, durations=None):
     keyframes, left foot flat and pivoting between its keyframe spots) on the knots: each keyframe
     at its knot, the knots between two keyframes evenly along the path between them. A keyframe at
     the end is not on the path: after the path's last keyframe the joints move to its pose on a
-    cubic in time that starts at the path's speed and arrives at rest over the last REST_KNOTS
+    cubic in time that starts at the path's speed and arrives at rest over the configured finish.rest_knots
     steps, the left foot staying where the throw left it (the plan chooses where the robot ends);
     without one they coast to a stop. Forces from a least-squares fit of each knot's base wrench,
     and of the start hold's and the end stance's; torques from the joint rows. The phase durations
@@ -1726,7 +1777,9 @@ def _fit_forces(problem, z, X, T, F, L, hold, dur, P, k):
         forces, _ = static_forces(parts["jc"], tm.corners(tm.d), centers, required, problem.per_foot, near)
         f[:] = forces / tm.weight
     term, _ = tm.contact_terms(f, lam if carry else None)
-    tau[:] = np.clip((base + term)[6:] / tm.tau_max, -problem.tau_frac, problem.tau_frac)
+    caps = (problem.tau_frac if k == "hold" else problem.settle_tau_frac if k == "settle"
+            else problem.tau_caps[k])
+    tau[:] = np.clip((base + term)[6:] / tm.tau_max, -caps, caps)
 
 
 def _fit_capture(problem, z):
@@ -1985,7 +2038,7 @@ def timing(problem, z):
     soles = move(np.array([tm.corners(tm.fk(x)) for x in X]))
     shot = move(np.array([tm.shot_point(tm.fk(x)) for x in X]))
     one_leg = (F[:, :, 2].reshape(N, 2, pf).sum(axis=2) * tm.weight > 20.0).sum(axis=1) == 1
-    capped = np.abs(T) >= 0.99 * problem.tau_frac
+    capped = np.abs(T) >= 0.99 * problem.tau_caps
     report = {"release_s": round(float(dur[0] + dur[1]), 4)}
     for p, name in enumerate(SEGMENTS):
         mine = problem.seg == p
@@ -1996,6 +2049,8 @@ def timing(problem, z):
         report[name] = {"duration_s": round(float(dur[p]), 4), "set_by": by,
                         "steps_ms": [round(1e3 * float(steps[mine].min()), 1), round(1e3 * float(steps[mine].max()), 1)],
                         "one_leg_s": round(float(steps[mine & one_leg].sum()), 3),
+                        "min_feedback_headroom_fraction": float(1. - np.max(np.abs(T[mine])) / motor_strength(problem.cfg)),
+                        "max_planned_cap_utilization": float(np.max(np.abs(T[mine]) / problem.tau_caps[mine])),
                         "motors_at_cap": [tm.names[j].replace("_joint", "")
                                           for j in np.nonzero(capped[mine].mean(axis=0) >= 0.5)[0]]}
     report["largest_neighbour_ratio"] = round(float(np.max(np.maximum(steps[1:] / steps[:-1], steps[:-1] / steps[1:]))), 2)
@@ -2059,8 +2114,8 @@ def summarize(problem, z):
     vel = rel["vel"]
     land = rel["land"]
     names = tm.names
-    tau_frac = np.abs(T).max(axis=0)
-    top = np.argsort(-tau_frac / problem.tau_frac)[:6]
+    utilization = (np.abs(T) / problem.tau_caps).max(axis=0)
+    top = np.argsort(-utilization)[:6]
     speeds = []
     for k in range(1, problem.N + 1):
         speeds.append(np.abs(problem._vel_block(X, dur, k, False)[0]))
@@ -2113,7 +2168,12 @@ def summarize(problem, z):
                     **({"target_distance_m": problem.cfg["objective"]["target_distance_m"]}
                        if problem.kind == "target_distance" else {})},
         "torque_integral_s": round(problem.torque_integral(T, dur), 4),    # the effort over time, unweighted
-        "busiest_motors": {names[j]: round(float(tau_frac[j] / problem.tau_frac[j]), 3) for j in top},
+        "busiest_motors": {names[j]: round(float(utilization[j]), 3) for j in top},
+        "recovery_headroom": {
+            "minimum_fraction": float(1. - np.max(np.abs(T[problem.r:])) / motor_strength(problem.cfg)),
+            "terminal_minimum_fraction": float(1. - np.max(np.abs(problem.settle(z)[0])) / motor_strength(problem.cfg)),
+            "terminal_caps_fraction": dict(zip(names, (problem.settle_tau_frac / motor_strength(problem.cfg)).tolist())),
+        },
         "fastest_joints": {names[j]: round(float(speed_frac[j]), 3) for j in np.argsort(-speed_frac)[:6]},
         "palm_force_n": [round(float(v), 1) for v in L[:, tm.palm] * tm.shot_weight],
         "feet_loaded_corners": phases[::max(1, problem.N // 18)],
@@ -2127,6 +2187,81 @@ def summarize(problem, z):
     }
 
 
+def reference_velocities(problem, dur, qpos):
+    """The tangent velocities saved in plan.npz and used by playback's joint Hermite spline."""
+    tm = problem.tm
+    vel = np.zeros((problem.N + 1, NX))
+    for k in range(1, problem.N):
+        vel[k] = problem._rates(qpos[k - 1], qpos[k], qpos[k + 1], *problem.knot_dt(k, dur)[:2])[0]
+    mujoco.mj_differentiatePos(tm.m, tm._diff, problem.steps(dur)[-1], qpos[-2], qpos[-1])
+    vel[-1] = tm._diff[tm.dofs]
+    return vel
+
+
+def _pose_spline(problem, X, dur):
+    """Hermite joint/base reference using the saved velocities. The pelvis orientation is
+    interpolated in unwrapped Euler coordinates, with body-frame angular rates converted
+    consistently at knots. This is a reconstructed nominal base path, not a playback command.
+    """
+    tm = problem.tm
+    qpos = np.array([tm.qpos(x) for x in X])
+    rates = reference_velocities(problem, dur, qpos)
+    for k, x in enumerate(X):
+        rates[k, 3:6] = np.linalg.solve(tm.euler_rates(x), rates[k, 3:6])
+    return CubicHermiteSpline(problem.times(dur), X, rates)
+
+
+def _tangent_rates(tm, x, dx, ddx):
+    """Convert spline pose derivatives to MuJoCo's velocity/acceleration coordinates."""
+    v, a = dx.copy(), ddx.copy()
+    E = tm.euler_rates(x)
+    # Directional derivative of E along the Euler rate, with a bounded angular perturbation.
+    h = 1e-5 / max(1., float(np.linalg.norm(dx[3:6])))
+    dE = (tm.euler_rates(x + h * dx) - tm.euler_rates(x - h * dx)) / (2. * h)
+    v[3:6] = E @ dx[3:6]
+    a[3:6] = E @ ddx[3:6] + dE @ dx[3:6]
+    return v, a
+
+
+def sampled_dynamics(problem, z):
+    """Independent, advisory off-knot residual at quarter/mid/three-quarter samples.
+
+    Joint reference and torque interpolation match PlanFollower's nominal feedforward path;
+    the base is reconstructed and contact inputs are linearly interpolated. Never blend
+    cradle loads across release: hold the last carried load up to release, then use none.
+    The last dynamic torque/ground-force sample is held to the endpoint (as in playback
+    for torque). This is not a continuous-time certificate or a closed-loop simulation.
+    """
+    tm = problem.tm
+    X, T, F, L, dur = problem.unpack(z)
+    t = problem.times(dur)
+    spline = _pose_spline(problem, X, dur)
+    errors = {name: {"base": 0., "motors": 0.} for name in SEGMENTS}
+    worst = None
+    for k in range(problem.N):
+        name = SEGMENTS[problem.seg[k]]
+        for u in (0.25, 0.5, 0.75):
+            ts = float(t[k] + u * (t[k + 1] - t[k]))
+            x = spline(ts)
+            v, a = _tangent_rates(tm, x, spline(ts, 1), spline(ts, 2))
+            j = min(k + 1, problem.N - 1)
+            tau = (1. - u) * T[k] + u * T[j]
+            f = (1. - u) * F[k] + u * F[j]
+            lam = None if k >= problem.r else (1. - u) * L[k] + u * L[min(k + 1, problem.r - 1)]
+            base = tm.inverse(tm.qpos(x), v, a)
+            term, _ = tm.contact_terms(f, lam)
+            residual = np.abs(tm.scale(base + term, tau))
+            if not np.all(np.isfinite(residual)):
+                return {"finite": False, "samples_per_interval": 3, "phase_errors": None, "worst": None}
+            err_b, err_m = float(residual[:6].max()), float(residual[6:].max())
+            errors[name]["base"] = max(errors[name]["base"], err_b)
+            errors[name]["motors"] = max(errors[name]["motors"], err_m)
+            peak = max(err_b, err_m)
+            if worst is None or peak > worst["error"]:
+                worst = {"error": peak, "interval": k, "time_s": ts, "phase": name}
+    return {"finite": True, "samples_per_interval": 3, "phase_errors": errors, "worst": worst}
+
+
 def save_solution(problem, z, out_dir, extra=None):
     """Write plan.npz (everything needed to replay it), summary.json, config.yaml and cradle.json."""
     tm = problem.tm
@@ -2135,17 +2270,15 @@ def save_solution(problem, z, out_dir, extra=None):
     X, T, F, L, dur = problem.unpack(z)
     qpos = np.array([tm.qpos(x) for x in X])
     t = problem.times(dur)
-    vel = np.zeros((problem.N + 1, NX))
-    for k in range(1, problem.N):
-        dtl, dtr, _, _ = problem.knot_dt(k, dur)
-        vel[k] = problem._motion(X[k - 1], X[k], X[k + 1], dtl, dtr)[1]
-    mujoco.mj_differentiatePos(tm.m, tm._diff, problem.steps(dur)[-1], qpos[-2], qpos[-1])
-    vel[problem.N] = tm._diff[tm.dofs]
+    vel = reference_velocities(problem, dur, qpos)
     np.savez(out_dir / "plan.npz", z=z, t=t, qpos=qpos, vel=vel, tau=T * tm.tau_max,
              forces=F * tm.weight, cradle_forces=L * tm.shot_weight, hold_tau=problem.hold(z)[0] * tm.tau_max,
              settle_tau=problem.settle(z)[0] * tm.tau_max,
              release_knot=problem.r, dofs=tm.dofs)
     summary = summarize(problem, z)
+    # Advisory only until measured residuals have been calibrated against physics. Keep the
+    # existing trusted/acceptance criterion unchanged across the V6 and V7 campaigns.
+    summary["between_knots"]["sampled_dynamics"] = sampled_dynamics(problem, z)
     if extra:
         summary.update(extra)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
