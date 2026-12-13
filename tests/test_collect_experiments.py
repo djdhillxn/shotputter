@@ -37,6 +37,32 @@ def run_folder(folder, starts):
 
 
 class ExperimentCollectorTests(unittest.TestCase):
+    def test_scaled_contact_gate_requires_valid_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = run_folder(folder, [(4.0, -4.0, metrics()), (3.9, -3.9, metrics(distance=3.9))])
+            first = run / "start_00"
+            second = run / "start_01"
+            config = "selection: {max_violation: 0.01}\nsolver: {contact_scaling: {slip: 1.0e5}}\n"
+            for start in (first, second):
+                (start / "config.yaml").write_text(config)
+            def report(start, valid):
+                path = start / "summary.json"
+                summary = json.loads(path.read_text())
+                summary["violations"]["feet slip"] = 7.9e-7 if not valid else 0.0
+                summary["contact_feasibility"] = {"valid": valid}
+                path.write_text(json.dumps(summary))
+            self.assertEqual(start_row(first)[1:3], (False, None))  # missing report fails closed
+            report(first, False)
+            report(second, True)
+            self.assertEqual(start_row(first)[1:3], (False, None))  # physics still passed
+            self.assertEqual(start_row(second)[1:3], (True, None))
+            row = pick(run)
+            self.assertEqual((row["start"], row["valid"]), (1, 1))
+            # Unit scaling and historical snapshots preserve their old selection semantics.
+            for legacy in ("", "solver: {contact_scaling: {slip: 1.0}}\n"):
+                (first / "config.yaml").write_text("selection: {max_violation: 0.01}\n" + legacy)
+                self.assertEqual(start_row(first)[1:3], (True, None))
+
     def test_release_requires_a_command_and_a_time_inside_the_window(self):
         for actual in (0.975, 1.005, 1.025):
             self.assertIsNone(physics_problem(metrics(actual=actual)))
