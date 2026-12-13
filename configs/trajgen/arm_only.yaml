@@ -1,35 +1,101 @@
-# E0: one common initial grasp, straight Cartesian paths in the world x-z plane.
-# The existing optimization.yaml supplies the arena, keyframe and contact settings.
-angles_deg: [15, 35, 55]
-azimuth_deg: 0.0
+# ==================================================================================================
+#  E0: the right arm alone puts the 4 kg shot                                     (src/traj_gen.py)
+# ==================================================================================================
+#
+#  The pelvis is welded to the world and the legs, torso and left arm are held still; only the seven
+#  right-arm motors and the twelve right-finger motors act. The scene, motor limits, contact model,
+#  release detection and landing rule are those of the whole-body playback
+#  (configs/trajopt/optimization.yaml, section playback).
+#
+#  Run:   python -m src.traj_gen                          # every angle below, ~10 s each
+#         python -m src.traj_gen --angle 35 --out docs/runs/e0_35
+#         mjpython -m src.traj_gen --view docs/runs/e0_arm_only/angle_35deg
+#
+#  A variant is a file that begins with "extends: arm_only.yaml" and states only what differs (a
+#  misspelt key is an error). Every run writes the settings it used to RUN_DIR/config.yaml; passing
+#  that file to --config repeats the run. Units are SI unless a key says otherwise (_deg, _u: a share
+#  of the stroke). Paths are relative to the repository root.
+
+start_keyframe: configs/waypoints/arm_only_start.json   # upright, facing +x, shot cradled by the shoulder
 shot_mass_kg: 4.0
 shot_diameter_m: 0.110
-# Longest common candidate passing IK/clearance/speed checks; no physics-result selection.
-stroke_candidates_m: [0.24, 0.20, 0.16, 0.12]
-delivery_s: 0.30
-brake_s: 0.12
-settle_s: 0.60
-max_flight_s: 2.0
-# Constant wrist orientation measured in the settled grasp.
-ik_spacing_m: 0.005
-ik_position_tol_m: 0.002
-ik_orientation_tol_deg: 3.0
-ik_orientation_weight_m: 0.12
-ik_damping: 0.002
-ik_max_iterations: 60
-joint_margin_rad: 0.001
-# Collision screening uses the existing stance model's collision groups.
-# Tolerate the initial pose's existing clearances, but never new penetration > 1 mm.
-collision_margin_m: 0.001
-max_initial_penetration_m: 0.001
-fixture_solref_s: 0.004
-fixture_max_translation_m: 0.004
-fixture_max_rotation_deg: 1.0
-fixture_max_joint_rad: 0.025
-# Check physical separation relative to the requested delivery endpoint. Fingers open
-# with the base playback timing, and separation can occur during braking.
-release_tolerance_s: 0.080
-initial_shot_max_speed_m_s: 0.05
-# Existing playback gain scaling; null inherits optimization.yaml's value.
-pd_gain_scale: null
-output_dir: docs/runs/experiments/110mm/e0_arm_only
+settle_s: 0.60                 # the grasp is held still this long; that state starts every throw
+max_flight_s: 2.0              # simulated time after the arm motion for the shot to land
+pd_gain_scale: 2.0             # arm PD gains x this (as playback.pd.gain_scale in optimization.yaml)
+output_dir: docs/runs/e0_arm_only
+
+path:
+  # The cradle centre (the shot's centre in the hand) runs the path coordinate s from 0 to stroke_m,
+  # where it is released along the launch direction, then on for follow_through_m.
+  stroke_m: 0.54
+  follow_through_m: 0.13170731707317077   # = 0.54 x 0.20 / 0.82, the campaign's value to the last bit
+  # During the follow-through the hand retreats: it gives back retreat_fraction of the follow-through
+  # along the launch direction, drops withdraw_down_m and moves withdraw_out_m to the robot's right.
+  retreat_fraction: 0.75
+  withdraw_down_m: 0.045
+  withdraw_out_m: 0.01
+
+palm:
+  # The palm's support axis tilts forward from vertical by an angle's palm_tilt_deg over the stroke.
+  # An angle's support_pulse_deg adds a bump that is full from pulse_rise_u to pulse_fall_u and gone
+  # by release; its terminal_tilt_deg, if not null, is blended in from terminal_start_u to release.
+  pulse_rise_u: 0.20
+  pulse_fall_u: 0.65
+  terminal_start_u: 0.70
+
+ik:
+  spacing_m: 0.0025            # an IK solve every this much path
+  spline_spacing_m: 0.012      # knot spacing of the C2 spline q(s) through the IK solutions
+  position_tol_m: 0.002
+  orientation_tol_deg: 3.0     # of the support axis; the twist about it is free
+  orientation_weight_m: 0.12   # metres of position error worth one radian of axis error
+  damping: 0.001
+  max_iterations: 120
+  joint_margin_rad: 0.001      # from the joint limits
+
+timing:
+  # A linear program for sdot^2 along s (a cubic B-spline): the fastest release within
+  # speed_fraction x the URDF joint speeds and the limits below; the follow-through brakes the
+  # release speed to rest over follow_through_m.
+  grid_m: 0.008
+  speed_fraction: 0.98
+  max_speed_m_s: 3.5
+  early_speed_m_s: 1.3         # path speed cap over the first 35 % of the stroke, opening to max by 70 %
+  max_brake_accel_m_s2: 45.0   # |sddot| in the follow-through (the delivery's is per angle, below)
+  max_accel_slope_s2: 250.0    # |d sddot / ds| in the delivery
+
+release:
+  open_lead_s: 0.060           # the fingers start opening this long before the planned release
+  open_s: 0.060                # and take this long
+  thumb_clear_s: 0.060         # after the shot leaves (and the opening ends) the thumb moves on to
+  thumb_clear_pose: {R_thumb_proximal_yaw_joint: -0.05, R_thumb_proximal_pitch_joint: -0.05,
+                     R_thumb_intermediate_joint: 0.01, R_thumb_distal_joint: 0.01}
+  tolerance_s: 0.080           # a valid throw separates within this of the planned release
+  direction_tolerance_deg: 15.0   # direction_matched: the release velocity within this of the command
+
+checks:
+  collision_margin_m: 0.001    # no gap may close below this (or below its starting value, if smaller)
+  max_initial_penetration_m: 0.001
+  initial_shot_max_speed_m_s: 0.05   # the settled shot must be this still
+
+fixture:
+  solref_s: 0.004              # time constant of the pelvis weld and the held-joint constraints
+  max_translation_m: 0.004     # a throw is stopped if the pelvis moves more than this,
+  max_rotation_deg: 1.0        # turns more than this,
+  max_joint_rad: 0.025         # or a held joint moves more than this
+
+angles:
+  # Commanded launch elevation (deg): the shape of its delivery, the best of the 2026-12
+  # follow-through campaign for that angle (each angle was tuned on its own).
+  #   release_offset_m        release point from the settled cradle centre [forward, lateral, up];
+  #                           null: a curved entry whose tangent starts entry_drop_deg below the launch
+  #                           direction (the drop shrinks as (angle/55)^2 below 55 deg)
+  #   terminal_line_fraction  the last share of the stroke is straight along the launch direction
+  #   palm_tilt_deg, support_pulse_deg, terminal_tilt_deg: the palm, see palm: above
+  #   max_delivery_accel_m_s2 |sddot| in the delivery
+  15: {release_offset_m: [0.50, 0.0, 0.18], terminal_line_fraction: 0.0, entry_drop_deg: 0.0,
+       palm_tilt_deg: 10.0, support_pulse_deg: 12.0, terminal_tilt_deg: null, max_delivery_accel_m_s2: 8.0}
+  35: {release_offset_m: [0.48, 0.0, 0.24], terminal_line_fraction: 0.30, entry_drop_deg: 0.0,
+       palm_tilt_deg: 10.0, support_pulse_deg: 8.0, terminal_tilt_deg: null, max_delivery_accel_m_s2: 6.0}
+  55: {release_offset_m: null, terminal_line_fraction: 0.0, entry_drop_deg: 25.0,
+       palm_tilt_deg: 5.0, support_pulse_deg: 0.0, terminal_tilt_deg: 0.0, max_delivery_accel_m_s2: 8.0}

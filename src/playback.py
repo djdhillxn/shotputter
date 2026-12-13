@@ -1034,20 +1034,24 @@ def play(run_dir, config=None, pictures=True):
 
 def view(run_dir, config=None):
     """Replay the saved physics rollout (made by --play, or now) in MuJoCo's viewer, looping."""
-    import time
-    import mujoco.viewer
     run_dir = Path(run_dir)
     config = config or playback_settings(load_run(run_dir)[0], run_dir / "config.yaml")
-    speed, camera = config["viewer"]["speed"], config["viewer"]["camera"]
     if not (run_dir / "rollout.npz").exists():
         play(run_dir, config, pictures=False)
     roll = np.load(run_dir / "rollout.npz")
-    model = load_scene(load_run(run_dir)[0])
-    data = mujoco.MjData(model)
-    frames, times = roll["qpos"], roll["times"]
     landing = None                                # a rollout made before the landing mark has none
     if "landing_time" in roll.files and np.isfinite(roll["landing_time"]):
         landing = (roll["landing_xy"], float(roll["landing_time"]))
+    replay(load_scene(load_run(run_dir)[0]), roll["qpos"], roll["times"], config["viewer"], landing)
+
+
+def replay(model, frames, times, viewer_config, landing=None):
+    """Loop frames (qpos at times) in MuJoCo's viewer with viewer_config's speed and camera; the
+    landing mark shows from landing = (xy, time) on. Also src/traj_gen.py's --view."""
+    import time
+    import mujoco.viewer
+    speed, camera = viewer_config["speed"], viewer_config["camera"]
+    data = mujoco.MjData(model)
     mark = _marking(model, landing, times)
     with mujoco.viewer.launch_passive(model, data) as viewer:
         with viewer.lock():

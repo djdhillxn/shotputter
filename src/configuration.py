@@ -12,7 +12,7 @@ settings and, in the section playback, the playback's): a file may begin with `e
 (a path relative to itself). It then states only what differs from that file: every key it
 states must already exist there (a misspelt key is an error, not a silently ignored setting), a
 nested map is merged key by key, and a list (keyframes, starts, rounds, ...) replaces the whole
-list. The maps in OPEN_MAPS (IPOPT's own options) may also gain new keys. Numbers are read as
+list. The maps in OPEN_MAPS (IPOPT's own options, E0's launch angles) may also gain new keys. Numbers are read as
 YAML 1.2 numbers, so 1e-3 is a float (PyYAML alone would read it as text). Paths inside a YAML
 config (the scene, keyframe files, the output folder) are relative to the repository root.
 """
@@ -288,7 +288,7 @@ def apply_cli_overrides(params, overrides):
 
 
 # ------------------------------------------- YAML files of the trajectory optimization and playback
-OPEN_MAPS = {("solver", "ipopt"), ("solver", "warm_start")}
+OPEN_MAPS = {("solver", "ipopt"), ("solver", "warm_start"), ("angles",)}
 
 
 class _YamlLoader(yaml.SafeLoader):

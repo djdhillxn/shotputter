@@ -1,70 +1,152 @@
-# E0 — Fixed-base Cartesian trajectory generation
+# E0: the right arm alone puts the shot
 
-A deliberately simple precursor to E1 (maximum distance) and E2 (minimum effort at a target distance). The existing whole-body optimizer and playback implementation are unchanged. E0 uses the same H1-2, arena, 4 kg / 110 mm free shot, physical contact model and motor limits. It is an **externally supported experiment**, not a legal or dynamically balanced sporting throw.
+E0 is a reduced experiment run before E1 (maximum distance) and E2 (minimum effort at a target
+distance). The robot cannot fall or step. Its pelvis is welded to the world, and its legs, torso
+and left arm are held by equality constraints. Only the seven right-arm motors and the twelve
+right-finger motors act. Everything else is as in E1/E2:
+
+- the H1-2 model, the arena and the 4 kg / 110 mm free shot;
+- the contact model, the motor torque limits and the URDF joint speeds;
+- release detection and the landing rule.
+
+The fixture is external support, so an E0 throw is not a legal or balanced put. Code:
+`src/traj_gen.py`. Settings: `configs/trajgen/arm_only.yaml`. Tests: `tests/test_traj_gen.py`.
 
 ## Run
 
-From the repository root in the existing `shotputter` environment (see the main README for installation):
+From the repository root, in the `shotputter` environment:
 
 ```sh
-python -m unittest discover -s tests -p test_trajgen.py -v
-python -m src.trajgen --preflight-only --out docs/runs/e0_preflight
-python -m src.trajgen --out docs/runs/experiments/110mm/e0_arm_only
+python -m src.traj_gen                                    # 15, 35 and 55 deg, ~12 s in all
+python -m src.traj_gen --angle 35 --out docs/runs/e0_35   # one angle
+python -m src.traj_gen --preflight-only --out docs/runs/e0_check
+python -m src.traj_gen --pictures --out docs/runs/e0_pictures
+mjpython -m src.traj_gen --view docs/runs/e0_arm_only/angle_35deg
+python -m unittest tests.test_traj_gen
 ```
 
-The first command checks the analytic timing and the actual MuJoCo fixture (the latter is skipped only if MuJoCo is missing). The second runs initial grasp settling and the three-angle kinematic preflight, but does not throw. The third repeats the deterministic initialization, generates three references and executes them. All commands run on CPU; no GPU, new dependencies, IPOPT trajectory solve, or E1/E2 experiment config is needed. The default keyframe uses the existing static stance solve during initialization (and therefore the environment's `cyipopt`), not a trajectory optimization.
+`--out` must be a new folder. The default is `output_dir` in the YAML. To try a variant, write a
+YAML that begins `extends: arm_only.yaml` and states only what differs. It can also add a new
+angle under `angles:`, giving all seven of that angle's keys. Every run writes the settings it
+used to `config.yaml`, and passing that file to `--config` repeats the run bit for bit. Runs are
+deterministic, on CPU, with no IPOPT solve. The exit code is 2 when a throw is invalid.
 
-For a quick start from an existing validated 4 kg run, optionally bypass the static stance solve. The code reads **only** its initial pose and cradle center, never its motion, optimized torques, release velocity or landing:
+## Method
 
-```sh
-python -m src.trajgen \
-  --start-run docs/runs/experiments/110mm/e1_cap_100/start_01 \
-  --out docs/runs/e0_from_archived_start
-```
+For each commanded launch elevation (the sector is along +x):
 
-The above run directory is present in the project archive used to develop E0. Substitute another matching 4 kg / 110 mm run if needed. For the primary report experiment, prefer the default keyframe initialization to avoid conditioning the comparison on a whole-body solution. Always use the same initialization across all three angles in a campaign.
+1. **Grasp.** The keyframe `configs/waypoints/arm_only_start.json` is upright, faces +x and
+   cradles the shot by the right shoulder. It is held still for `settle_s` = 0.6 s with the
+   fixture on. That physical state (positions, velocities and contacts) starts every angle.
+2. **Path.** The cradle centre (the shot's centre in the hand) follows a path coordinate s:
+   - From 0 to `stroke_m` = 0.54 m the path ends at the release point, where it leaves along the
+     launch direction d.
+   - After release the path runs on for `follow_through_m`. Meanwhile the hand gives back 75 % of
+     that distance along d, drops 4.5 cm and moves 1 cm to the robot's right, so it gets out of
+     the shot's way.
+   - The palm's support axis tilts forward along the stroke (`palm_tilt_deg`, a pulse and an
+     optional terminal tilt). The twist about that axis is free.
+   - Position, tangent and curvature are continuous at every join.
+3. **IK.** Bounded damped least squares, solved every 2.5 mm of path and seeded by the previous
+   solution, gives the arm joints. A C2 cubic B-spline q(s) with knots every 12 mm is fitted
+   through them.
+4. **Timing.** A linear program in ξ(s) = ṡ² (a cubic B-spline) maximizes the release speed. Its
+   limits:
+   - 98 % of each joint's URDF speed;
+   - a path speed of 1.3 m/s over the first 35 % of the stroke, opening to 3.5 m/s by 70 %;
+   - |s̈| at most `max_delivery_accel_m_s2` (8 m/s², 6 m/s² at 35°);
+   - |ds̈/ds| at most 250 s⁻²;
+   - ξ(0) = 0 and s̈ = 0 at release.
 
-For pictures, add `--pictures` to a fresh execution. This calls the repository's existing `playback.save_pictures` renderer and saves a filmstrip and GIF for each rollout. Offscreen GL must be available (e.g. `MUJOCO_GL=osmesa` on a suitable Linux CPU environment); rendering errors are saved separately and do not invalidate the physics. On macOS use the existing working MuJoCo rendering setup.
+   The follow-through brakes the release speed v to rest with the cubic law
+   v (1 − 3w² + 2w³) over 2 `follow_through_m` / v.
+5. **Preflight.** The spline is checked on its knots and midpoints, and the joint speeds at every
+   0.5 ms physics step:
+   - each joint stays within its limits, kept 0.001 rad inside them;
+   - the IK error stays within 2 mm and 3°;
+   - no collision gap of the stance model closes below 1 mm;
+   - no joint exceeds its URDF speed.
 
-## Protocol and defaults
+   If any angle fails, nothing is thrown.
+6. **Throw.** Each arm motor gets M q̈_ref + bias − passive at the actual state, plus PD at twice
+   the playback gains. Until the planned release it also gets the shot's weight and inertia,
+   J^T m (a_ref − g) at the cradle centre. This shot term exists only in the motor command; no
+   force acts on the free shot. `WholeBodyShotPutController.apply_torques` clips each command to
+   its motor limit and steps the contact physics. The fingers start opening 60 ms before the
+   planned release and take 60 ms. Once the shot has left, the thumb moves clear over 60 ms.
+   The release is the moment the shot physically separates from the hand.
 
-The independent variable is the **prescribed delivery angle** in the world x-z plane (15°, 35°, 55°). The arena's sector is along +x. The right shoulder, elbow and wrist (7 motors) are active, and the 12 right fingers close/open under their existing joint controller. A world weld holds the floating pelvis; scalar equality constraints hold the 12 legs, torso, left arm and left fingers (32 joints). Their motor commands are zero. The solver-enforced fixture is checked for drift on every accepted physics step; the shot has no fixture constraint. No `qpos` or `qvel` overwrite occurs during the throw. The initial grasp is settled once and the same physical snapshot is restored before every angle.
+## The per-angle path shapes
 
-For each angle, the nominal wrist-carried shot center is generated as a straight line of common length `L` with the initial wrist orientation held constant. Sequential bounded damped least-squares IK computes joint positions, and a cubic spline over arc length produces smooth joint references. The time law is `s(u) = 2u^3-u^4`, where `u=t/T`, so the nominal release speed is `2L/T`, not zero. A C2 braking extension follows along the same line; total stroke length is `L(1+B/T)` for delivery duration `T` and brake duration `B`.
+The shared settings above are common to all angles. Each angle's **delivery shape** is set on its
+own in `angles:` and was tuned for that angle alone. It is the best valid result of a sequence of
+single-angle sweeps (December 2026: release geometry, terminal line, release schedule, then
+follow-through). In the last sweep (32 trials, 17 valid), the existing shape was best at 15° and
+35°, and a terminal palm tilt of 0° was best at 55°. The shapes are therefore not one common
+law, and the paper should say so.
 
-Default `T=0.30 s`, `B=0.12 s`. The preflight considers `L = 0.24, 0.20, 0.16, 0.12 m` in descending order and uses the longest one passing the same position, wrist orientation, joint-range, collision and reference-speed checks at every angle (including braking). This is a geometry/speed screen, not tuning based on realized distance. If none pass, no throws are run. The reference path is only a nominal cradle center; the physical shot may slip, leave late, or fail to separate.
+| Angle | Release point from start (fwd, up) | Shape | Palm tilt | Pulse | Terminal tilt | Max s̈ |
+|---|---|---|---|---|---|---|
+| 15° | 0.50, 0.18 m | Hermite curve | 10° | 12° | none | 8 m/s² |
+| 35° | 0.48, 0.24 m | Hermite, last 30 % straight | 10° | 8° | none | 6 m/s² |
+| 55° | free (stroke along d) | curved entry, 25° drop | 5° | none | 0° | 8 m/s² |
 
-Control uses the robot mass matrix, bias and passive terms at the realized configuration, nominal payload acceleration/gravity compensation mapped through the wrist-point Jacobian, and existing joint PD gains. The nominal payload force is used only to calculate motor commands; no external force is applied to the shot. The existing `apply_torques` saturates commands and executes contact-checked physics at the model timestep (0.5 ms, adaptive substeps if required). Fingers start opening 5 ms before the nominal endpoint and open over 60 ms (from the base playback config). The actual shot release is determined by the same hand-separation detection as E1/E2. A release may occur during braking. The E0 timing window is deliberately distinct (±80 ms vs E1/E2's ±25 ms); the actual timing error is reported for every separation.
+## Results (`docs/runs/e0_arm_only`)
 
-Settings are in `configs/trajgen/arm_only.yaml`. CLI overrides apply equally to all angles:
+All three throws are valid. Each separates within 5 ms of the planned release, with no recontact
+and no floor contact before release.
 
-```sh
-python -m src.trajgen --angles 15 35 55 --delivery-s 0.40 --out docs/runs/e0_slower
-python -m src.trajgen --stroke-m 0.16 --preflight-only --out docs/runs/e0_short_check
-```
+| Angle | Past the rim | Release speed (plan) | Elevation | Height | Delivery | Effort |
+|---|---|---|---|---|---|---|
+| 15° | **1.712 m** | 2.48 m/s (2.41) | 10.9° | 1.67 m | 0.494 s | 0.88 s |
+| 35° | **1.681 m** | 2.39 m/s (2.30) | 26.6° | 1.72 m | 0.510 s | 1.01 s |
+| 55° | **1.428 m** | 2.34 m/s (2.39) | 43.6° | 1.84 m | 0.499 s | 1.02 s |
 
-Do not tune individual angles independently or silently discard failed shots. A change of delivery time or shared stroke is a **new campaign**, not another attempt at the same setting. Use a new output directory for each campaign; the runner rejects nonempty directories. No expensive optimizer restarts are involved.
+The release elevation falls 4–11° short of the command because the shot rolls off the opening
+palm. The release speed is capped by the URDF speed of the shoulder: roll at 15° and 35°, pitch at
+55°, at 98 % of its limit. The motors also bind:
+- In the second half of the delivery, the shoulder and elbow commands reach 1.2–2.2× their limits
+  and are clipped for 30–110 ms, while tracking stays within 0.03 rad.
+- The brake asks for 5–10× the limits, and tracking there drops to 0.14–0.17 rad.
+
+The landing is measured where the playback measures it: the shot centre within
+`judging.landing_height_m` of resting height, with floor contact required. It is reported as the
+radial distance past the circle's rim. A ballistic prediction from the release state is reported
+alongside and agrees within 1 mm. `effort_arm_s` is Σ dt Σᵢ (τᵢ / τ_max,i)² over the seven arm
+motors' actual torques from the start to the end of the follow-through. It is in seconds, and is
+not comparable to E2's whole-body planned effort.
+
+A throw is **valid** only if all of these hold:
+- the shot separates by the commanded opening within ±80 ms of the planned release;
+- it leaves forward and upward;
+- the robot does not touch the floor before release or the shot after it;
+- the landing is measured;
+- the motion window completes;
+- the fixture drifts by at most 4 mm, 1° and 0.025 rad;
+- the arm stays within 1 % of its URDF speeds.
+
+An invalid throw stays in `e0.csv` with its reasons, and appears as an x in the plots.
 
 ## Outputs
 
 | File | Content |
 |---|---|
-| `e0_config.yaml`, `base_config.yaml` | Resolved experiment and model/keyframe/playback settings |
-| `initial_state.npz` | Common settled qpos, qvel, motor commands, cradle center and fixture references |
-| `preflight.json` | All tested common lengths, angle-specific failures, accepted-path diagnostics |
-| `status.json` | Initialization, preflight or execution status; failures are explicit |
-| `angle_15deg/reference.npz` (etc.) | Nominal arm q, dq, ddq, time, path direction, cradle point |
-| `angle_15deg/metrics.json` | Physical release, landing, prediction, normalized effort, peak torques, saturation, tracking, fixture drift, validation |
-| `angle_15deg/trace.csv` | Per-step shot position/velocity, reference and actual arm states, requested and actual motor torques, contact and release flags |
-| `angle_15deg/rollout.npz` | Physics qpos frames and timestamps for rendering |
-| `e0.csv`, `summary.json` | All three settings, including invalid outcomes, convenient for paper figures |
-| `e0_results.pdf/png`, `e0_torques.pdf/png` | Four-panel result figure and per-joint normalized torque traces |
-| `angle_15deg/filmstrip.png`, `throw.gif` | Optional rendered physics |
+| `config.yaml`, `base_config.yaml` | The settings used and the optimization.yaml they ran with |
+| `preflight.json` | Per angle: delivery time, planned release speed and point, IK error, clearance, speed ratios |
+| `status.json` | settling / preflight_complete / complete / failed (with the error) |
+| `e0.csv` | One row per angle: validity, distance, release, effort, saturation, tracking |
+| `e0_results.png/pdf`, `e0_torques.png/pdf` | Distance, speed, elevation and effort per angle; each arm motor's torque over its limit |
+| `angle_XXdeg/reference.npz` | The plan at every physics step: t, q, dq, ddq, cradle position and velocity, support tilt |
+| `angle_XXdeg/metrics.json` | Release, landing, ballistic prediction, effort, peak torque, saturation, tracking, fixture drift, validity |
+| `angle_XXdeg/trace.csv` | Every physics step: shot state, arm q, dq, reference q, actual and requested torque, contact, slip, finger opening |
+| `angle_XXdeg/rollout.npz` | qpos frames for `--view` and `--pictures` |
+| `angle_XXdeg/filmstrip.png`, `throw.gif` | With `--pictures` |
 
-The measured landing uses E1/E2's shot-center height threshold and radial distance past the circle rim, with actual floor contact additionally required. Horizontal flight range is saved separately; a negative past-rim distance means it landed inside the circle. Sector membership is reported but is not E0's validity criterion, because the fixture is not a sporting technique. A ballistic prediction is never substituted for an unmeasured landing.
+## History
 
-`effort_arm_s` is `sum dt * sum_i (tau_i / tau_URDF,i)^2` over the fixed delivery+braking window for the **seven arm motors**, with an additional value through actual release. It uses generalized actuator forces from physics, not requested commands, and excludes the artificial fixture, fingers, settling and stationary flight. The units are seconds, not joules. The normalization matches E2, but this reduced set of motors, motion window and executed (rather than optimized) torque measure mean the raw effort is not directly comparable to E2's full-body plan effort. Any interrupted motion is marked incomplete. The actual reference-tracking speed ratio uses the URDF speed limits, not a newly invented velocity actuator.
-
-A valid E0 run requires physical commanded separation within the E0 timing window, measured landing, no prior floor hit or subsequent robot contact, no rejected physics step, acceptable fixture drift and actual arm speed within 1% of the URDF limits during motion. An invalid run remains in `e0.csv` and uses an `x` in the figures. Exit code 2 means the campaign completed but one or more throws were invalid; an exception is an initialization/preflight/runtime failure. Inspect `status.json` and the relevant per-angle trace before tuning anything.
-
-The fixture and rollout need a real MuJoCo execution to validate. The three default angles are a proposed experimental grid, not observed release angles or an established optimum.
+E0 was developed as the package `src/trajgen/` (22 files with sweep drivers, about 4,500
+lines). It was merged into `src/traj_gen.py` on 2026-12-13, keeping only the code paths the
+three winners use. The merged code reproduces the winners bit for bit: plan arrays, physics
+rollout, metrics and trace. The last two sweeps (`e0_followthrough_pilot`, 13 trials, and
+`e0_followthrough_campaign`, 32 trials) are in `archive/`. Each trial folder holds its resolved
+config, which was written for the old package's keys.

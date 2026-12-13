@@ -1,0 +1,47 @@
+{
+  "extends": "../base.json",
+  "description": "E0 only: upright, forward-facing fixed-base delivery stance. Both legs have the same slight knee flexion; the left arm rests beside the body. The right arm is a kinematic seed for the tilted palm-up cradle near the right shoulder. No whole-body balance solve: E0 supports the base and non-throwing joints with equality constraints before stepping physics.",
+  "start_pose": {
+    "planted_foot": "right",
+    "planted_foot_xy_m": [0.60, -0.163],
+    "planted_foot_heading_deg": 0.0,
+    "other_foot": "free",
+    "holding_shot": true
+  },
+  "balance_solve": {"on": false},
+  "waypoints": [
+    {
+      "name": "arm_only_delivery_start",
+      "hold_duration_s": 1.0,
+      "posture": {
+        "left_hip_yaw_joint": 0.0,
+        "left_hip_pitch_joint": -0.12,
+        "left_hip_roll_joint": 0.0,
+        "left_knee_joint": 0.24,
+        "left_ankle_pitch_joint": -0.12,
+        "left_ankle_roll_joint": 0.0,
+        "right_hip_yaw_joint": 0.0,
+        "right_hip_pitch_joint": -0.12,
+        "right_hip_roll_joint": 0.0,
+        "right_knee_joint": 0.24,
+        "right_ankle_pitch_joint": -0.12,
+        "right_ankle_roll_joint": 0.0,
+        "torso_joint": 0.0,
+        "left_shoulder_pitch_joint": 0.0,
+        "left_shoulder_roll_joint": 0.25,
+        "left_shoulder_yaw_joint": 0.0,
+        "left_elbow_joint": 1.45,
+        "left_wrist_roll_joint": 0.0,
+        "left_wrist_pitch_joint": 0.0,
+        "left_wrist_yaw_joint": 0.0,
+        "right_shoulder_pitch_joint": 0.254277,
+        "right_shoulder_roll_joint": -0.980328,
+        "right_shoulder_yaw_joint": -0.852285,
+        "right_elbow_joint": -0.820531,
+        "right_wrist_roll_joint": -2.446824,
+        "right_wrist_pitch_joint": 0.377029,
+        "right_wrist_yaw_joint": -1.200056
+      }
+    }
+  ]
+}
