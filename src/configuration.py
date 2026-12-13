@@ -367,3 +367,16 @@ def contact_feasibility_ok(config, summary):
         return True
     report = summary.get("contact_feasibility")
     return isinstance(report, dict) and report.get("valid") is True
+
+
+def candidate_settings(config):
+    """Portfolio size and dimensionless minimum motion separation; old configs replay one plan."""
+    selection = config.get("selection", {})
+    count = selection.get("candidate_count", 1)
+    separation = selection.get("candidate_min_separation", 0.25)
+    if type(count) is not int or not 1 <= count <= 20:
+        raise ValueError("selection.candidate_count must be an integer in [1, 20]")
+    if (type(separation) not in (int, float) or not math.isfinite(separation)
+            or separation <= 0):
+        raise ValueError("selection.candidate_min_separation must be finite and positive")
+    return count, float(separation)

@@ -300,6 +300,8 @@ initial_guess:
   touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
 
 selection:
+  candidate_count: 6             # include the original nominal winner; 1 disables the portfolio
+  candidate_min_separation: 0.25 # RMS motion/torque separation (see _candidate_signature)
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
                                    # is below this (original units); scaled contact rows also
                                    # must pass the stricter solver.ipopt.constr_viol_tol test

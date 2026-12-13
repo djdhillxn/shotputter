@@ -34,6 +34,7 @@ import argparse
 import csv
 import json
 import math
+import shutil
 from pathlib import Path
 import sys
 
@@ -97,6 +98,12 @@ def physics_problem(m, target=None, tolerance=TARGET_PHYSICS_TOLERANCE_M):
     landing = m.get("landing")
     if landing is None or not landing["measured"]:
         return "shot did not land"
+    if (not isinstance(landing.get("sector_angle_deg"), (int, float))
+            or not math.isfinite(landing["sector_angle_deg"])):
+        return "invalid landing measurement"
+    if target is None and (not isinstance(landing.get("distance_past_rim_m"), (int, float))
+                           or not math.isfinite(landing["distance_past_rim_m"])):
+        return "invalid landing measurement"
     if m["fell"]:
         return "fell"
     if not m["stood"]:
@@ -138,11 +145,109 @@ def start_row(folder):
         row.update(fell=int(m["fell"]), stood=int(m["stood"]) if "stood" in m else None,
                    feet_radius_m=m["feet_max_radius_m"])
     problem = physics_problem(m, target, objective.get("target_physics_tolerance_m", TARGET_PHYSICS_TOLERANCE_M))
+    if not all(math.isfinite(row[key]) for key in ("D_plan", "E")):
+        plan_ok = False
     if target is not None and not within_target(row["D_plan"], target, objective["target_tolerance_m"]):
         plan_ok = False
         problem = "missed target in plan"
     return row, plan_ok, problem, s["objective"]["total"]
 
+
+
+# Keep the ordinary start directory as the public interface for the notebook, plots, and
+# --view. The original nominal plan and every alternative stay in the candidate bank.
+PLAN_FILES = ("plan.npz", "summary.json", "config.yaml", "cradle.json")
+REPLAY_FILES = ("metrics.json", "rollout.npz")
+
+
+def replay_start(folder, config=None, *, play_fn=None):
+    """Replay a start's portfolio and promote the best valid physical throw.
+
+    The same start_row gate used for publication decides validity. E1 ranks measured
+    distance, E2 ranks planned effort. Candidate_00 is the old nominal winner, and
+    remains the diagnostic choice if nothing passes (provided it replayed). All
+    alternatives and outcomes are retained. No figures are rendered during screening.
+    Legacy single-plan runs still work. A new call replays all candidates; never reuse
+    stale metrics from a different controller configuration.
+    """
+    if play_fn is None:
+        from src.playback import play as play_fn
+    folder = Path(folder)
+    bank = folder / "candidates"
+    if not bank.exists():
+        return play_fn(folder, config=config, pictures=False)
+    manifest = json.loads((bank / "manifest.json").read_text())
+    entries = manifest["candidates"]
+    ids = [entry["id"] for entry in entries]
+    if not ids or ids != [f"candidate_{i:02d}" for i in range(len(ids))]:
+        raise ValueError(f"Invalid candidate manifest in {bank}")
+    root_config = load_yaml(folder / "config.yaml")
+    if config is None:
+        # All candidates must use the same playback settings, including on a repeat
+        # after a previous replay with an override.
+        config = root_config.get("playback")
+    objective = load_yaml(bank / ids[0] / "config.yaml").get("objective", {})
+    farthest = objective.get("kind") != "target_distance"
+    report_path = folder / "candidate_selection.json"
+    report_path.unlink(missing_ok=True)
+    # Invalidate the public replay before a new selection. If every replay raises or
+    # the process is interrupted, a previous winner must not masquerade as this run.
+    for filename in REPLAY_FILES:
+        (folder / filename).unlink(missing_ok=True)
+    outcomes, replayed, valid = [], [], []
+    for entry in entries:
+        candidate = bank / entry["id"]
+        outcome = dict(entry, valid=False)
+        outcomes.append(outcome)
+        for filename in REPLAY_FILES:
+            (candidate / filename).unlink(missing_ok=True)
+        # Report the same numerical gate even if the simulator raises an exception.
+        try:
+            row, ok, _, _ = start_row(candidate)
+            outcome.update(plan_ok=bool(ok), D_plan=row["D_plan"], E=row["E"])
+            play_fn(candidate, config=config, pictures=False)
+            if not all((candidate / name).is_file() for name in REPLAY_FILES):
+                raise RuntimeError("playback did not save both replay artifacts")
+            row, ok, problem, _ = start_row(candidate)
+            eligible = bool(ok and problem is None and math.isfinite(row["E"])
+                            and row.get("D_phys") is not None and math.isfinite(row["D_phys"]))
+            outcome.update(plan_ok=bool(ok), physics_problem=problem, valid=eligible,
+                           D_phys=row.get("D_phys"), stood=row.get("stood"), fell=row.get("fell"))
+            if ok and problem is None and not eligible:
+                outcome["physics_problem"] = "non-finite selection metric"
+            replayed.append((candidate, row))
+            if eligible:
+                valid.append((candidate, row))
+        except Exception as exc:
+            for filename in REPLAY_FILES:
+                (candidate / filename).unlink(missing_ok=True)
+            outcome.update(physics_problem=f"replay error: {exc}", replay_error=str(exc))
+        print(f"{entry['id']}: valid={outcome['valid']} | D_phys={outcome.get('D_phys')} | "
+              f"E={outcome.get('E')} | {outcome.get('physics_problem') or 'passed'}", flush=True)
+    if valid:
+        selected = max(valid, key=lambda item: item[1]["D_phys"] if farthest else -item[1]["E"])[0]
+    else:
+        selected = replayed[0][0] if replayed else None
+    report = {"requested": manifest["requested"], "retained": len(entries), "replayed": len(replayed),
+              "valid_candidates": len(valid), "nominal_valid": outcomes[0]["valid"],
+              "selected": selected.name if selected is not None else None,
+              "valid": bool(valid), "candidates": outcomes}
+    if selected is not None:
+        for filename in PLAN_FILES + ("rollout.npz", "metrics.json"):
+            target = folder / filename
+            tmp = target.with_name(target.name + ".tmp")
+            shutil.copy2(selected / filename, tmp)
+            tmp.replace(target)
+        # These images, if present, describe a prior plan; --play can regenerate them.
+        for filename in ("filmstrip.png", "plan_filmstrip.png", "throw.gif"):
+            (folder / filename).unlink(missing_ok=True)
+    tmp = report_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(report, indent=2))
+    tmp.replace(report_path)
+    if selected is None:
+        raise RuntimeError(f"No candidate completed replay; see {report_path}")
+    print(f"Selected {selected.name}: {len(valid)}/{len(entries)} valid candidates", flush=True)
+    return json.loads((folder / "metrics.json").read_text())
 
 def pick(run, farthest=True):
     """The start to report for a run folder (None before it is solved), with starts, valid and note.

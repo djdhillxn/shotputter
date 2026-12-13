@@ -68,6 +68,86 @@ class ContactScalingTests(unittest.TestCase):
                 T.check_config(config)
 
 
+
+class CandidatePortfolioTests(unittest.TestCase):
+    def test_candidate_settings(self):
+        cfg = T.default_config()
+        self.assertEqual(T.candidate_settings(cfg), (6, 0.25))
+        self.assertEqual(T.candidate_settings({}), (1, 0.25))
+        for count in (0, 21, True, 2.5, "6"):
+            with self.assertRaises(ValueError):
+                T.candidate_settings({"selection": {"candidate_count": count}})
+        for sep in (0, -1, True, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                T.candidate_settings({"selection": {"candidate_min_separation": sep}})
+
+    def test_candidate_portfolio_preserves_nominal_and_filters_alternatives(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        # z[0] is a motion coordinate; z[1] represents an independent feasibility flag.
+        def unpack(z):
+            X = np.zeros((3, 33))
+            X[:, 0] = z[0]
+            return X, np.full((2, 27), 0.1), None, None, np.ones(3)
+        p = SimpleNamespace(cfg=T.default_config(), unpack=unpack, r=1,
+                            tau_frac=np.ones(27), capture_knots=[],
+                            worst_violation=lambda z: z[1])
+        nominal = np.array([0., 0.])
+        data = [(100., 1, np.array([0.02, 0.1])),        # infeasible
+                (99., 2, np.array([0.03, 0.])),          # untrusted
+                (98., 3, np.array([0.0001, 0.])),        # near nominal
+                (97., 4, np.array([0.04, 0.])),          # best distinct feasible
+                (97., 4, np.array([0.04, 0.])),          # duplicate archive entry
+                (96., 5, np.array([0.0401, 0.])),        # near selected
+                (95., 6, np.array([0.08, 0.])),
+                (94., 7, np.array([0.12, 0.])),
+                (93., 8, np.array([0.16, 0.]))]
+        def timing(p, z):
+            return {}, {"trusted": z[0] != 0.03, "dynamics_error": {"follow": abs(z[0] - 0.12)}}
+        with patch.object(T, "timing", timing):
+            result = T._candidate_portfolio(p, nominal, data, 4, 0.25)
+            self.assertEqual([r[1] for r in result[:2]], [4, 7])
+            self.assertEqual(len(result), 3)
+            self.assertNotIn(result[-1][1], (1, 2, 3, 4, 5, 7))
+            self.assertEqual(T._candidate_portfolio(p, nominal, data, 1, 0.25), [])
+        np.testing.assert_array_equal(nominal, [0., 0.])
+
+    def test_candidate_archive_only_keeps_final_round_feasible_iterates(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        cfg = T.default_config()
+        rounds = [dict(r, max_iter=100) for r in cfg["rounds"][:2]]
+        scripts = [[(0, 0, 100., 0.)], [(0, 0, 1., 0.), (1, 1, 200., 0.),
+                   (0, 2, 300., 1.), (0, 10, 2., 0.)] +
+                   [(0, i, float(i), 0.) for i in range(50, 80)]]
+        p = SimpleNamespace(cfg=cfg, kind="max_distance", n=1, m_rows=1,
+                            lb=np.array([-1e3]), ub=np.array([1e3]), cl=np.zeros(1), cu=np.ones(1),
+                            prior_scale=1., rate_scale=1., log=[], iterations=0,
+                            _x_dur=lambda z: (z, None), release=lambda z, _: {"distance": float(z[0])},
+                            worst_violation=lambda z: 0., set_round=lambda *a, **k: None,
+                            objective_terms=lambda z: {"distance": float(z[0]), "total": -float(z[0])})
+        class FakeNLP:
+            def __init__(self, **kwargs): self.steps = scripts.pop(0)
+            def add_option(self, *args): pass
+            def get_current_violations(self, **kwargs): return {"g_violation": np.array([self.v])}
+            def get_current_iterate(self, **kwargs): return {"x": self.x}
+            def solve(self, z, **kwargs):
+                for mode, i, x, v in self.steps:
+                    self.x, self.v = np.array([x]), v
+                    p.iterations = i
+                    p.on_iteration(mode, i, -x, v)
+                return self.x, dict(status=0, status_msg="fake", mult_g=[], mult_x_L=[], mult_x_U=[])
+        pool = []
+        with patch.dict(sys.modules, {"cyipopt": SimpleNamespace(Problem=FakeNLP)}), \
+                patch.object(T, "timing", lambda *args: ({}, {"trusted": True})):
+            z, _, history = T.solve(p, np.zeros(1), rounds=rounds, say=None, candidate_pool=pool)
+        self.assertEqual(float(z[0]), 79.)
+        self.assertEqual(history[-1]["best_iteration"], 79)
+        kept = {float(item[2][0]) for item in pool}
+        self.assertTrue({1., 2., 79.} <= kept)  # early points survive the top-20 heap
+        self.assertTrue({100., 200., 300.}.isdisjoint(kept))
+
 class ThrowOptimizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

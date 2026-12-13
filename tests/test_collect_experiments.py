@@ -1,9 +1,10 @@
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
 
-from docs.collect_experiments import physics_problem, pick, start_row
+from docs.collect_experiments import physics_problem, pick, start_row, replay_start
 
 
 def metrics(reason="commanded_release", actual=1.005, distance=4.0, carry_n=0.0, after_n=0.0):
@@ -37,6 +38,127 @@ def run_folder(folder, starts):
 
 
 class ExperimentCollectorTests(unittest.TestCase):
+    def _portfolio(self, folder, target=None):
+        run = run_folder(folder, [(4.0, -4.0, metrics()), (4.0, -4.0, metrics()), (4.0, -4.0, metrics())])
+        start = run / "start_00"
+        bank = start / "candidates"
+        bank.mkdir()
+        for i, effort in enumerate((1., 2., 0.5)):
+            original = run / f"start_{i:02d}"
+            cand = bank / f"candidate_{i:02d}"
+            cand.mkdir()
+            for name in ("summary.json", "config.yaml"):
+                shutil.copy2(original / name, cand / name)
+            (cand / "plan.npz").write_bytes(bytes([i]))
+            (cand / "cradle.json").write_text(str(i))
+            summary = json.loads((cand / "summary.json").read_text())
+            summary["torque_integral_s"] = effort
+            (cand / "summary.json").write_text(json.dumps(summary))
+            if target is not None:
+                with (cand / "config.yaml").open("a") as f:
+                    f.write("objective: {kind: target_distance, target_distance_m: 4.0, "
+                            "target_tolerance_m: 0.01, target_physics_tolerance_m: 0.20}\n")
+        (bank / "manifest.json").write_text(json.dumps({"requested": 6, "candidates": [
+            {"id": f"candidate_{i:02d}", "iteration": i, "reason": "test"} for i in range(3)]}))
+        return start
+
+    def test_portfolio_replays_all_and_promotes_valid_physical_winner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)
+            seen = []
+            def play(candidate, config=None, pictures=True):
+                self.assertFalse(pictures)
+                i = int(candidate.name[-2:]); seen.append(i)
+                m = metrics(distance=(4.7, 4.5, 4.2)[i])
+                if i == 0: m.update(fell=True, stood=False)
+                (candidate / "metrics.json").write_text(json.dumps(m))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            self.assertEqual(seen, [0, 1, 2])
+            self.assertEqual(start_row(start)[0]["D_phys"], 4.5)
+            self.assertEqual((start / "plan.npz").read_bytes(), b"\x01")
+            self.assertEqual((start / "rollout.npz").read_bytes(), b"\x01")
+            self.assertEqual((start / "candidates/candidate_00/plan.npz").read_bytes(), b"\x00")
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
+                             ("candidate_01", 2, False))
+
+    def test_portfolio_target_effort_and_physics_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder, target=4.0)
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                m = metrics(distance=(4.0, 4.1, 4.3)[i])
+                (candidate / "metrics.json").write_text(json.dumps(m))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual(report["selected"], "candidate_00")  # cheapest candidate missed target
+            self.assertEqual(report["valid_candidates"], 2)
+            self.assertEqual(report["candidates"][2]["physics_problem"], "missed target in physics")
+
+    def test_portfolio_preserves_diagnostic_and_rejects_stale_replays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                if i == 1: raise RuntimeError("simulator error")
+                (candidate / "metrics.json").write_text(json.dumps(dict(metrics(), fell=True, stood=False)))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            stale = start / "candidates/candidate_01/metrics.json"
+            stale.write_text(json.dumps(metrics(distance=99.0)))
+            replay_start(start, play_fn=play)
+            self.assertFalse(stale.exists())
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual((report["selected"], report["valid_candidates"], report["replayed"]),
+                             ("candidate_00", 0, 2))
+            self.assertEqual(start_row(start)[2], "fell")
+            self.assertIn("simulator error", report["candidates"][1]["replay_error"])
+            def failed(*args, **kwargs): raise RuntimeError("all failed")
+            with self.assertRaisesRegex(RuntimeError, "No candidate completed replay"):
+                replay_start(start, play_fn=failed)
+            self.assertIsNone(json.loads((start / "candidate_selection.json").read_text())["selected"])
+            self.assertFalse((start / "metrics.json").exists())
+            self.assertEqual(start_row(start)[2], "not replayed")
+
+    def test_portfolio_uses_lowest_effort_among_valid_target_candidates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder, target=4.0)
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.1, 4.15, 3.95)[i])))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
+                             ("candidate_02", 3, True))
+            self.assertEqual(start_row(start)[0]["E"], 0.5)
+
+    def test_portfolio_never_promotes_contact_invalid_alternative(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)
+            bad = start / "candidates/candidate_02"
+            with (bad / "config.yaml").open("a") as f:
+                f.write("solver: {contact_scaling: {slip: 1.0e5}}\n")
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.0, 4.5, 5.0)[i])))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual(report["selected"], "candidate_01")
+            self.assertFalse(report["candidates"][2]["plan_ok"])
+
+    def test_portfolio_legacy_run_replays_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = run_folder(folder, [(4.0, -4.0, metrics())]) / "start_00"
+            calls = []
+            def play(candidate, config=None, pictures=True):
+                calls.append((candidate, pictures))
+                return metrics()
+            self.assertEqual(replay_start(start, play_fn=play), metrics())
+            self.assertEqual(calls, [(start, False)])
+
     def test_scaled_contact_gate_requires_valid_report(self):
         with tempfile.TemporaryDirectory() as folder:
             run = run_folder(folder, [(4.0, -4.0, metrics()), (3.9, -3.9, metrics(distance=3.9))])

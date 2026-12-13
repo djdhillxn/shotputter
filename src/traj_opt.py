@@ -78,6 +78,7 @@ measured cradle). The physics playback and the pose-file export of a run are in 
 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
     python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
+    python -m src.traj_opt --play-candidates RUN_DIR       # replay portfolio, promote valid winner
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
     python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/waypoints/MY_POSE.json
@@ -88,6 +89,7 @@ import heapq
 import json
 import math
 import os
+import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -97,7 +99,8 @@ import numpy as np
 from scipy.optimize import lsq_linear
 from scipy.spatial import ConvexHull, QhullError
 
-from .configuration import contact_feasibility_ok, contact_scales, dump_yaml, load_optimization, load_yaml, repo_path
+from .configuration import (candidate_settings, contact_feasibility_ok, contact_scales, dump_yaml,
+                            load_optimization, load_yaml, repo_path)
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .shot import SHOT_DIAMETER_M, SHOT_RULES, ballistic_flight
@@ -134,6 +137,7 @@ def default_config():
 def check_config(config):
     """Reject a config this version of the optimizer cannot solve as written."""
     contact_scales(config)
+    candidate_settings(config)
     knots = [kf.get("knot") for kf in config["keyframes"]]
     order = [KEYFRAME_KNOTS.index(k) for k in knots if k in KEYFRAME_KNOTS]
     if (len([k for k in knots if k != "end"]) < 2 or knots[0] != "start" or len(order) != len(knots)
@@ -1744,7 +1748,7 @@ def _fit_capture(problem, z):
 
 
 # ---------------------------------------------------------------------------------- solving
-def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
+def solve(problem, z0, rounds=None, log_file=None, say=print, step=None, candidate_pool=None):
     """Continuation over the settings' rounds; each round warm-starts IPOPT from the last.
     say(text) reports the start and end of each round (None: nothing). step(round, iteration,
     distance, objective, infeasibility), if given, is called at every IPOPT iteration with the
@@ -1757,7 +1761,9 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
     not count) and its final point, the one that throws farthest (objective.kind max_distance; for target_distance, the least torque effort), preferring
     one the between-knots check trusts. Each round's history says which iteration it returned
     (best_iteration), why (chosen) and the dual infeasibility IPOPT ended it with
-    (final_dual_infeasibility)."""
+    (final_dual_infeasibility). If candidate_pool is supplied, also return (via that list) the
+    final round's top-scoring and temporally spread feasible iterates for later screening; the
+    normal three return values and nominal selection are unchanged."""
     import cyipopt
     rounds = rounds or problem.cfg["rounds"]
     options = problem.cfg["solver"]
@@ -1784,6 +1790,10 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
             for key, value in options["warm_start"].items():
                 nlp.add_option(key, value)
         kept = []                                    # the last round's KEEP_BEST best feasible iterates
+        # One best iterate per time bucket, independent of the top-score heap. Bounded by
+        # roughly 48 vectors even if the user raises the iteration limit.
+        spread = {}
+        bucket_size = max(1, math.ceil((int(rnd["max_iter"]) + 1) / 48))
 
         def watch(alg_mod, iteration, objective, infeasibility, nlp=nlp, number=i + 1, kept=kept, last=last):
             x = None
@@ -1792,9 +1802,16 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
                             if key in ("g_violation", "x_L_violation", "x_U_violation"))
                 if worst <= feasible:
                     x = np.array(nlp.get_current_iterate(scaled=False)["x"], dtype=float)
-                    heapq.heappush(kept, (score(x), iteration, x.copy()))       # a min-heap: drop the worst
-                    if len(kept) > KEEP_BEST:
-                        heapq.heappop(kept)
+                    value = score(x)
+                    if np.isfinite(value) and np.all(np.isfinite(x)):
+                        item = (value, iteration, x.copy())
+                        heapq.heappush(kept, item)   # a min-heap: drop the worst
+                        if len(kept) > KEEP_BEST:
+                            heapq.heappop(kept)
+                        if candidate_pool is not None:
+                            bucket = iteration // bucket_size
+                            if bucket not in spread or item[:2] > spread[bucket][:2]:
+                                spread[bucket] = item
             if step is not None:
                 if x is None:
                     x = nlp.get_current_iterate(scaled=False)["x"]
@@ -1813,6 +1830,11 @@ def solve(problem, z0, rounds=None, log_file=None, say=print, step=None):
         iterations = problem.iterations
         returned, chosen = iterations, "final point"
         if last:
+            if candidate_pool is not None:
+                candidate_pool.extend(kept)
+                candidate_pool.extend(spread.values())
+                if problem.worst_violation(z) <= feasible:
+                    candidate_pool.append((score(z), iterations, z.copy()))
             z, returned, chosen = _pick(problem, z, iterations, kept, feasible, score)
         terms = problem.objective_terms(z)
         history.append({"round": i + 1, "status": int(info["status"]),
@@ -1846,6 +1868,81 @@ def _pick(problem, z_final, final_iteration, kept, feasible, score):
         if timing(problem, z)[1]["trusted"]:
             return z, iteration, f"{what}, trusted between knots"
     return pool[0][2], pool[0][1], f"{what}, none trusted between knots"
+
+
+def _candidate_signature(problem, z):
+    """Compare playback-relevant motion: pelvis translation (1 cm), angles (0.05 rad),
+    phase durations (50 ms) and normalized feedforward body torques (5% of nominal limits).
+    Each group is compared by RMS so long trajectories do not dominate short ones."""
+    X, T, _, _, dur = problem.unpack(z)
+    return (X[:, :3] / 0.01, X[:, 3:] / 0.05, dur / 0.05, T / 0.05)
+
+
+def _candidate_distance(a, b):
+    return max(float(np.sqrt(np.mean((x - y) ** 2))) for x, y in zip(a, b))
+
+
+def _candidate_portfolio(problem, nominal, pool, count, separation):
+    """Additional final-round candidates, never replacing the legacy nominal result here.
+
+    Independently check actual final-round constraints and variable bounds, then the existing
+    between-knots test. Choose objective, discretization error, capture margin, recovery
+    torque reserve and motion diversity in turn. The original candidate consumes one slot.
+    These are screening heuristics, not claims of physical stability.
+    """
+    if count <= 1:
+        return []
+    feasible = float(problem.cfg["solver"]["ipopt"].get("constr_viol_tol", 1e-4))
+    selected = [_candidate_signature(problem, nominal)]
+    available = []
+    seen = set()
+    for score, iteration, z in sorted(pool, key=lambda c: (-c[0], -c[1])):
+        # The heap and temporal archive can reference the same callback vector; the final
+        # point may have the same iteration number but a different vector.
+        key = z.tobytes()
+        if key in seen:
+            continue
+        seen.add(key)
+        if not np.isfinite(score) or not np.all(np.isfinite(z)):
+            continue
+        signature = _candidate_signature(problem, z)
+        if _candidate_distance(signature, selected[0]) < separation:
+            continue
+        if problem.worst_violation(z) > feasible:
+            continue
+        _, between = timing(problem, z)
+        if not between["trusted"]:
+            continue
+        error = max(between["dynamics_error"].values())
+        X, T, _, _, dur = problem.unpack(z)
+        # T is normalized by nominal motor limits. Use peak utilization of the
+        # actual available torque over follow-through, not the strike.
+        reserve = 1.0 - float(np.max(np.abs(T[problem.r:])) / motor_strength(problem.cfg))
+        capture = -math.inf
+        if problem.capture_knots:
+            KT = problem._kinematic_terms(X, False)
+            capture = min(_inside(problem.capture_point(k, KT, dur)[0],
+                                  KT[k]["S"][KT[k]["S"][:, 2] < 1e-3, :2])
+                          for k in problem.capture_knots)
+        available.append(dict(score=score, iteration=iteration, z=z, signature=signature,
+                              error=error, reserve=reserve, capture=capture))
+    result = []
+    policies = (("objective", lambda c: c["score"]),
+                ("between_knots", lambda c: -c["error"]),
+                ("capture_margin", lambda c: c["capture"]),
+                ("recovery_reserve", lambda c: c["reserve"]))
+    for i in range(count - 1):
+        for c in available:
+            c["separation"] = min(_candidate_distance(c["signature"], sig) for sig in selected)
+        available = [c for c in available if c["separation"] >= separation]
+        if not available:
+            break
+        reason, rank = policies[i] if i < len(policies) else ("diversity", lambda c: c["separation"])
+        best = max(available, key=lambda c: (rank(c), c["score"], c["iteration"]))
+        selected.append(best["signature"])
+        result.append((best["z"], int(best["iteration"]), reason))
+        available = [c for c in available if c is not best]
+    return result
 
 
 def timing(problem, z):
@@ -2071,9 +2168,32 @@ def _run_start(args):
     run_dir = Path(out_dir) / f"start_{index:02d}"
     run_dir.mkdir(parents=True, exist_ok=True)
     say(f"{durations}: initial distance {problem.objective_terms(z0)['distance']:.3f} m")
-    z, info, history = solve(problem, z0, log_file=str(run_dir / "ipopt"), say=say, step=step)
-    summary = save_solution(problem, z, run_dir, {"start": index, "start_durations_s": durations,
-                                                   "rounds": history})
+    count, separation = candidate_settings(config)
+    bank = run_dir / "candidates"
+    if bank.exists():
+        raise FileExistsError(f"{bank} already exists; use a fresh output directory for a new solve")
+    pool = [] if count > 1 else None
+    z, info, history = solve(problem, z0, log_file=str(run_dir / "ipopt"), say=say, step=step,
+                             candidate_pool=pool)
+    extra = {"start": index, "start_durations_s": durations, "rounds": history}
+    summary = save_solution(problem, z, run_dir, extra)
+    if pool is not None:
+        candidates = _candidate_portfolio(problem, z, pool, count, separation)
+        nominal = bank / "candidate_00"
+        nominal.mkdir(parents=True)
+        for filename in ("plan.npz", "summary.json", "config.yaml", "cradle.json"):
+            shutil.copy2(run_dir / filename, nominal / filename)
+        entries = [{"id": nominal.name, "iteration": history[-1]["best_iteration"], "reason": "nominal"}]
+        for j, (alternative, iteration, reason) in enumerate(candidates, 1):
+            folder = bank / f"candidate_{j:02d}"
+            alt_history = [dict(h) for h in history]
+            terms = problem.objective_terms(alternative)
+            alt_history[-1].update(best_iteration=iteration, chosen=f"portfolio: {reason}",
+                                   distance_m=round(terms["distance"], 4), objective=round(terms["total"], 5))
+            save_solution(problem, alternative, folder, dict(extra, rounds=alt_history))
+            entries.append({"id": folder.name, "iteration": iteration, "reason": reason})
+        (bank / "manifest.json").write_text(json.dumps({"requested": count, "candidates": entries}, indent=2))
+        say(f"retained {len(entries)}/{count} candidate plans for physics-aware replay")
     worst = max(summary["violations"], key=summary["violations"].get)
     phases = ", ".join(f"{name} {summary['timing'][name]['duration_s']:.3f} s ({summary['timing'][name]['set_by']})"
                        for name in SEGMENTS)
@@ -2152,7 +2272,7 @@ def optimize(out_dir, starts=None, config=None, workers=None):
             return ok, -s["torque_integral_s"]
         return ok, distance
     best = max(results, key=score)
-    (out_dir / "best.json").write_text(json.dumps({"best_start": best[0],
+    (out_dir / "best.json").write_text(json.dumps({"best_start": best[0], "selection": "nominal_before_replay",
         "best_plan_valid": bool(score(best)[0]),
         "results": {
         i: {"distance_past_rim_m": s["landing"]["distance_past_rim_m"], "release_s": s["timing"]["release_s"],
@@ -2177,6 +2297,7 @@ def main():
     solving.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
     solved =parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
+    solved.add_argument("--play-candidates", metavar="RUN_DIR", help="replay a start portfolio, select the best valid plan (no pictures)")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
     solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
     solved.add_argument("--export", metavar="RUN_DIR", help="write one knot (--knot) as a keyframe pose file (--out)")
@@ -2186,6 +2307,12 @@ def main():
                         help="export with balance_solve.on false (an in-motion snapshot)")
     solved.add_argument("--overwrite", action="store_true", help="let --export replace an existing file")
     args = parser.parse_args()
+    if args.play_candidates:
+        from docs.collect_experiments import replay_start
+        from .playback import playback_settings
+        settings = playback_settings(load_optimization(args.config), args.config) if args.config else None
+        replay_start(Path(args.play_candidates), config=settings)
+        return
     if args.play or args.view or args.list or args.export:
         from . import playback
         if args.list:
