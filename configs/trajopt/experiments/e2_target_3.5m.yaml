@@ -1,5 +1,6 @@
 # E2, target distance at least effort: land 3.5 m past the rim (within target_tolerance_m, 0.01 m)
-# with the least effort E = sum_k dt_k |tau_k / tau_max|^2, at the nominal caps (100 %).
+# with regularized effort (E plus weak rate costs), at the nominal caps (100 %).
+# Report and physically rank by E = sum_k dt_k |tau_k / tau_max|^2.
 extends: ../optimization.yaml
 robot:
   shot_mass_kg: 4.0                # shares the 110 mm diameter in optimization.yaml

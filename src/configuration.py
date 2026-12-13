@@ -369,6 +369,46 @@ def contact_feasibility_ok(config, summary):
     return isinstance(report, dict) and report.get("valid") is True
 
 
+def clearance_settings(config):
+    """Optional carry-only clearance and independent acceptance tolerance (metres).
+
+    Old resolved configs have neither option and retain historical behavior.
+    """
+    settings = config.get("clearance", {})
+    if not isinstance(settings, dict):
+        raise ValueError("clearance must be a map")
+    carry = settings.get("carry_min_distance_m")
+    tolerance = settings.get("max_violation_m")
+    if carry is not None:
+        base, horizon = settings.get("min_distance_m"), settings.get("horizon_m")
+        if (not all(type(v) in (int, float) and math.isfinite(v) for v in (base, carry, horizon))
+                or not 0 <= base <= carry < horizon):
+            raise ValueError("clearance: require 0 <= min_distance_m <= carry_min_distance_m < horizon_m")
+    if tolerance is not None and (type(tolerance) not in (int, float)
+                                  or not math.isfinite(tolerance) or tolerance < 0):
+        raise ValueError("clearance.max_violation_m must be a finite nonnegative number or null")
+    return carry, tolerance
+
+
+def clearance_feasibility_ok(config, summary):
+    """New campaigns require the full-precision clearance report, not rounded violations."""
+    _, tolerance = clearance_settings(config)
+    if tolerance is None:
+        return True
+    report = summary.get("clearance_feasibility")
+    excess = report.get("max_excess_m") if isinstance(report, dict) else None
+    return (type(excess) in (int, float) and math.isfinite(excess)
+            and 0 <= excess <= tolerance)
+
+
+def target_final_rate_scale(config):
+    """E2's final smoothness multiplier; absent in historical configs means pure effort."""
+    scale = config.get("objective", {}).get("target_final_rate_scale", 0.0)
+    if type(scale) not in (int, float) or not math.isfinite(scale) or not 0 <= scale <= 1:
+        raise ValueError("objective.target_final_rate_scale must be a finite number in [0, 1]")
+    return float(scale)
+
+
 def candidate_settings(config):
     """Portfolio size and dimensionless minimum motion separation; old configs replay one plan."""
     selection = config.get("selection", {})

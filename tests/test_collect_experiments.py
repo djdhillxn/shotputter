@@ -124,6 +124,13 @@ class ExperimentCollectorTests(unittest.TestCase):
     def test_portfolio_uses_lowest_effort_among_valid_target_candidates(self):
         with tempfile.TemporaryDirectory() as folder:
             start = self._portfolio(folder, target=4.0)
+            # Raw effort remains the physical ranking metric even when the final
+            # regularized objective would favor a different candidate.
+            for i, total in enumerate((1.1, 2.1, 3.0)):
+                path = start / "candidates" / f"candidate_{i:02d}" / "summary.json"
+                summary = json.loads(path.read_text())
+                summary["objective"]["total"] = total
+                path.write_text(json.dumps(summary))
             def play(candidate, config=None, pictures=True):
                 i = int(candidate.name[-2:])
                 (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.1, 4.15, 3.95)[i])))
@@ -143,6 +150,26 @@ class ExperimentCollectorTests(unittest.TestCase):
             def play(candidate, config=None, pictures=True):
                 i = int(candidate.name[-2:])
                 (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.0, 4.5, 5.0)[i])))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual(report["selected"], "candidate_01")
+            self.assertFalse(report["candidates"][2]["plan_ok"])
+
+    def test_portfolio_never_promotes_clearance_invalid_alternative(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)
+            for i in range(3):
+                candidate = start / "candidates" / f"candidate_{i:02d}"
+                with (candidate / "config.yaml").open("a") as f:
+                    f.write("clearance: {max_violation_m: 0.0001}\n")
+                path = candidate / "summary.json"
+                summary = json.loads(path.read_text())
+                summary["clearance_feasibility"] = {"max_excess_m": (0., .00005, .0002)[i]}
+                path.write_text(json.dumps(summary))
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4., 4.5, 5.)[i])))
                 (candidate / "rollout.npz").write_bytes(bytes([i]))
             replay_start(start, play_fn=play)
             report = json.loads((start / "candidate_selection.json").read_text())

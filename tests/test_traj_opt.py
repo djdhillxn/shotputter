@@ -148,6 +148,147 @@ class CandidatePortfolioTests(unittest.TestCase):
         self.assertTrue({1., 2., 79.} <= kept)  # early points survive the top-20 heap
         self.assertTrue({100., 200., 300.}.isdisjoint(kept))
 
+class RobustPlanningTests(unittest.TestCase):
+    def test_carry_clearance_bounds_and_release_row_order(self):
+        from types import SimpleNamespace
+        p = object.__new__(T.ThrowProblem)
+        p.cfg, p.r = T.default_config(), 5
+        names = ["legs", "right arm-trunk", "left arm-trunk", "arms", "arms-legs",
+                 "right hand-shoulders", "shoulders-torso", "shot-body"]
+        p.tm = SimpleNamespace(groups=[(name,) for name in names], group_margin=np.full(8, .005))
+        groups, margins = p._clearance_bounds(p.r - 1)
+        self.assertEqual(groups, list(range(8)))
+        np.testing.assert_array_equal(margins, [.005, .01, .01, .01, .01, .01, .005, .01])
+        for k in (p.r, p.r + 1):
+            groups, margins = p._clearance_bounds(k)
+            self.assertEqual(groups, list(range(7)))
+            np.testing.assert_array_equal(margins, np.full(7, .005))
+            KT = {k: {"clear": np.arange(8.), "Jclear": np.arange(16.).reshape(8, 2)}}
+            g, jac = p._clear_block(KT, k, True)
+            np.testing.assert_array_equal(g, np.arange(7.))
+            np.testing.assert_array_equal(jac, KT[k]["Jclear"][:7])
+        p.cfg["clearance"]["carry_min_distance_m"] = None
+        np.testing.assert_array_equal(p._clearance_bounds(0)[1], np.full(8, .005))
+        np.testing.assert_array_equal(p.tm.group_margin, np.full(8, .005))
+
+    def test_clearance_report_is_unrounded_and_rejects_nonfinite(self):
+        p = object.__new__(T.ThrowProblem)
+        p.cfg = T.default_config()
+        p.blocks = [{"kind": "clear", "start": 0, "size": 2},
+                    {"kind": "dyn", "start": 2, "size": 1}]
+        p.cl = np.array([.01, .005, 0.])
+        p.row_scale = np.ones(3)
+        g = np.array([.00995, .006, -1.])
+        p.constraints = lambda z: g
+        report = lambda: {"clearance_feasibility": p.clearance_feasibility(None)}
+        self.assertTrue(T.clearance_feasibility_ok(p.cfg, report()))
+        g[0] = .0098999999  # just beyond the 0.1 mm tolerance
+        self.assertFalse(T.clearance_feasibility_ok(p.cfg, report()))
+        g[0] = np.nan
+        self.assertFalse(T.clearance_feasibility_ok(p.cfg, report()))
+        self.assertFalse(T.clearance_feasibility_ok(p.cfg, {}))
+        self.assertTrue(T.clearance_feasibility_ok({}, {}))
+
+    def test_robust_settings_validate_and_inherit(self):
+        from pathlib import Path
+        from src.configuration import load_optimization, OPTIMIZATION_YAML
+        for path in sorted((Path(OPTIMIZATION_YAML).parent / "experiments").glob("*.yaml")):
+            cfg = T.check_config(load_optimization(path))
+            self.assertEqual(T.clearance_settings(cfg), (.01, .0001))
+            self.assertEqual(T.target_final_rate_scale(cfg), .25)
+            self.assertEqual(cfg["limits"]["recovery_torque"]["fraction"], .78)
+        for key, bad in (("carry_min_distance_m", .001), ("carry_min_distance_m", .05),
+                         ("carry_min_distance_m", float("nan")), ("max_violation_m", -1),
+                         ("max_violation_m", True)):
+            cfg = T.default_config()
+            cfg["clearance"][key] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(cfg)
+        for bad in (True, -.1, 1.1, "0.25", float("nan")):
+            cfg = T.default_config()
+            cfg["objective"]["target_final_rate_scale"] = bad
+            with self.assertRaises(ValueError):
+                T.check_config(cfg)
+        self.assertEqual(T.target_final_rate_scale({}), 0.)
+
+    def test_e2_solver_uses_regularized_score_and_monotonic_rounds(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        for final_scale in (.25, 0.):
+            cfg = T.default_config()
+            cfg["objective"]["target_final_rate_scale"] = final_scale
+            p = object.__new__(T.ThrowProblem)
+            p.cfg, p.kind = cfg, "target_distance"
+            p.contact_rows = {}
+            p.n, p.m_rows = 1, 1
+            p.lb, p.ub = np.zeros(1), np.ones(1)
+            p.cl, p.cu = np.zeros(1), np.ones(1)
+            p.log, p.iterations = [], 0
+            p.worst_violation = lambda z: 0.
+            # z=0 is cheaper in raw effort, z=1 smoother. At positive final
+            # rate weight the latter must win nominal selection.
+            p.objective = lambda z: float(1. + .1*z[0] + p.rate_scale*(1.-z[0]))
+            p.objective_terms = lambda z: {"distance": 5.5, "total": p.objective(z)}
+            class FakeNLP:
+                def __init__(self, **kwargs): pass
+                def add_option(self, *args): pass
+                def get_current_violations(self, **kwargs): return {"g_violation": np.zeros(1)}
+                def get_current_iterate(self, **kwargs): return {"x": self.x}
+                def solve(self, z, **kwargs):
+                    for i in range(2):
+                        self.x = np.array([float(i)])
+                        p.iterations = i
+                        p.on_iteration(0, i, p.objective(self.x), 0.)
+                    return self.x, dict(status=0, status_msg="fake", mult_g=[], mult_x_L=[], mult_x_U=[])
+            pool = []
+            with (patch.dict(sys.modules, {"cyipopt": SimpleNamespace(Problem=FakeNLP)}),
+                  patch.object(T, "timing", lambda *args: ({}, {"trusted": True}))):
+                z, _, hist = T.solve(p, np.zeros(1), say=None, candidate_pool=pool)
+            self.assertEqual([r["rate_scale"] for r in hist],
+                             [1., .5 if final_scale else .1, final_scale])
+            self.assertEqual(hist[-1]["keyframe_scale"], 0.)
+            self.assertEqual(float(z[0]), 1. if final_scale else 0.)
+            self.assertEqual(max(pool, key=lambda item: item[0])[2][0], z[0])
+
+    def test_regularized_effort_and_gradient_without_robot(self):
+        p = object.__new__(T.ThrowProblem)
+        p.cfg, p.kind = T.default_config(), "target_distance"
+        p.N, p.r, p.nc, p.nw, p.time_unit = 6, 4, 2, 1, T.TIME_UNIT_S
+        p.C = np.repeat(np.eye(3), 2, axis=0) / 2
+        p.ds = p.C.sum(axis=1)
+        p.off, p.n = {}, 0
+        for name, size in (("x", 7*T.NX), ("tau", 6*T.BODY), ("f", 36), ("lam", 4), ("dur", 3)):
+            p.off[name] = p.n
+            p.n += size
+        p.keyframe_knots, p.keyframe_x, p.prior_w = [0], [np.zeros(T.NX)], [np.ones(T.NX)]
+        p.contact_rows = {}
+        p.w_integral, p.w_release, p.w_recovery = 1., 0., 0.
+        p.release = lambda X, dur: {"distance": 5.5}
+        rng = np.random.default_rng(8)
+        z = rng.uniform(-.1, .1, p.n)
+        z[-3:] = np.array([.7, .2, 1.5]) / p.time_unit
+        rnd = p.cfg["rounds"][-1]
+        p.set_round(rnd, final=True)
+        terms = p.objective_terms(z)
+        self.assertEqual((p.prior_scale, p.rate_scale), (0., .25))
+        self.assertGreater(terms["rate"], 0.)
+        self.assertAlmostEqual(p.objective(z), terms["torque_integral"] + terms["rate"])
+        grad = p.gradient(z)
+        for c in range(p.n):
+            zp, zm = z.copy(), z.copy()
+            zp[c] += 1e-6
+            zm[c] -= 1e-6
+            self.assertAlmostEqual(grad[c], (p.objective(zp)-p.objective(zm))/2e-6, places=7)
+        p.cfg["objective"]["target_final_rate_scale"] = 0.
+        p.set_round(rnd, final=True)
+        self.assertEqual((p.prior_scale, p.rate_scale), (0., 0.))
+        self.assertAlmostEqual(p.objective(z), terms["torque_integral"])
+        p.kind = "max_distance"
+        p.set_round(rnd, final=True)
+        self.assertEqual((p.prior_scale, p.rate_scale), (rnd["keyframe_scale"], 1.))
+
+
 class RecoveryRefinementTests(unittest.TestCase):
     def test_recovery_caps_are_time_based_and_preserve_strength(self):
         cfg = T.default_config()
@@ -157,7 +298,7 @@ class RecoveryRefinementTests(unittest.TestCase):
             cfg["robot"]["motor_strength"] = strength
             base, caps, end = T.recovery_torque_caps(cfg, names, progress)
             np.testing.assert_allclose(base / strength, [.85, .60, .85, .80, .70])
-            np.testing.assert_allclose(end / strength, [.70, .50, .65, .65, .65])
+            np.testing.assert_allclose(end / strength, [.78, .55, .75, .72, .68])
             np.testing.assert_allclose(caps[0], base)
             np.testing.assert_allclose(caps[1], (base + end) / 2)
             np.testing.assert_allclose(caps[2:], np.tile(end, (3, 1)))
@@ -204,7 +345,7 @@ class RecoveryRefinementTests(unittest.TestCase):
             np.testing.assert_allclose(p.ub[p.ihold()[0]], p.tau_frac)
             np.testing.assert_allclose(p.tau_caps[:p.r + 1], np.tile(p.tau_frac, (p.r + 1, 1)))
             np.testing.assert_allclose(p.ub[p.isettle()[0]], p.settle_tau_frac)
-            np.testing.assert_allclose(p.tau_caps[-1, :2], strength * np.array([.5, .7]))
+            np.testing.assert_allclose(p.tau_caps[-1, :2], strength * np.array([.55, .78]))
             self.assertAlmostEqual(p.ub[p.idur(2)] * p.time_unit, 2.)
             # No change to effort normalization or definition, even with tighter caps.
             torques = np.full((p.N, T.BODY), .1)
@@ -333,7 +474,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         return config
 
     def test_contact_scaling_preserves_formulation_and_continuation(self):
-        """Compare the real sparse NLPs, including capture rows and E2's final effort-only objective."""
+        """Compare the real sparse NLPs, including capture rows and E2's final regularized objective."""
         from copy import deepcopy
         for kind in ("max_distance", "target_distance"):
             config = self.few_knots(self.bare(T.default_config()), follow=6)
@@ -356,7 +497,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertEqual(len(scaled.contact_rows["capture_complementarity"]), 4 * scaled.ns)
             for rnd in config["rounds"]:
                 for problem in (original, scaled):
-                    problem.set_round(rnd, target_guidance=0.0 if rnd is config["rounds"][-1] else 1.0)
+                    problem.set_round(rnd, final=rnd is config["rounds"][-1])
                 np.testing.assert_array_equal(scaled.row_scale, fixed_scale)
                 np.testing.assert_allclose(scaled.cl / fixed_scale, original.cl, rtol=1e-14, atol=0)
                 np.testing.assert_allclose(scaled.cu / fixed_scale, original.cu, rtol=1e-14, atol=0)
@@ -664,7 +805,7 @@ class ThrowOptimizationTests(unittest.TestCase):
 
     def test_a_target_distance(self):
         """kind target_distance: the distance leaves the objective and becomes the last release row,
-        bounded by the target; guidance fades away, leaving only the torque integral.
+        bounded by the target; final rate guidance is optional, and time/keyframe costs vanish.
         The objective and constraint derivatives match finite differences."""
         config = self.with_target(self.bare(T.default_config()), 2.0)
         self.few_knots(config)
@@ -708,6 +849,20 @@ class ThrowOptimizationTests(unittest.TestCase):
         terms = p.objective_terms(z)
         self.assertEqual((terms["prior"], terms["rate"], terms["time"]), (0.0, 0.0, 0.0))
         self.assertEqual(terms["total"], p.torque_integral(Tq, dur))
+        # Actual final-round policy keeps weak rates, never keyframe/time costs.
+        p.set_round(config["rounds"][-1], final=True)
+        terms = p.objective_terms(z)
+        self.assertEqual(p.rate_scale, 0.25)
+        self.assertEqual((terms["prior"], terms["time"]), (0.0, 0.0))
+        self.assertGreater(terms["rate"], 0.0)
+        self.assertAlmostEqual(p.objective(z), p.torque_integral(Tq, dur) + terms["rate"])
+        grad = p.gradient(z)
+        for c in np.r_[taus, forces, p.off["dur"] + np.arange(3), release_cols[::11]]:
+            zp, zm = z.copy(), z.copy()
+            zp[c] += 1e-6
+            zm[c] -= 1e-6
+            fd = (p.objective(zp) - p.objective(zm)) / 2e-6
+            self.assertLess(abs(fd - grad[c]) / max(1.0, abs(fd)), 1e-6, f"column {c}")
 
     @staticmethod
     def with_end_keyframe(config):

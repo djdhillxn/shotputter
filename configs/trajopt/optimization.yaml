@@ -124,13 +124,13 @@ limits:
   # motor_strength. Recovery caps never exceed the original per-joint caps.
   # null (or absent in a historical resolved config): uniform legacy caps.
   recovery_torque:
-    fraction: 0.70                # hips, knees and unmatched joints
+    fraction: 0.78                # hips, knees and unmatched joints
     by_joint:
-      - [ankle, 0.50]
-      - [torso, 0.65]
-      - [shoulder, 0.65]
-      - [elbow, 0.65]
-      - [wrist, 0.65]
+      - [ankle, 0.55]
+      - [torso, 0.75]
+      - [shoulder, 0.72]
+      - [elbow, 0.68]
+      - [wrist, 0.68]
     ramp_fraction: 0.25
 
 feet:
@@ -189,7 +189,9 @@ clearance:
   # Signed distances between body parts (MuJoCo's collision geometry) stay above a margin, at every
   # knot: legs-legs, each arm-trunk, arm-arm, arms-legs, the right forearm and hand against both
   # shoulders, each shoulder's roll link against the torso, and the carried shot against the body.
-  min_distance_m: 0.005            # [d_min] between body parts, and carried shot against the body
+  min_distance_m: 0.005            # [d_min] baseline for all groups
+  carry_min_distance_m: 0.010     # tighter arm/shot groups while carrying; null restores baseline
+  max_violation_m: 1.0e-4         # maximum clearance shortfall for plan acceptance; null disables extra gate
   horizon_m: 0.05                  # [d_max] distances above this are not resolved (inactive constraint)
 
 release:
@@ -231,11 +233,13 @@ objective:
   #   max_distance     throw as far as possible: minimize -D + the terms below
   #   target_distance  minimize normalized squared torque effort E, with |D - D*| <= tolerance.
   #                    E2 always uses unit effort weight and zero time penalties. Keyframe and rate
-  #                    guidance fade out over continuation; the final round minimizes E alone.
+  #                    guidance fades over continuation; the final round keeps weak rate regularization
+  #                    (no keyframe or time cost). Report and physically rank by unregularized E.
   kind: max_distance               # max_distance or target_distance
   target_distance_m: null          # [D*] target_distance only: where to land, m past the rim
   target_tolerance_m: 0.01         # [delta] target_distance only: planned distance tolerance (m)
   target_physics_tolerance_m: 0.20 # target_distance only: measured distance tolerance (m)
+  target_final_rate_scale: 0.25   # E2 final round: multiplier on torque_rate and force_rate; 0 = pure E
   keyframe_pull:                   # [w_p, w_o, w_theta] pull per pose coordinate (diagonal of [Q_a])
     pelvis_position: 4.0
     pelvis_orientation: 1.0
@@ -257,8 +261,9 @@ rounds:
   # [eps_s] (the load at both ends of a step x its squared sliding step, in weight x m^2; under
   # 1e-5, or a loaded foot may slide millimetres a step: the 1e-3, 3e-4, 1e-4 of the evening of
   # 2026-11-27, a load x distance rule, are refused). max_iter and tol go to IPOPT.
-  # In E2 the rate multiplier is 1, 0.1, then 0 (keyframe pull also zero in the final round).
-  # The last round returns the feasible plan it met that throws farthest (E2: least effort), preferring one trusted
+  # In E2 the rate multiplier is 1, max(0.1, min(1, 2 * final_scale)), then final_scale
+  # (keyframe pull is zero in the final round). The last round returns the feasible plan it met
+  # that throws farthest (E2: lowest final objective), preferring one trusted
   # between knots (selection), which need not be where IPOPT stopped (summary.json, rounds:
   # best_iteration, chosen and final_dual_infeasibility). The last round, where the keyframes let
   # go and the throw grows most, gets the most iterations, 1000 in all: on 2026-12-07 (e1_cap_100)

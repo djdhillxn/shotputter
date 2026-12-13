@@ -41,7 +41,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.configuration import contact_feasibility_ok, load_yaml, repo_path  # noqa: E402
+from src.configuration import (clearance_feasibility_ok, contact_feasibility_ok, load_yaml, repo_path)  # noqa: E402
 
 SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34.92 deg wide
 RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
@@ -130,7 +130,7 @@ def start_row(folder):
     objective = cfg.get("objective", {})
     target = objective["target_distance_m"] if objective.get("kind") == "target_distance" else None
     plan_ok = (max(s["violations"].values()) < limit and s["between_knots"]["trusted"]
-               and contact_feasibility_ok(cfg, s))
+               and contact_feasibility_ok(cfg, s) and clearance_feasibility_ok(cfg, s))
     t, rel = s["timing"], s["release"]
     row = {"start": int(folder.name.split("_")[-1]), "D_plan": s["landing"]["distance_past_rim_m"],
            "v_rel_plan": rel["speed_m_s"], "theta_rel_plan": rel["elevation_deg"], "z_rel_plan": rel["pos_m"][2],
