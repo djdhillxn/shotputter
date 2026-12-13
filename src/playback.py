@@ -126,7 +126,7 @@ class BalanceFinisher:
     its current state at handover time t0 into a re-solved static stance (q_target, tau_static) over
     ease_s (braking initial drift velocity exponentially over brake_s), then holds it at rest.
 
-    At each control step, solves one bounded least-squares problem in the whole-body acceleration a
+    At each control step, builds least-squares tasks in the whole-body acceleration a
     (33: pelvis + 27 joints) and each touching sole point's force as nonnegative weights on its
     friction-pyramid edges, f_c = sum_i beta_ci (n + mu t_i), beta >= 0:
 
@@ -141,9 +141,11 @@ class BalanceFinisher:
     brake its angular momentum h about c, hdot* = -h / brake_s, the CoM first: where the two would
     ask for a centre of pressure within cop_margin_m of the touching points' outline, the horizontal
     angular momentum rate gives way (down to swinging the trunk and arms, the hip strategy). While
-    they lead the CoM the pelvis tracks only its height and orientation. Joint torques follow from
-    the actuated rows of the equations of motion, with active-set pinning at motor limits. Gains and
-    weights come from the playback config's "tsid" section."""
+    they lead the CoM the pelvis tracks only its height and orientation. The reduced_bvls solver
+    eliminates acceleration using the reduced equations of motion, solving directly for bounded
+    motor torques and nonnegative contact coefficients. Contact acceleration remains a soft task.
+    legacy_bvls retains the original acceleration-space solve with soft dynamics and torque pinning.
+    Gains and weights come from the playback config's "tsid" section."""
 
     def __init__(self, model, data, kin, soles, settings, q_target, tau_static, t0, ease_s, brake_s=0.25):
         w = settings["weights"]
@@ -157,7 +159,30 @@ class BalanceFinisher:
         self.m, self.d, self.soles = model, data, soles
         self.dofs = np.r_[np.arange(6), kin.act_dof_adr[:BODY]]
         self.mass = float(model.body_subtreemass[kin.pelvis_id])
-        self.tau_max = model.actuator_ctrlrange[:BODY, 1]
+        self.tau_min = model.actuator_ctrlrange[:BODY, 0].copy()
+        self.tau_max = model.actuator_ctrlrange[:BODY, 1].copy()
+        self.solver = settings.get("solver", "legacy_bvls")
+        self.solver_tol = float(settings.get("solver_tol", 1e-8))
+        self.solver_max_iter = int(settings.get("solver_max_iter", 300))
+        if self.solver not in ("legacy_bvls", "reduced_bvls"):
+            raise ValueError(f"Unknown TSID solver: {self.solver}")
+        if self.solver == "reduced_bvls":
+            # The reduced model assumes the 27 controls are direct joint torques,
+            # in the same order as the actuated rows of M and Jt_G.
+            body = slice(0, BODY)
+            joints = kin.act_joint_ids[:BODY]
+            if (not np.all(model.actuator_trntype[body] == mujoco.mjtTrn.mjTRN_JOINT)
+                    or not np.all(model.jnt_type[joints] == mujoco.mjtJoint.mjJNT_HINGE)
+                    or len(np.unique(self.dofs)) != 6 + BODY
+                    or not np.allclose(model.actuator_gear[body, 0], 1.0)
+                    or not np.all(model.actuator_dyntype[body] == mujoco.mjtDyn.mjDYN_NONE)
+                    or not np.all(model.actuator_gaintype[body] == mujoco.mjtGain.mjGAIN_FIXED)
+                    or not np.allclose(model.actuator_gainprm[body, 0], 1.0)
+                    or not np.all(model.actuator_biastype[body] == mujoco.mjtBias.mjBIAS_NONE)):
+                raise ValueError("reduced_bvls requires direct unit-gain, unit-gear body motors")
+            if (not np.isfinite(self.solver_tol) or self.solver_tol <= 0.0
+                    or self.solver_max_iter < 1):
+                raise ValueError("Invalid reduced_bvls solver tolerance or iteration limit")
         edges = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]], dtype=float)
         self.pyramid = np.array([[self.MU * e[0], self.MU * e[1], 1.0] for e in edges]).T   # (3, 4)
         self._M = np.zeros((model.nv, model.nv))
@@ -224,8 +249,8 @@ class BalanceFinisher:
             hdot = sum_c (p_c - c) x f_c,    hdot* = -h / brake_s
         with c_ref the CoM's path on the posture's ease curve (from where it was at t0, at its speed
         then, braking that drift over brake_s and easing into the stance's CoM c* over ease_s, so a
-        robot at rest is never jerked toward c*) and h the angular momentum about c; the floating-base
-        rows tie the forces to the motion. Both move the centre of pressure,
+        robot at rest is never jerked toward c*) and h the angular momentum about c; the equations of
+        motion tie the forces to the motion. Both move the centre of pressure,
             p = c_xy - (z/g) (cdd_xy + (hdot_y, -hdot_x) / (m z))       (z the CoM's height),
         so the angular rows are hdot / (m z), in m/s^2 like the CoM's. With cop_margin_m, what they ask
         keeps p that far inside the touching points' convex hull, the CoM first (as in momentum-based
@@ -273,6 +298,49 @@ class BalanceFinisher:
             rows_b.append(self.W_H / (self.mass * z) * hdot)
         return rows_a, rows_b
 
+    def _solve_reduced(self, M, h, Jt_G, rows_a, rows_b):
+        """Solve the existing (a, beta) tasks over bounded torques instead.
+
+        M a + h = [0; tau] + Jt_G beta is exact for this reduced model;
+        contact accelerations and all balance/tracking tasks remain soft.
+        Returns (tau, a, beta) for independent residual checks.
+        """
+        n, nb = Jt_G.shape
+        tau_scale = np.maximum(np.abs(self.tau_min), np.abs(self.tau_max))
+        force_scale = self.mass * abs(float(self.m.opt.gravity[2]))
+        if (not np.all(np.isfinite(tau_scale)) or np.any(tau_scale <= 0.0)
+                or not np.all(self.tau_min < self.tau_max)
+                or not np.isfinite(force_scale) or force_scale <= 0.0):
+            raise ValueError("reduced_bvls requires finite, nondegenerate motor bounds and positive weight")
+
+        # y = [tau / tau_scale; beta / force_scale]. Solve all right-hand sides
+        # together (no explicit inverse of the mass matrix).
+        S = np.zeros((n, BODY))
+        S[6:] = np.diag(tau_scale)
+        mapped = np.linalg.solve(M, np.column_stack((-h, S, force_scale * Jt_G)))
+        x0 = np.r_[mapped[:, 0], np.zeros(nb)]
+        transform = np.vstack((mapped[:, 1:],
+                               np.c_[np.zeros((nb, BODY)), force_scale * np.eye(nb)]))
+        A, b = np.vstack(rows_a), np.concatenate(rows_b)
+        lo = np.r_[self.tau_min / tau_scale, np.zeros(nb)]
+        hi = np.r_[self.tau_max / tau_scale, np.full(nb, np.inf)]
+        result = lsq_linear(A @ transform, b - A @ x0, bounds=(lo, hi), method="bvls",
+                            tol=self.solver_tol, max_iter=self.solver_max_iter)
+        if not result.success:
+            raise RuntimeError(f"Reduced balance solve failed: {result.message}")
+        if (not np.all(np.isfinite(result.x)) or np.any(result.x < lo - 1e-9)
+                or np.any(result.x > hi + 1e-9)):
+            raise RuntimeError("Reduced balance solve returned a non-finite or out-of-bounds solution")
+        # Roundoff only, before reconstructing the acceleration, not post-hoc
+        # torque clipping that would invalidate the equations of motion.
+        y = np.clip(result.x, lo, hi)
+        tau = np.clip(tau_scale * y[:BODY], self.tau_min, self.tau_max)
+        y[:BODY] = tau / tau_scale
+        x = x0 + transform @ y
+        if not np.all(np.isfinite(x)):
+            raise RuntimeError("Reduced balance solve returned non-finite accelerations or contact forces")
+        return tau, x[:n], x[n:]
+
     def torques(self, t):
         m, d = self.m, self.d
         q_ref, v_ref, a_ref = self.reference(t)
@@ -304,8 +372,9 @@ class BalanceFinisher:
             Jt_G[:, 4 * c:4 * c + 4] = j.T @ self.pyramid
         scale = 1.0 / self.mass
         rows_a, rows_b = [np.c_[np.diag(self.W_TRACK), np.zeros((n, nb))]], [self.W_TRACK * a_des]
-        rows_a.append(self.W_BASE * scale * np.c_[M[:6], -Jt_G[:6]])
-        rows_b.append(-self.W_BASE * scale * h[:6])
+        if self.solver == "legacy_bvls":
+            rows_a.append(self.W_BASE * scale * np.c_[M[:6], -Jt_G[:6]])
+            rows_b.append(-self.W_BASE * scale * h[:6])
         for foot_idx in (0, 1):                    # bring any lifted foot gently down onto z = 0
             if touched_foot[foot_idx]:
                 continue
@@ -330,6 +399,9 @@ class BalanceFinisher:
         torque_rows = np.c_[M[6:], -Jt_G[6:]]            # tau = torque_rows @ [a; beta] + h
         rows_a.append(self.W_FF * torque_rows / self.tau_max[:, None])
         rows_b.append(self.W_FF * (self.tau_static - h[6:]) / self.tau_max)
+        if self.solver == "reduced_bvls":
+            tau, _, _ = self._solve_reduced(M, h, Jt_G, rows_a, rows_b)
+            return tau
         pinned = {}
         for _ in range(4):                                # active set on the torque limits
             A, b = np.vstack(rows_a), np.concatenate(rows_b)
@@ -510,7 +582,8 @@ class PlanFollower:
         self.finisher = BalanceFinisher(self.model, self.data, self.kin, self.soles, self.config["tsid"],
                                         q, tau, t, self.finish["ease_s"], self.finish["brake_s"])
         self._held = None
-        self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved)}
+        self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved),
+                              "solver": self.finisher.solver}
 
     def _plan_references(self, t):
         """The plan's centre of mass of the robot (the shot never counted, before the release or after,

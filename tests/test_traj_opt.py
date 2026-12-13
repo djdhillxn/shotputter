@@ -695,7 +695,18 @@ class ThrowOptimizationTests(unittest.TestCase):
         d.time = f.hold_s + f.t_end + 1e-3
         f.torques()
         self.assertEqual(f.finish_report["mode"], "balance")
+        self.assertEqual(f.finish_report["solver"], "reduced_bvls")
         t0 = f.plan_time()
+        # Both modes must produce finite motor-limited torques at the same recovery state.
+        # The momentum/contact/reference tasks are unchanged; only the solver differs.
+        for solver in ("legacy_bvls", "reduced_bvls"):
+            with self.subTest(solver=solver):
+                f.finisher.solver = solver
+                torque = f.finisher.torques(t0)
+                self.assertTrue(np.all(np.isfinite(torque)))
+                self.assertTrue(np.all(torque >= m.actuator_ctrlrange[:T.BODY, 0]))
+                self.assertTrue(np.all(torque <= m.actuator_ctrlrange[:T.BODY, 1]))
+        f.finisher.solver = "reduced_bvls"
         q0, v0, _ = f.finisher.reference(t0)
         np.testing.assert_allclose(q0, d.qpos, atol=1e-12)
         np.testing.assert_allclose(v0, d.qvel[f.finisher.dofs], atol=1e-12)
@@ -1143,6 +1154,84 @@ class ThrowOptimizationTests(unittest.TestCase):
         force, bodies = follower._self_contact()
         self.assertGreater(force, 50.0)
         self.assertEqual({m.body(b).name for b in bodies}, {"torso_link", "left_shoulder_roll_link"})
+
+
+class ReducedBalanceSolverTests(unittest.TestCase):
+    """Numerical regressions for torque-space BVLS, independent of a robot scene."""
+
+    @staticmethod
+    def solver(strength=1.0):
+        from types import SimpleNamespace
+        from src.playback import BalanceFinisher
+        finisher = BalanceFinisher.__new__(BalanceFinisher)
+        finisher.mass = 67.0
+        finisher.m = SimpleNamespace(opt=SimpleNamespace(gravity=np.array([0., 0., -9.81])))
+        finisher.tau_max = strength * np.linspace(18., 300., T.BODY)
+        finisher.tau_min = -finisher.tau_max.copy()
+        finisher.solver_tol, finisher.solver_max_iter = 1e-8, 300
+        return finisher
+
+    def test_reduced_balance_solver_respects_dynamics_and_motor_limits(self):
+        rng = np.random.default_rng(42)
+        n = 6 + T.BODY
+        R = rng.normal(size=(n, n))
+        M = R.T @ R + 5.0 * np.eye(n)
+        h = rng.normal(size=n) * 30.0
+        for strength in (0.6, 0.8, 1.0):
+            for nb in (4, 28, 56):
+                with self.subTest(strength=strength, contact_coefficients=nb):
+                    f = self.solver(strength)
+                    K = rng.normal(size=(n, nb))
+                    # Mix acceleration and force tasks, including a deliberately aggressive target.
+                    A = np.eye(n + nb)
+                    A[n:, n:] /= 100.0
+                    b = np.r_[rng.normal(size=n) * 100.0, rng.uniform(0.0, 1.0, nb)]
+                    tau, a, beta = f._solve_reduced(M, h, K, [A[:n], A[n:]], [b[:n], b[n:]])
+                    np.testing.assert_allclose(M @ a + h, np.r_[np.zeros(6), tau] + K @ beta,
+                                               atol=1e-7, rtol=0.0)
+                    self.assertTrue(np.all(tau >= f.tau_min))
+                    self.assertTrue(np.all(tau <= f.tau_max))
+                    self.assertTrue(np.all(beta >= 0.0))
+                    self.assertTrue(np.any(np.isclose(np.abs(tau), f.tau_max)))
+
+    def test_reduced_balance_solver_redistributes_saturated_torques(self):
+        f = self.solver()
+        f.tau_min, f.tau_max = -np.ones(T.BODY), np.ones(T.BODY)
+        n = 6 + T.BODY
+        # Unconstrained optimum is (2, 1.1); pinning both at +1 is suboptimal.
+        # With the first motor saturated, the second should be free at +0.3.
+        A = np.eye(n)
+        A[7, 6] = -0.8
+        b = np.zeros(n)
+        b[6:8] = [2.0, -0.5]
+        tau, a, beta = f._solve_reduced(np.eye(n), np.zeros(n), np.empty((n, 0)), [A], [b])
+        np.testing.assert_allclose(tau[:2], [1.0, 0.3], atol=1e-9)
+        np.testing.assert_allclose(tau[2:], 0.0, atol=1e-9)
+        self.assertEqual(beta.size, 0)
+        pinned = a.copy()
+        pinned[7] = 1.0
+        self.assertLess(np.linalg.norm(A @ a - b), np.linalg.norm(A @ pinned - b))
+
+    def test_reduced_balance_solver_without_contacts(self):
+        f = self.solver(0.6)
+        f.tau_min *= 0.5                         # asymmetric bounds are also respected
+        n = 6 + T.BODY
+        M = np.diag(np.linspace(1., 3., n))
+        h = np.linspace(-10., 20., n)
+        target = np.r_[np.zeros(6), np.tile([-1000., 1000.], 14)[:T.BODY]]
+        tau, a, beta = f._solve_reduced(M, h, np.empty((n, 0)), [np.eye(n)], [target])
+        self.assertEqual(beta.shape, (0,))
+        np.testing.assert_allclose(M @ a + h, np.r_[np.zeros(6), tau], atol=1e-10)
+        np.testing.assert_allclose(tau, np.where(target[6:] < 0, f.tau_min, f.tau_max), atol=1e-9)
+
+    def test_reduced_balance_solver_rejects_nonconvergence(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        f = self.solver()
+        n = 6 + T.BODY
+        with patch("src.playback.lsq_linear", return_value=SimpleNamespace(success=False, message="test failure")):
+            with self.assertRaisesRegex(RuntimeError, "Reduced balance solve failed: test failure"):
+                f._solve_reduced(np.eye(n), np.zeros(n), np.empty((n, 0)), [np.eye(n)], [np.zeros(n)])
 
 
 class KeyframePathTests(unittest.TestCase):

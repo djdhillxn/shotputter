@@ -383,8 +383,12 @@ playback:
 
   tsid:
     # Post-release whole-body balance (BalanceFinisher): at each control step, a bounded least-squares
-    # problem in the whole-body acceleration and the touching sole points' friction-pyramid forces,
-    # which also set the rate of the robot's centroidal momentum (its CoM, its angular momentum).
+    # problem with the touching sole points' friction-pyramid forces, which also set the rate of
+    # centroidal momentum. reduced_bvls solves for motor torques with exact reduced dynamics;
+    # legacy_bvls solves for accelerations with soft base dynamics and torque pinning.
+    solver: reduced_bvls
+    solver_tol: 1.0e-8               # BVLS convergence tolerance (reduced solver)
+    solver_max_iter: 300             # BVLS iteration limit (reduced solver)
     control_every_steps: 2           # physics steps per solve (1 kHz at the 0.5 ms physics step)
     kp_pelvis: 100.0                 # 1/s^2, pelvis position and orientation
     kp_joints: 400.0                 # 1/s^2
@@ -398,7 +402,7 @@ playback:
     touch_height_m: 0.0005           # a sole point lower than this touches the floor (at 4 mm a foot
                                      # hovering above it counted as down and was never brought down)
     weights:
-      base: 1.0e3                    # floating-base rows of the equations of motion (effectively hard)
+      base: 1.0e3                    # floating-base dynamics penalty (legacy_bvls only)
       contact: 1.0e2                 # touching points do not accelerate
       track_pelvis: 10.0             # the pelvis task outranks the posture (its height and orientation
                                      # only while track_com > 0: the CoM then leads the horizontal motion)
@@ -407,7 +411,7 @@ playback:
                                      # (m/s^2; 0: off)
       track_angular_momentum: 10.0   # the angular momentum about the CoM decays over finish.brake_s
                                      # (rows hdot / (m z), m/s^2 like the CoM's; 0: off)
-      limit: 1.0e3                   # a saturated motor is pinned at its limit
+      limit: 1.0e3                   # torque-limit pinning penalty (legacy_bvls only)
       feedforward: 3.0               # pull toward the static stance torques (per tau_max)
 
   judging:
