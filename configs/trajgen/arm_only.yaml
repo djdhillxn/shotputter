@@ -1,0 +1,35 @@
+# E0: one common initial grasp, straight Cartesian paths in the world x-z plane.
+# The existing optimization.yaml supplies the arena, keyframe and contact settings.
+angles_deg: [15, 35, 55]
+azimuth_deg: 0.0
+shot_mass_kg: 4.0
+shot_diameter_m: 0.110
+# Longest common candidate passing IK/clearance/speed checks; no physics-result selection.
+stroke_candidates_m: [0.24, 0.20, 0.16, 0.12]
+delivery_s: 0.30
+brake_s: 0.12
+settle_s: 0.60
+max_flight_s: 2.0
+# Constant wrist orientation measured in the settled grasp.
+ik_spacing_m: 0.005
+ik_position_tol_m: 0.002
+ik_orientation_tol_deg: 3.0
+ik_orientation_weight_m: 0.12
+ik_damping: 0.002
+ik_max_iterations: 60
+joint_margin_rad: 0.001
+# Collision screening uses the existing stance model's collision groups.
+# Tolerate the initial pose's existing clearances, but never new penetration > 1 mm.
+collision_margin_m: 0.001
+max_initial_penetration_m: 0.001
+fixture_solref_s: 0.004
+fixture_max_translation_m: 0.004
+fixture_max_rotation_deg: 1.0
+fixture_max_joint_rad: 0.025
+# Check physical separation relative to the requested delivery endpoint. Fingers open
+# with the base playback timing, and separation can occur during braking.
+release_tolerance_s: 0.080
+initial_shot_max_speed_m_s: 0.05
+# Existing playback gain scaling; null inherits optimization.yaml's value.
+pd_gain_scale: null
+output_dir: docs/runs/experiments/110mm/e0_arm_only
