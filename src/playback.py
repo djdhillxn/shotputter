@@ -13,7 +13,11 @@ planned pelvis heading (through the hips), each foot only along the directions i
 lets it push (an ankle on the front edge of its sole cannot move the centre of pressure fore and
 aft, it would only tip the foot). The right fingers and thumb push the shot as the plan has them
 push it (its cradle forces, through their motors) and open at the planned release; the shot leaves
-the hand by itself. Nothing holds or launches the shot; the simulator decides. Once both feet are
+the hand by itself. Nothing holds or launches the shot; the simulator decides. After release, while
+one foot carries the robot, the stance hip turns the pelvis back toward the plan's tilt and the other
+foot reaches for its landing spot (moved by the capture-point error); where it touches down it stays,
+on the floor, without pushing into it. No loaded foot's ankles ask for more than its sole can carry:
+a centre of pressure past its edge would only tip the foot and roll it. Once both feet are
 flat and loaded after release and the centre of mass has slowed (or when the plan ends), whole-body
 balance takes over: the end stance is solved again for where the feet actually are and the robot
 eases into it and stands. Where the shot first lands is its mark: the throw is measured from it,
@@ -59,8 +63,8 @@ from .configuration import CONFIG_DIR, dump_yaml, load_optimization, merge_confi
 from .controller import ThrowTrajectoryParams, WholeBodyShotPutController
 from .kinematics import H1Kinematics
 from .shot import ballistic_flight
-from .stance import (SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques, self_collision_pairs,
-                     solve_stance)
+from .stance import (ANKLES, SIDES, Soles, StanceModel, ankle_feedback, foot_targets, hold_torques,
+                     self_collision_pairs, solve_stance)
 from .traj_opt import keyframe_files, load_run, load_scene, motor_strength
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
 
@@ -245,11 +249,14 @@ class BalanceFinisher:
 class PlanFollower:
     """Tracking of a plan in the full contact simulation: the planned torques plus joint feedback,
     centre-of-mass feedback through the ankles and heading feedback through the hips. While the
-    plan carries the shot, the right fingers push it with the plan's own wall forces. Once both
-    feet are flat and loaded after release and the CoM has slowed (or when the plan ends),
-    whole-body balance (BalanceFinisher) takes over toward the end stance solved again for where
-    the feet actually are. config: the playback settings (default: the playback section of the
-    run's config.yaml); the scene, start keyframe and sole points are the plan's own."""
+    plan carries the shot, the right fingers push it with the plan's own wall forces. After release,
+    while one foot is down: pelvis tilt feedback through its hip, and the other foot's step toward
+    the capture point with a soft touchdown; every loaded foot's ankles within what its sole can
+    carry (pd.sole_margin_m). Once both feet are flat and loaded after release and the CoM has
+    slowed (or when the plan ends), whole-body balance (BalanceFinisher) takes over toward the end
+    stance solved again for where the feet actually are. config: the playback settings (default:
+    the playback section of the run's config.yaml); the scene, start keyframe and sole points are
+    the plan's own."""
 
     def __init__(self, run_dir, config=None):
         run_dir = Path(run_dir)
@@ -297,6 +304,15 @@ class PlanFollower:
         self.hip_balance = config["pd"]["hip_balance_gain"]
         self.step_gain = config["pd"]["step_gain"]
         self.step_damping = config["pd"]["step_ik_damping"]
+        self.sole_margin = config["pd"]["sole_margin_m"]
+        self.tilt_gains = config["pd"]["pelvis_tilt_gains"]
+        self.spot = {side: None for side in SIDES}     # where each foot touched the floor (_swing_step_delta)
+        self.sole_edges = {}                           # each sole's outline: outward edge normals and offsets
+        for side in SIDES:
+            poly = self.soles.outline[side][:, :2]     # counter-clockwise, as a 2-D convex hull lists it
+            edge = np.roll(poly, -1, axis=0) - poly
+            normal = np.c_[edge[:, 1], -edge[:, 0]] / np.linalg.norm(edge, axis=1)[:, None]
+            self.sole_edges[side] = (normal, np.einsum("ij,ij->i", normal, poly))
         names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
         self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
         self.hip_pitch = (names.index("left_hip_pitch_joint"), names.index("right_hip_pitch_joint"))
@@ -396,11 +412,12 @@ class PlanFollower:
 
     def _plan_references(self, t):
         """The plan's centre of mass of the robot (the shot never counted, before the release or after,
-        as _balance_torques measures it), its pelvis heading, each sole's planned world centre and
-        normal over the plan's time, and at each knot what each foot stands on in the plan."""
+        as _balance_torques measures it), its pelvis heading, the pelvis's up axis and world angular
+        velocity, each sole's planned world centre and normal over the plan's time, and at each knot
+        what each foot stands on in the plan."""
         m, kin, pd = self.model, self.kin, self.config["pd"]
         d = mujoco.MjData(m)
-        com, yaw, yaw_rate = [], [], []
+        com, yaw, yaw_rate, up, spin = [], [], [], [], []
         sole_pos = {s: [] for s in SIDES}
         sole_nrm = {s: [] for s in SIDES}
         for k, q in enumerate(self.plan["qpos"]):
@@ -410,11 +427,17 @@ class PlanFollower:
             com.append(d.subtree_com[kin.pelvis_id][:2].copy())
             yaw.append(quat_to_euler(q[3:7])[0])
             yaw_rate.append(self._yaw_rate(q[3:7], self.plan["vel"][k, 3:6]))
+            rot = d.xmat[kin.pelvis_id].reshape(3, 3)
+            up.append(rot[:, 2].copy())
+            spin.append(rot @ self.plan["vel"][k, 3:6])   # the free joint's angular velocity is in the body frame
             for side in SIDES:
                 sole_pos[side].append(self.soles.center_world(d, side).copy())
                 sole_nrm[side].append(d.xmat[self.soles.body[side]].reshape(3, 3)[:, 2].copy())
         self.com_ref = CubicHermiteSpline(t, np.array(com), np.gradient(np.array(com), t, axis=0))
         self.yaw_ref = CubicHermiteSpline(t, np.unwrap(yaw), np.array(yaw_rate))
+        up, spin = np.array(up), np.array(spin)
+        self.up_ref = CubicHermiteSpline(t, up, np.cross(spin, up))
+        self.spin_ref = CubicHermiteSpline(t, spin, np.gradient(spin, t, axis=0))
         self.sole_ref = {s: CubicHermiteSpline(t, np.array(sole_pos[s]), np.gradient(np.array(sole_pos[s]), t, axis=0))
                          for s in SIDES}
         self.sole_normal_ref = {s: CubicHermiteSpline(t, np.array(sole_nrm[s]),
@@ -492,26 +515,43 @@ class PlanFollower:
         v_com = float(np.linalg.norm(self.data.subtree_linvel[self.kin.pelvis_id][:2]))
         return v_com <= self.finish["max_com_speed_m_s"]
 
+    def _one_foot_down(self, t, support):
+        """After release, while one foot carries the robot (60 N or more) and the other swings or lands
+        (less than 120 N): (stance side, swing side, weight), the weight easing in over the first 0.12 s
+        after release and out as the swing foot takes up to 120 N. None at other times."""
+        if self._sim_steps == 0 or not (self.t_release < t <= self.t_end):
+            return None
+        loads = {s: support[s][0] for s in SIDES}
+        if min(loads.values()) >= 120.0 or max(loads.values()) < 60.0:
+            return None
+        swing = "right" if loads["left"] >= loads["right"] else "left"
+        stance = "left" if swing == "right" else "right"
+        alpha = float(np.clip((t - self.t_release) / 0.12, 0.0, 1.0))
+        fade = float(np.clip(1.0 - loads[swing] / 120.0, 0.0, 1.0))
+        return stance, swing, alpha * fade
+
     def _swing_step_delta(self, t, support):
         """Post-release Cartesian swing-foot grounding and capture-point step adjustment: while one
-        foot carries the robot and the other swings or lands, shift the landing foot's world xy target
-        toward the capture-point error (staying inside the circle and clear of the stance foot) and
-        hold its world sole height and levelness to the plan's so pelvis tilt never lifts it away from
-        the floor."""
+        foot carries the robot and the other swings or lands (_one_foot_down), shift the landing foot's
+        world xy target toward the capture-point error (staying inside the circle and clear of the
+        stance foot) and hold its world sole height and levelness to the plan's so pelvis tilt never
+        lifts it away from the floor. Where the plan has the foot down, it reaches 2 mm into the floor
+        until it touches (the floor pushes it with more than pd.loaded_point_n); from then on, until it
+        leaves the floor again, it stays where it touched, level, on the floor: no push into the floor,
+        no drag along it."""
         out = np.zeros(BODY)
         if self.step_gain <= 0.0 or self._sim_steps == 0 or not (self.t_release < t <= self.t_end):
             return out
         m, d, kin = self.model, self.data, self.kin
-        loads = {s: support[s][0] for s in SIDES}
-        if min(loads.values()) >= 120.0 or max(loads.values()) < 60.0:
+        for side in SIDES:                             # where each foot touched down; forgotten once it lifts
+            if support[side][0] <= self.config["pd"]["loaded_point_n"]:
+                self.spot[side] = None
+            elif self.spot[side] is None:
+                self.spot[side] = self.soles.center_world(d, side)[:2].copy()
+        one = self._one_foot_down(t, support)
+        if one is None or one[2] <= 1e-4:
             return out
-        swing = "right" if loads["left"] >= loads["right"] else "left"
-        planted = "left" if swing == "right" else "right"
-        alpha = float(np.clip((t - self.t_release) / 0.12, 0.0, 1.0))
-        fade = float(np.clip(1.0 - loads[swing] / 120.0, 0.0, 1.0))
-        gain = alpha * fade
-        if gain <= 1e-4:
-            return out
+        planted, swing, gain = one
         mujoco.mj_subtreeVel(m, d)
         com = d.subtree_com[kin.pelvis_id]
         vel = d.subtree_linvel[kin.pelvis_id]
@@ -531,8 +571,11 @@ class PlanFollower:
         rad = float(np.linalg.norm(p_des[:2]))
         if rad > r_lim:
             p_des[:2] *= r_lim / rad
-        if p_plan[2] <= 0.006:
-            p_des[2] = -0.002
+        if p_plan[2] <= 0.006:                         # the plan has it down:
+            if self.spot[swing] is not None:           # it touches: it stays there, on the floor
+                p_des = np.r_[self.spot[swing], 0.0]
+            else:                                      # it reaches for the floor
+                p_des[2] = -0.002
         body = self.soles.body[swing]
         p_cur = self.soles.center_world(d, swing)
         rot_cur = d.xmat[body].reshape(3, 3)
@@ -594,6 +637,87 @@ class PlanFollower:
             if all(support[side][1]):
                 out[j] -= self.heading * (self.kp[j] * err + self.kd[j] * err_v)
         return out
+
+    def _tilt_torques(self, t, stance, weight):
+        """Pelvis tilt feedback (pd.pelvis_tilt_gains [kp, kd]) while one foot carries the robot after
+        release (_one_foot_down: its stance side and weight). Joint feedback holds the hip angles, not
+        the pelvis's tilt in the world, which follows the stance foot and ankle. The stance hip's pitch
+        and roll put on the pelvis the horizontal torque -weight (kp e + kd de) that turns it back
+        toward the plan's tilt: e the rotation from the plan's pelvis up axis to the actual one, de its
+        angular velocity relative to the plan's (a hip torque tau turns the pelvis, the joint's parent
+        side, by -tau times the joint axis). Yaw is the heading feedback's."""
+        out = np.zeros(BODY)
+        kp, kd = self.tilt_gains
+        if weight <= 0.0 or (kp == 0.0 and kd == 0.0):
+            return out
+        d, kin = self.data, self.kin
+        rot = d.xmat[kin.pelvis_id].reshape(3, 3)
+        up = self.up_ref(t)
+        err = np.cross(up / np.linalg.norm(up), rot[:, 2])
+        err_v = rot @ d.qvel[3:6] - self.spin_ref(t)
+        want = -weight * (kp * err[:2] + kd * err_v[:2])
+        i = SIDES.index(stance)
+        joints = [self.hip_pitch[i], self.hip_roll[i]]
+        axes = np.array([d.xaxis[int(kin.act_joint_ids[j])][:2] for j in joints]).T
+        out[joints] = np.linalg.lstsq(-axes, want, rcond=None)[0]
+        return out
+
+    def _foot_forces(self):
+        """The floor's total force on each foot now (world frame, N)."""
+        m, d = self.model, self.data
+        out = {side: np.zeros(3) for side in SIDES}
+        force = np.zeros(6)
+        for i in range(d.ncon):
+            con = d.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+            if self.floor_geom not in (g1, g2):
+                continue
+            other = g2 if g1 == self.floor_geom else g1
+            for side, fg in self.foot_geoms.items():
+                if other == fg:                        # the contact frame's force acts on geom2, from geom1
+                    mujoco.mj_contactForce(m, d, i, force)
+                    sign = 1.0 if g1 == self.floor_geom else -1.0
+                    out[side] += sign * (con.frame.reshape(3, 3).T @ force[:3])
+        return out
+
+    def _sole_limit(self, tau):
+        """pd.sole_margin_m: each foot the floor pushes with more than pd.loaded_point_n gets at most the
+        ankle torques its sole can carry with sole_margin_m to spare. On a foot at rest on the floor (its
+        own mass and motion small) the floor's force F at the centre of pressure p and the ankle's pitch
+        and roll torques balance about each ankle axis j: tau_j = -(p - o_j) . (F x a_j), o_j and a_j the
+        joint's anchor and axis, p on the sole. Torques that call for p beyond the sole's outline cannot
+        be carried: they tip the foot onto its edge, where it rolls (and the CoM feedback pushes harder).
+        Such a p moves toward the sole's centre until it is sole_margin_m inside the outline, and the
+        ankle gets the torques of that p. Changes tau (the actuators' torques) in place."""
+        d, kin = self.data, self.kin
+        for side, F in self._foot_forces().items():
+            if F[2] <= self.config["pd"]["loaded_point_n"]:
+                continue
+            body = self.soles.body[side]
+            rot = d.xmat[body].reshape(3, 3)
+            under = d.xpos[body] + self.soles.center[side][2] * rot[:, 2]   # the sole plane below the ankle
+            joints = ANKLES[side]
+            arms = [np.cross(F, d.xaxis[int(kin.act_joint_ids[j])]) for j in joints]
+            off = np.array([(under - d.xanchor[int(kin.act_joint_ids[j])]) @ arm for j, arm in zip(joints, arms)])
+            lever = np.array([[rot[:, 0] @ arm, rot[:, 1] @ arm] for arm in arms])   # tau = -(lever @ p + off)
+            p = np.linalg.solve(lever, -tau[list(joints)] - off)                    # in the foot frame
+            inside = self._inside_sole(side, p)
+            if inside is not None:
+                tau[list(joints)] = -(lever @ inside + off)
+        return tau
+
+    def _inside_sole(self, side, p):
+        """None if the foot-frame point p is at least pd.sole_margin_m inside the side's sole outline;
+        else where the line from the sole's centre to p enters that margin."""
+        normal, offset = self.sole_edges[side]
+        limit = offset - self.sole_margin
+        if (normal @ p <= limit).all():
+            return None
+        center = self.soles.center[side][:2]
+        step = normal @ (p - center)
+        out = step > 0.0
+        s = float(np.min((limit[out] - normal[out] @ center) / step[out]))
+        return center + min(max(s, 0.0), 1.0) * (p - center)
 
     def _start_state(self):
         """The plan's first pose, soles on the floor, the shot at its cradle spot in the hand."""
@@ -662,6 +786,11 @@ class PlanFollower:
                 tau[:BODY] += self._balance_torques(t, support)
             if self.heading:
                 tau[:BODY] += self._heading_torques(t, support)
+            one = self._one_foot_down(t, support)
+            if one is not None:
+                tau[:BODY] += self._tilt_torques(t, one[0], one[2])
+            if self.sole_margin is not None and t > self.t_release and self._sim_steps > 0:
+                self._sole_limit(tau)
         return tau
 
     def run(self, after_s=None, until_landing=True, max_s=None):

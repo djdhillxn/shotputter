@@ -364,8 +364,17 @@ playback:
     hip_balance_gain: 60.0           # post-release trunk rate damping (N m s / rad) through the stance
                                      # hip pitch and roll when both feet share support (0: off)
     step_gain: 0.45                  # post-release Cartesian swing-foot grounding and capture-point
-                                     # step adjustment gain (0: off)
+                                     # step adjustment gain (0: off); a foot that touches down where the
+                                     # plan has it down stays where it touched, on the floor (no push into
+                                     # it, no drag along it) until it lifts again
     step_ik_damping: 0.05            # damped-least-squares regularization of the swing-foot leg IK
+    sole_margin_m: 0.01              # after release, a foot the floor pushes with more than loaded_point_n
+                                     # gets at most the ankle torques that keep its centre of pressure this
+                                     # far inside its sole's outline (null: no limit); more only tips the
+                                     # foot onto its edge, and from there it rolls
+    pelvis_tilt_gains: [600.0, 60.0] # after release, while one foot carries the robot and the other swings
+                                     # or lands: the stance hip's pitch and roll turn the pelvis back toward
+                                     # the plan's tilt (N m / rad, N m s / rad; [0.0, 0.0]: off)
     loaded_point_n: 20.0             # a sole point loaded more than this supports its foot
     min_support_span_m: 0.03         # an ankle moves its foot's centre of pressure only along a direction
                                      # its supporting points span by this much: fore-aft for ankle pitch,

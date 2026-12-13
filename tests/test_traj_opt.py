@@ -314,7 +314,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         default = next(b for b in self.problem.blocks if b["kind"] == "release")
         self.assertEqual(block["size"], default["size"] + 1)
         row = block["start"] + block["size"] - 1
-        self.assertEqual((p.cl[row], p.cu[row]), (1.95, 2.05))
+        tolerance = config["objective"]["target_tolerance_m"]
+        np.testing.assert_allclose((p.cl[row], p.cu[row]), (2.0 - tolerance, 2.0 + tolerance), rtol=0, atol=1e-12)
         self.assertEqual(p.constraints(z)[row], p.release(X, dur)["distance"])
         terms = p.objective_terms(z)
         self.assertAlmostEqual(terms["torque_integral"], float(np.sum(p.steps(dur) * np.sum(Tq ** 2, axis=1))), places=12)
@@ -704,6 +705,87 @@ class ThrowOptimizationTests(unittest.TestCase):
         # Exponentially braked settle path caps initial velocity coasting well below old Hermite 0.148 * T * v0
         q_mid, _, _ = f.finisher.reference(t0 + 0.3 * f.finish["ease_s"])
         self.assertLess(q_mid[0] - q0[0], 0.05)
+
+    def test_playback_asks_a_loaded_foot_only_for_what_its_sole_can_carry(self):
+        """pd.sole_margin_m: ankle torques that call for a centre of pressure beyond a loaded sole (40 N m
+        on the left ankle's roll) become those of the point where the line from
+        the sole's centre to it enters the margin: the floor's force there balances them about both
+        ankle axes. Torques the sole can carry, and a foot in the air, keep theirs."""
+        from src.playback import PlanFollower
+        from src.stance import ANKLES
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            f = PlanFollower(run_dir)
+        m, d, kin = f.model, f.data, f.kin
+        d.qpos[2] -= 0.002                               # the start stance, both soles pressed into the floor
+        mujoco.mj_forward(m, d)
+        F = f._foot_forces()["left"]
+        self.assertGreater(F[2], f.config["pd"]["loaded_point_n"])
+        joints = list(ANKLES["left"])
+        rot = d.xmat[f.soles.body["left"]].reshape(3, 3)
+        under = d.xpos[f.soles.body["left"]] + f.soles.center["left"][2] * rot[:, 2]
+
+        def cop(tau):                                    # the point of the sole whose force balances tau
+            rows, rhs = [], []
+            for j in joints:
+                a, o = d.xaxis[kin.act_joint_ids[j]], d.xanchor[kin.act_joint_ids[j]]
+                arm = np.cross(F, a)                     # tau_j + (p - o_j) . (F x a_j) = 0
+                rows.append([rot[:, 0] @ arm, rot[:, 1] @ arm])
+                rhs.append(-tau[j] - (under - o) @ arm)
+            return np.linalg.solve(np.array(rows), np.array(rhs))
+
+        hull = ConvexHull(f.soles.outline["left"][:, :2])
+        inside = lambda p: -np.max(hull.equations[:, :2] @ p + hull.equations[:, 2])   # distance in from the edge
+        small = np.zeros(m.nu)
+        small[joints] = [2.0, -1.0]
+        self.assertGreater(inside(cop(small)), f.sole_margin)
+        np.testing.assert_array_equal(f._sole_limit(small.copy()), small)
+        big = small.copy()
+        big[joints[1]] = 40.0
+        asked = cop(big)
+        self.assertLess(inside(asked), 0.0)              # beyond the sole
+        limited = f._sole_limit(big.copy())
+        got = cop(limited)
+        self.assertAlmostEqual(inside(got), f.sole_margin, places=9)
+        center = f.soles.center["left"][:2]
+        (gx, gy), (ax, ay) = got - center, asked - center
+        self.assertAlmostEqual(gx * ay - gy * ax, 0.0, places=12)                  # on that line
+        self.assertGreater((got - center) @ (asked - center), 0.0)
+        np.testing.assert_array_equal(np.delete(limited, joints), np.delete(big, joints))
+        d.qpos[2] += 0.05                                # in the air: nothing to carry, nothing changes
+        mujoco.mj_forward(m, d)
+        np.testing.assert_array_equal(f._sole_limit(big.copy()), big)
+
+    def test_playback_turns_a_tilted_pelvis_back_through_the_stance_hip(self):
+        """pd.pelvis_tilt_gains: with one foot down after release, a pelvis tilted 0.05 rad further than
+        the plan's (about the world x axis) gets torques on the stance hip's pitch and roll only, whose
+        reaction on the pelvis turns it back with kp times that tilt; no weight, no torque."""
+        from src.playback import PlanFollower
+        with tempfile.TemporaryDirectory() as run_dir:
+            T.save_solution(self.problem, self.z, run_dir)
+            f = PlanFollower(run_dir)
+        m, d, kin = f.model, f.data, f.kin
+        k = self.problem.r + 1                           # a knot after release
+        t = f.plan["t"][k]
+        joints = [f.hip_pitch[0], f.hip_roll[0]]         # the left foot carries the robot
+
+        def on_pelvis(turn):                             # the stance hip's reaction on the pelvis, its up axis
+            d.qpos[:] = f.plan["qpos"][k]
+            mujoco.mju_mulQuat(d.qpos[3:7], np.array([np.cos(turn / 2), np.sin(turn / 2), 0.0, 0.0]),
+                               f.plan["qpos"][k][3:7].copy())
+            d.qvel[:] = 0.0
+            mujoco.mj_kinematics(m, d)
+            tau = f._tilt_torques(t, "left", 1.0)
+            self.assertLessEqual(set(np.flatnonzero(tau)), set(joints))
+            axes = np.array([d.xaxis[kin.act_joint_ids[j]] for j in joints]).T
+            return -(axes @ tau[joints]), d.xmat[kin.pelvis_id].reshape(3, 3)[:, 2].copy()
+
+        straight, up = on_pelvis(0.0)
+        tilted, up_tilted = on_pelvis(0.05)
+        kp = f.tilt_gains[0]
+        np.testing.assert_allclose((tilted - straight)[:2], -kp * np.cross(up, up_tilted)[:2], rtol=1e-9, atol=1e-9)
+        self.assertLess((tilted - straight)[0], -0.5 * kp * np.sin(0.05))   # back about x
+        np.testing.assert_array_equal(f._tilt_torques(t, "left", 0.0), 0.0)
 
     def test_two_foot_recovery_balanced_end_and_joint_margins(self):
         """finish.recovery_knots, min_foot_share, end_left_share, the arrival at rest over the last 2
