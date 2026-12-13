@@ -220,7 +220,7 @@ objective:
   #                    guidance fade out over continuation; the final round minimizes E alone.
   kind: max_distance               # max_distance or target_distance
   target_distance_m: null          # [D*] target_distance only: where to land, m past the rim
-  target_tolerance_m: 0.05         # [delta] target_distance only: planned distance tolerance (m)
+  target_tolerance_m: 0.01         # [delta] target_distance only: planned distance tolerance (m)
   target_physics_tolerance_m: 0.20 # target_distance only: measured distance tolerance (m)
   keyframe_pull:                   # [w_p, w_o, w_theta] pull per pose coordinate (diagonal of [Q_a])
     pelvis_position: 4.0

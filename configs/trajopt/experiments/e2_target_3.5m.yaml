@@ -1,4 +1,4 @@
-# E2, target distance at least effort: land 3.5 m past the rim (within target_tolerance_m, 0.05 m)
+# E2, target distance at least effort: land 3.5 m past the rim (within target_tolerance_m, 0.01 m)
 # with the least effort E = sum_k dt_k |tau_k / tau_max|^2, at the nominal caps (100 %).
 extends: ../optimization.yaml
 robot:
