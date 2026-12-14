@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from docs.collect_experiments import physics_problem, pick, start_row, replay_start
+from docs.collect_experiments import physics_problem, pick, start_row, replay_start, table_tex
 
 
 def metrics(reason="commanded_release", actual=1.005, distance=4.0, carry_n=0.0, after_n=0.0):
@@ -83,6 +83,22 @@ class ExperimentCollectorTests(unittest.TestCase):
             self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
                              ("candidate_01", 2, False))
 
+    def test_portfolio_keeps_a_valid_solver_plan(self):
+        """The solver's own plan (candidate_00) stands whenever it passes, even if a backup throws
+        farther (E1) or takes less effort (E2): a backup only replaces a solver plan that fails."""
+        for target, distances in ((None, (4.0, 4.5, 4.2)), (4.0, (4.0, 4.1, 3.9))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
+                start = self._portfolio(folder, target)           # efforts 1, 2 and 0.5
+                def play(candidate, config=None, pictures=True):
+                    i = int(candidate.name[-2:])
+                    (candidate / "metrics.json").write_text(json.dumps(metrics(distance=distances[i])))
+                    (candidate / "rollout.npz").write_bytes(bytes([i]))
+                replay_start(start, play_fn=play)
+                report = json.loads((start / "candidate_selection.json").read_text())
+                self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
+                                 ("candidate_00", 3, True))
+                self.assertEqual((start / "plan.npz").read_bytes(), b"\x00")
+
     def test_portfolio_rejects_terminal_tilt_violation(self):
         with tempfile.TemporaryDirectory() as folder:
             start = self._portfolio(folder)
@@ -143,8 +159,8 @@ class ExperimentCollectorTests(unittest.TestCase):
     def test_portfolio_uses_lowest_effort_among_valid_target_candidates(self):
         with tempfile.TemporaryDirectory() as folder:
             start = self._portfolio(folder, target=4.0)
-            # Raw effort remains the physical ranking metric even when the final
-            # regularized objective would favor a different candidate.
+            # The solver's plan misses the target in physics; raw effort ranks the backups even
+            # when the final regularized objective would favor the other one.
             for i, total in enumerate((1.1, 2.1, 3.0)):
                 path = start / "candidates" / f"candidate_{i:02d}" / "summary.json"
                 summary = json.loads(path.read_text())
@@ -152,12 +168,12 @@ class ExperimentCollectorTests(unittest.TestCase):
                 path.write_text(json.dumps(summary))
             def play(candidate, config=None, pictures=True):
                 i = int(candidate.name[-2:])
-                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.1, 4.15, 3.95)[i])))
+                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.3, 4.15, 3.95)[i])))
                 (candidate / "rollout.npz").write_bytes(bytes([i]))
             replay_start(start, play_fn=play)
             report = json.loads((start / "candidate_selection.json").read_text())
             self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
-                             ("candidate_02", 3, True))
+                             ("candidate_02", 2, False))
             self.assertEqual(start_row(start)[0]["E"], 0.5)
 
     def test_portfolio_never_promotes_contact_invalid_alternative(self):
@@ -168,7 +184,9 @@ class ExperimentCollectorTests(unittest.TestCase):
                 f.write("solver: {contact_scaling: {slip: 1.0e5}}\n")
             def play(candidate, config=None, pictures=True):
                 i = int(candidate.name[-2:])
-                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4.0, 4.5, 5.0)[i])))
+                # the solver's plan falls: the choice is among the backups
+                (candidate / "metrics.json").write_text(json.dumps(dict(metrics(distance=(4.0, 4.5, 5.0)[i]),
+                                                                        fell=i == 0, stood=i > 0)))
                 (candidate / "rollout.npz").write_bytes(bytes([i]))
             replay_start(start, play_fn=play)
             report = json.loads((start / "candidate_selection.json").read_text())
@@ -194,7 +212,8 @@ class ExperimentCollectorTests(unittest.TestCase):
                     path.write_text(json.dumps(summary))
                 def play(candidate, config=None, pictures=True):
                     i = int(candidate.name[-2:])
-                    (candidate / "metrics.json").write_text(json.dumps(metrics(distance=4.+i)))
+                    (candidate / "metrics.json").write_text(json.dumps(dict(metrics(distance=4.+i),
+                                                                            fell=i == 0, stood=i > 0)))
                     (candidate / "rollout.npz").write_bytes(bytes([i]))
                 replay_start(start, play_fn=play)
                 report = json.loads((start / "candidate_selection.json").read_text())
@@ -214,12 +233,29 @@ class ExperimentCollectorTests(unittest.TestCase):
                 path.write_text(json.dumps(summary))
             def play(candidate, config=None, pictures=True):
                 i = int(candidate.name[-2:])
-                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(4., 4.5, 5.)[i])))
+                (candidate / "metrics.json").write_text(json.dumps(dict(metrics(distance=(4., 4.5, 5.)[i]),
+                                                                        fell=i == 0, stood=i > 0)))
                 (candidate / "rollout.npz").write_bytes(bytes([i]))
             replay_start(start, play_fn=play)
             report = json.loads((start / "candidate_selection.json").read_text())
             self.assertEqual(report["selected"], "candidate_01")
             self.assertFalse(report["candidates"][2]["plan_ok"])
+
+    def test_backups_are_marked_and_the_solver_plans_reported_alone(self):
+        """pick names the plan the reported start used (plan_used) and makes the same pick among the
+        starts' own solver plans alone; the table marks a throw from a backup with a double dagger."""
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)                       # start_00 has a bank, the others none
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                (candidate / "metrics.json").write_text(json.dumps(dict(metrics(distance=(4.7, 4.5, 4.2)[i]),
+                                                                        fell=i == 0, stood=i > 0)))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            row = pick(start.parent)
+            self.assertEqual((row["start"], row["plan_used"], row["valid"], row["D_phys"]), (0, "candidate_01", 3, 4.5))
+            self.assertEqual((row["solver_valid"], row["D_phys_solver"]), (2, 4.0))
+            self.assertIn(r"$100\%$$^\ddagger$ &", table_tex([{"cap_pct": 100, "row": row}], []))
 
     def test_portfolio_legacy_run_replays_once(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Reproduce the paper's experiments: E1, the maximum distance with every motor at 100, 80 and 60 %
-# strength (plan and physics), and E2, five target distances at least effort. For every setting in
+# strength (plan and physics), and E2, three target distances at least effort. For every setting in
 # configs/trajopt/experiments/ it solves the trajectory optimization (the config's three starts, in
-# parallel), replays each start in MuJoCo physics, and at the end collects the results into
-# docs/experiments/ (the paper's results table and the data of its experiment figure).
+# parallel), replays in MuJoCo physics every plan each start kept (--play-candidates: the solver's own
+# plan stays whenever it passes, else the best valid backup plan of the same solve takes its place),
+# and at the end collects the results into docs/experiments/ (the paper's results table and the data
+# of its experiment figure). The replays draw no pictures: python -m src.traj_opt --play START does.
 #
-#   bash run_experiments.sh                  # all 8 settings, one after another
+#   bash run_experiments.sh                  # every setting, one after another
 #   bash run_experiments.sh e1_cap_060       # only the settings named (config file names without .yaml)
 #
 # Run it from any folder with the shotputter conda environment active. One setting runs at a time.
@@ -38,8 +40,8 @@ print(repo_path(load_yaml(sys.argv[1])["output"]["dir"]))' "$config")      # the
   for start in "$run"/start_*; do
     [ -d "$start" ] || continue
     [ -f "$start/metrics.json" ] && continue
-    echo "=== $name: physics replay of $(basename "$start") ($(date '+%H:%M'))"
-    python -m src.traj_opt --play "$start" || failed="$failed $name/$(basename "$start")"
+    echo "=== $name: physics replay of $(basename "$start") and its backup plans ($(date '+%H:%M'))"
+    python -m src.traj_opt --play-candidates "$start" || failed="$failed $name/$(basename "$start")"
   done
 done
 

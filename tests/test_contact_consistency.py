@@ -13,6 +13,9 @@ class ContactConsistencyTests(TestCase):
         p = T.ThrowProblem.__new__(T.ThrowProblem)
         p.cfg = T.default_config()
         p.cfg["feet"]["slip_reference_step_s"] = reference
+        # v12's contact scales, off in optimization.yaml since 2026-12-14
+        p.cfg["solver"]["contact_scaling"] = {"slip": 1.0e5, "complementarity": 1.0e2,
+                                              "capture_complementarity": 1.0e2, "friction": 1.0e2}
         p.slip_reference_step = reference
         p.kind, p.N, p.nc, p.per_foot = "max_distance", 3, 1, 1
         p.seg, p.ds = np.arange(3), np.array([.1, .2, .4])
@@ -156,8 +159,8 @@ class ContactConsistencyTests(TestCase):
         from src.configuration import OPTIMIZATION_YAML, load_optimization
         for path in (Path(OPTIMIZATION_YAML).parent / "experiments").glob("*.yaml"):
             cfg = T.check_config(load_optimization(path))
-            self.assertEqual(cfg["feet"]["slip_reference_step_s"], .02)
-            self.assertEqual(T.contact_scales(cfg)["friction"], 100.)
+            self.assertIsNone(cfg["feet"]["slip_reference_step_s"])
+            self.assertEqual(set(T.contact_scales(cfg).values()), {1.0})
         for bad in (0., -1., True, "0.02", np.nan, np.inf):
             cfg = T.default_config()
             cfg["feet"]["slip_reference_step_s"] = bad

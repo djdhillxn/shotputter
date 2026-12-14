@@ -1,10 +1,10 @@
 """Collect the paper's experiments into the files the paper and the slides read.
 
 For every setting in configs/trajopt/experiments/ (E1: maximum distance with every body motor at 100,
-80 and 60 % strength, robot.motor_strength, in the plan and in physics; E2: five target distances at
+80 and 60 % strength, robot.motor_strength, in the plan and in physics; E2: three target distances at
 least effort) this reads the run in its
-output.dir (each start's summary.json and config.yaml, and metrics.json once --play has replayed
-it), picks the start to report and writes, in docs/experiments/:
+output.dir (each start's summary.json and config.yaml, and metrics.json once --play-candidates has
+replayed it), picks the start to report and writes, in docs/experiments/:
 
     e1.csv     E1, one row per cap (60, 80, 100 %), every metric: the figure's dashed line
     e2.csv     E2, one row per target, then the 100 % run as the curve's end point: its solid line
@@ -23,6 +23,10 @@ throws farthest in physics (E1) or has the least torque effort (E2), including i
 checks. "valid" in the CSV counts those starts.
 If none passes, a diagnostic start is reported with a note (and a dagger in the table). E2 misses
 are excluded from the numerical results in the CSV and table; their run artifacts are preserved.
+A start's plan is the solver's own unless that one failed in physics: then --play-candidates
+(replay_start) put the best valid backup plan of the same solve in its place, plan_used in the CSV
+names it and the table gives the setting a double dagger. The same pick among the solver's own plans
+alone gives solver_valid, D_phys_solver and E_solver: what the backups changed.
 Planned numbers come from summary.json (D_plan, and E = sum_k dt_k |tau_k / tau_max|^2), physics
 numbers from metrics.json (D_phys and the release speed, elevation and height).
 
@@ -48,9 +52,9 @@ SECTOR_HALF_ANGLE_DEG = 17.46        # World Athletics: the landing sector is 34
 RELEASE_TIME_TOLERANCE_S = 0.025     # separation time relative to the planned release
 TARGET_PHYSICS_TOLERANCE_M = 0.20   # default for older configs without the field
 SELF_CONTACT_LIMIT_N = 50.0          # the robot's bodies on each other: a hit above this, a graze below
-COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid",
-           "D_plan", "D_phys", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan", "z_rel_plan",
-           "E", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
+COLUMNS = ("setting", "cap_pct", "target_m", "start", "starts", "valid", "plan_used", "solver_valid",
+           "D_plan", "D_phys", "D_phys_solver", "v_rel", "theta_rel", "z_rel", "v_rel_plan", "theta_rel_plan",
+           "z_rel_plan", "E", "E_solver", "t_rel", "T_turn", "T_strike", "T_follow", "follow_set_by",
            "fell", "stood", "feet_radius_m", "sector_deg", "note")
 
 
@@ -146,6 +150,9 @@ def start_row(folder):
     if m is not None:
         row.update(fell=int(m["fell"]), stood=int(m["stood"]) if "stood" in m else None,
                    feet_radius_m=m["feet_max_radius_m"])
+    selection = folder / "candidate_selection.json"
+    if selection.exists():                   # the plan --play-candidates put in this start folder
+        row["plan_used"] = json.loads(selection.read_text())["selected"]
     problem = physics_problem(m, target, objective.get("target_physics_tolerance_m", TARGET_PHYSICS_TOLERANCE_M))
     if not all(math.isfinite(row[key]) for key in ("D_plan", "E")):
         plan_ok = False
@@ -163,14 +170,14 @@ REPLAY_FILES = ("metrics.json", "rollout.npz")
 
 
 def replay_start(folder, config=None, *, play_fn=None):
-    """Replay a start's portfolio and promote the best valid physical throw.
+    """Replay every plan a start kept and promote one: the solver's own (candidate_00) whenever it
+    passes, else the best valid backup of the same solve (E1: the farthest in physics, E2: the least
+    planned effort), else candidate_00 again as the diagnostic choice (provided it replayed).
 
-    The same start_row gate used for publication decides validity. E1 ranks measured
-    distance, E2 ranks planned effort. Candidate_00 is the old nominal winner, and
-    remains the diagnostic choice if nothing passes (provided it replayed). All
-    alternatives and outcomes are retained. No figures are rendered during screening.
-    Legacy single-plan runs still work. A new call replays all candidates; never reuse
-    stale metrics from a different controller configuration.
+    The same start_row gate used for publication decides validity. All plans and outcomes are
+    retained (candidate_selection.json). No figures are rendered during screening. Legacy
+    single-plan runs still work. A new call replays all candidates; never reuse stale metrics
+    from a different controller configuration.
     """
     if play_fn is None:
         from src.playback import play as play_fn
@@ -226,7 +233,9 @@ def replay_start(folder, config=None, *, play_fn=None):
             outcome.update(physics_problem=f"replay error: {exc}", replay_error=str(exc))
         print(f"{entry['id']}: valid={outcome['valid']} | D_phys={outcome.get('D_phys')} | "
               f"E={outcome.get('E')} | {outcome.get('physics_problem') or 'passed'}", flush=True)
-    if valid:
+    if outcomes[0]["valid"]:                 # the solver's own plan stands whenever it passes
+        selected = bank / ids[0]
+    elif valid:
         selected = max(valid, key=lambda item: item[1]["D_phys"] if farthest else -item[1]["E"])[0]
     else:
         selected = replayed[0][0] if replayed else None
@@ -251,13 +260,23 @@ def replay_start(folder, config=None, *, play_fn=None):
     print(f"Selected {selected.name}: {len(valid)}/{len(entries)} valid candidates", flush=True)
     return json.loads((folder / "metrics.json").read_text())
 
+def solver_plan(start):
+    """A start's own solver plan: candidate_00 of its bank once --play-candidates has replayed the start
+    (it may have put a backup in the start folder), else the start folder itself."""
+    nominal = start / "candidates" / "candidate_00"
+    return nominal if (start / "candidate_selection.json").exists() and (nominal / "summary.json").exists() else start
+
+
 def pick(run, farthest=True):
     """The start to report for a run folder (None before it is solved), with starts, valid and note.
     Of the valid starts (they pass the optimizer's test and the physics checks), the one that throws
     farthest in physics; with farthest False (a target distance), the one with the least torque effort.
     If none is valid, a diagnostic start: the farthest plan (or the least effort) of the
-    starts that pass the optimizer's test."""
-    starts = [start_row(d) for d in sorted(Path(run).glob("start_*")) if (d / "summary.json").exists()]
+    starts that pass the optimizer's test. solver_valid, D_phys_solver and E_solver: how many of the
+    starts' own solver plans are valid and the same pick among those alone (None if none is): the
+    result without the backups."""
+    folders = [d for d in sorted(Path(run).glob("start_*")) if (d / "summary.json").exists()]
+    starts = [start_row(d) for d in folders]
     if not starts:
         return None
     valid = [st for st in starts if st[1] and st[2] is None]
@@ -267,7 +286,10 @@ def pick(run, farthest=True):
                                 else min(pool, key=lambda st: st[0]["E"]))
     note = "" if valid else (problem if plan_ok or problem == "missed target in plan"
                              else "no start passes the optimizer's test")
-    return dict(row, starts=len(starts), valid=len(valid), note=note)
+    solver = [r for r, ok, why, _ in map(start_row, map(solver_plan, folders)) if ok and why is None]
+    best = (max(solver, key=lambda r: r["D_phys"]) if farthest else min(solver, key=lambda r: r["E"])) if solver else {}
+    return dict(row, starts=len(starts), valid=len(valid), note=note, solver_valid=len(solver),
+                D_phys_solver=best.get("D_phys"), E_solver=best.get("E"))
 
 
 def write_csv(path, rows):
@@ -299,12 +321,15 @@ def table_tex(e1, e2):
             return f"{label} & " + " & ".join([r"\tbd{--}"] * 6) + r" \\"
         cells = [(row["D_plan"], 2), (row.get("D_phys"), 2), (row.get("v_rel"), 2), (row.get("theta_rel"), 1),
                  (row.get("z_rel"), 2), (row["E"], 2)]
-        mark = "" if row["valid"] else r"$^\dagger$"
+        mark = (r"$^\dagger$" if not row["valid"]
+                else r"$^\ddagger$" if row.get("plan_used") not in (None, "candidate_00") else "")
         return f"{label}{mark} & " + " & ".join("--" if v is None else f"${v:.{p}f}$" for v, p in cells) + r" \\"
     lines = ["% WRITTEN BY docs/collect_experiments.py from the runs of configs/trajopt/experiments/: run it",
              "% again (python docs/collect_experiments.py), do not edit. A dagger marks a setting none of whose",
              "% starts passed the physics checks (its csv row says why); \\tbd{--} a setting not solved",
-             "% yet; -- one not replayed yet.", TABLE_HEAD]
+             "% yet; -- one not replayed yet. A double dagger marks a setting whose throw comes from a backup",
+             "% plan of its solve (the solver's own plan failed in physics; the csv's plan_used names it).",
+             TABLE_HEAD]
     lines.append(r"\multicolumn{7}{@{}l}{\emph{Maximum distance at a torque cap}} \\")
     lines += [line(rf"${s['cap_pct']}\%$", s["row"]) for s in sorted(e1, key=lambda s: -s["cap_pct"])]
     lines += [r"\midrule", r"\multicolumn{7}{@{}l}{\emph{Least effort for a target distance}} \\"]
@@ -325,6 +350,15 @@ def report(e1, e2):
         print(f"{s['setting']:16s} {r['start']:5d}  {r['valid']}/{r['starts']}  {f('D_plan', 2):>6s}  {f('D_phys', 2):>6s}"
               f"  {f('v_rel', 2):>5s}  {f('theta_rel', 1):>5s}  {f('z_rel', 2):>5s}  {f('E', 2):>5s}"
               f"  {r['T_follow']:.2f} ({r['follow_set_by']})  {r['note']}")
+    print("\nThe solver's own plans alone (without the backups of --play-candidates):")
+    for s in e1 + e2:
+        r = s["row"]
+        if r is None:
+            continue
+        best = ("--" if not r["solver_valid"] else f"D_phys {r['D_phys_solver']:.2f} m" if s["target_m"] is None
+                else f"E {r['E_solver']:.2f} s")
+        used = f"; the reported throw is backup {r['plan_used']}" if r.get("plan_used") not in (None, "candidate_00") else ""
+        print(f"  {s['setting']:16s} {r['solver_valid']}/{r['starts']} valid, best {best}{used}")
     top = next((s["row"] for s in e1 if s["cap_pct"] == 100 and s["row"]), None)
     others = [s for s in e1 + e2 if top and s["row"] and s["row"] is not top]
     if others:

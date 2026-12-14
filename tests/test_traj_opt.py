@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from copy import deepcopy
 
 import mujoco
 import numpy as np
@@ -12,12 +13,19 @@ from src import traj_opt as T
 from src.shot import ballistic_flight
 from src.utils import euler_to_quat, quat_to_euler
 
+# v12's contact scales and recovery caps, off in optimization.yaml since 2026-12-14: the tests of
+# those features switch them on with these.
+SCALED = {"slip": 1.0e5, "complementarity": 1.0e2, "capture_complementarity": 1.0e2, "friction": 1.0e2}
+RECOVERY = {"fraction": 0.78, "by_joint": [["ankle", 0.55], ["torso", 0.75], ["shoulder", 0.72],
+                                           ["elbow", 0.68], ["wrist", 0.68]], "ramp_fraction": 0.25}
+
 
 class ContactScalingTests(unittest.TestCase):
     def test_synthetic_rows_and_solver_feasibility(self):
         # Exercise the actual row mapper and solver interface without needing a robot state.
         p = object.__new__(T.ThrowProblem)
         p.cfg = T.default_config()
+        p.cfg["solver"]["contact_scaling"] = dict(SCALED)
         p.kind = "max_distance"
         p.blocks = [{"kind": "feet", "k": 1, "start": 0, "size": 3},
                     {"kind": "capture", "k": 2, "start": 3, "size": 5}]
@@ -154,6 +162,7 @@ class RobustPlanningTests(unittest.TestCase):
         from types import SimpleNamespace
         p = object.__new__(T.ThrowProblem)
         p.cfg, p.r = T.default_config(), 5
+        p.cfg["clearance"]["carry_min_distance_m"] = .01
         names = ["legs", "right arm-trunk", "left arm-trunk", "arms", "arms-legs",
                  "right hand-shoulders", "shoulders-torso", "shot-body"]
         p.tm = SimpleNamespace(groups=[(name,) for name in names], group_margin=np.full(8, .005))
@@ -195,9 +204,9 @@ class RobustPlanningTests(unittest.TestCase):
         from src.configuration import load_optimization, OPTIMIZATION_YAML
         for path in sorted((Path(OPTIMIZATION_YAML).parent / "experiments").glob("*.yaml")):
             cfg = T.check_config(load_optimization(path))
-            self.assertEqual(T.clearance_settings(cfg), (.01, .0001))
+            self.assertEqual(T.clearance_settings(cfg), (None, .0001))
             self.assertEqual(T.target_final_rate_scale(cfg), .25)
-            self.assertEqual(cfg["limits"]["recovery_torque"]["fraction"], .78)
+            self.assertIsNone(cfg["limits"]["recovery_torque"])
         for key, bad in (("carry_min_distance_m", .001), ("carry_min_distance_m", .05),
                          ("carry_min_distance_m", float("nan")), ("max_violation_m", -1),
                          ("max_violation_m", True)):
@@ -293,7 +302,8 @@ class RobustPlanningTests(unittest.TestCase):
 class RecoveryRefinementTests(unittest.TestCase):
     def test_recovery_caps_are_time_based_and_preserve_strength(self):
         cfg = T.default_config()
-        names = ["hip_pitch", "ankle_roll", "torso", "shoulder_pitch", "wrist_yaw"]
+        cfg["limits"]["recovery_torque"] = deepcopy(RECOVERY)
+        names =["hip_pitch", "ankle_roll", "torso", "shoulder_pitch", "wrist_yaw"]
         progress = np.array([0., 0.125, 0.25, 0.8, 1.])
         for strength in (0.6, 0.8, 1.0):
             cfg["robot"]["motor_strength"] = strength
@@ -313,9 +323,10 @@ class RecoveryRefinementTests(unittest.TestCase):
         np.testing.assert_array_equal(caps, np.tile(base, (len(progress), 1)))
         np.testing.assert_array_equal(end, base)
 
-    def test_actual_bounds_on_refined_grid(self):
+    def test_actual_bounds_on_the_grid(self):
         from types import SimpleNamespace
         cfg = T.default_config()
+        cfg["limits"]["recovery_torque"] = deepcopy(RECOVERY)
         p = object.__new__(T.ThrowProblem)
         p.cfg = cfg
         p.na, p.nb, p.nf = (cfg["time"]["knots"][s] for s in T.SEGMENTS)
@@ -325,7 +336,7 @@ class RecoveryRefinementTests(unittest.TestCase):
         p.ds = p.C[np.arange(p.N), p.seg]
         p.nc, p.nw = 14, 5
         p.mu, p.time_unit = cfg["feet"]["friction"], T.TIME_UNIT_S
-        p.capture_knots, p.ns = list(range(p.N - 66, p.N + 1)), 12
+        p.capture_knots, p.ns = list(range(p.N - cfg["finish"]["capture_knots"] + 1, p.N + 1)), 12
         p.tm = SimpleNamespace(names=["ankle_roll"] + ["hip_pitch"] * (T.BODY - 1),
                                q_lo=-np.ones(T.BODY), q_hi=np.ones(T.BODY), circle_r=1.,
                                caps=np.ones(p.nw), shot_weight=40.)
@@ -347,7 +358,7 @@ class RecoveryRefinementTests(unittest.TestCase):
             np.testing.assert_allclose(p.tau_caps[:p.r + 1], np.tile(p.tau_frac, (p.r + 1, 1)))
             np.testing.assert_allclose(p.ub[p.isettle()[0]], p.settle_tau_frac)
             np.testing.assert_allclose(p.tau_caps[-1, :2], strength * np.array([.55, .78]))
-            self.assertAlmostEqual(p.ub[p.idur(2)] * p.time_unit, 2.)
+            self.assertAlmostEqual(p.ub[p.idur(2)] * p.time_unit, 1.70)   # the follow's knots reach 1.70 s
             # No change to effort normalization or definition, even with tighter caps.
             torques = np.full((p.N, T.BODY), .1)
             durations = np.array([.8, .3, 1.5])
@@ -364,10 +375,11 @@ class RecoveryRefinementTests(unittest.TestCase):
                            ("ramp_fraction", 1.1), ("ramp_fraction", True),
                            ("by_joint", [["ankle", -1]]), ("by_joint", "ankle")):
             cfg = T.default_config()
+            cfg["limits"]["recovery_torque"] = deepcopy(RECOVERY)
             cfg["limits"]["recovery_torque"][field] = bad
             with self.assertRaises(ValueError):
                 T.check_config(cfg)
-        for bad in (True, 1, 84, 3.5):
+        for bad in (True, 1, 60, 3.5):
             cfg = T.default_config()
             cfg["finish"]["rest_knots"] = bad
             with self.assertRaises(ValueError):
@@ -376,25 +388,6 @@ class RecoveryRefinementTests(unittest.TestCase):
         cfg["limits"]["recovery_torque"] = None
         del cfg["finish"]["rest_knots"]
         T.check_config(cfg)
-
-    def test_refined_grid_preserves_recovery_windows(self):
-        cfg = T.default_config()
-        p = object.__new__(T.ThrowProblem)
-        p.na, p.nb, p.nf = (cfg["time"]["knots"][s] for s in T.SEGMENTS)
-        p.r, p.N = p.na + p.nb, p.na + p.nb + p.nf
-        p.seg = np.repeat([0, 1, 2], [p.na, p.nb, p.nf])
-        p.C = p._grid(cfg["time"]["fine"])
-        steps = p.steps(np.array([1., .42, 2.]))
-        np.testing.assert_allclose([steps[p.seg == i].sum() for i in range(3)], [1., .42, 2.])
-        self.assertLessEqual(steps[p.r:].max(), .030)
-        self.assertLessEqual(steps[p.na:p.r].max(), .015 + 1e-12)
-        # Time fractions from the original grid, not just proportional knot counts.
-        old = object.__new__(T.ThrowProblem)
-        old.na, old.nb, old.nf, old.r, old.N = 32, 20, 60, 52, 112
-        old.seg = np.repeat([0, 1, 2], [32, 20, 60])
-        old.C = old._grid(dict(ratio=3.5, into_strike=6, after_release=12, out_of_strike=8))
-        for k, k_old in ((17, 12), (20, 14), (14, 10)):
-            self.assertAlmostEqual(p.C[p.r:p.r + k, 2].sum(), old.C[old.r:old.r + k_old, 2].sum(), delta=.01)
 
     def test_sampled_residual_includes_release_and_uses_playback_torques(self):
         from types import SimpleNamespace
@@ -479,6 +472,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         from copy import deepcopy
         for kind in ("max_distance", "target_distance"):
             config = self.few_knots(self.bare(T.default_config()), follow=6)
+            config["feet"]["slip_reference_step_s"] = .02
+            config["solver"]["contact_scaling"] = dict(SCALED)
             config["finish"].update(capture_knots=4, capture_margin_m=0.025)
             if kind == "target_distance":
                 config = self.with_target(config, 3.5)
@@ -527,7 +522,10 @@ class ThrowOptimizationTests(unittest.TestCase):
     def test_contact_scaling_rejects_loaded_foot_slip(self):
         """A 2 mm move under 0.2 normalized load is below the old absolute tolerance but not the new one."""
         from unittest.mock import patch
-        p = T.ThrowProblem(self.model, self.problem.cfg)
+        cfg = deepcopy(self.problem.cfg)
+        cfg["feet"]["slip_reference_step_s"] = .02
+        cfg["solver"]["contact_scaling"] = dict(SCALED)
+        p = T.ThrowProblem(self.model, cfg)
         p.set_round(p.cfg["rounds"][-1])
         k, c = 2, 1
         X, _, F, _, dur = p.unpack(self.z)
@@ -999,18 +997,18 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertEqual(set(report["phase_errors"]), set(T.SEGMENTS))
         self.assertGreaterEqual(report["worst"]["error"], 0.)
 
-    def test_experiments_inherit_the_extended_recovery_grid(self):
+    def test_experiments_inherit_the_grid(self):
         config = T.default_config()
         problem = T.ThrowProblem(self.model, config)
-        self.assertEqual((problem.na, problem.nb, problem.nf), (32, 28, 84))
-        self.assertAlmostEqual(problem.reach[2], 2.04, places=2)
-        self.assertAlmostEqual(problem.ub[problem.idur(2)] * problem.time_unit, 2.0)
-        self.assertEqual(problem.capture_knots[0] - problem.r, 18)
-        self.assertEqual(problem.two_feet_from - problem.r, 20)
-        self.assertEqual(problem.n_sep, 14)
-        self.assertEqual(problem.rest_knots, 3)
+        self.assertEqual((problem.na, problem.nb, problem.nf), (32, 20, 60))
+        self.assertAlmostEqual(problem.reach[2], 1.70, places=2)
+        self.assertAlmostEqual(problem.ub[problem.idur(2)] * problem.time_unit, problem.reach[2])
+        self.assertEqual(problem.capture_knots[0] - problem.r, 13)
+        self.assertEqual(problem.two_feet_from - problem.r, 14)
+        self.assertEqual(problem.n_sep, 10)
+        self.assertEqual(problem.rest_knots, 2)
         self.assertEqual([b["k"] for b in problem.blocks if b["kind"] == "rest"],
-                         list(range(problem.N - 2, problem.N + 1)))
+                         list(range(problem.N - 1, problem.N + 1)))
         np.testing.assert_allclose(problem.ub[problem.itau(problem.r)], problem.tau_frac)
         np.testing.assert_allclose(problem.ub[problem.itau(problem.N - 1)], problem.settle_tau_frac)
         np.testing.assert_allclose(problem.ub[problem.isettle()[0]], problem.settle_tau_frac)
@@ -1043,7 +1041,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         KT = p._kinematic_terms(X, False)
         k, c = 2, 1                                     # a point of the left foot, the step into knot 2
         row = p._feet_columns(k)[2].index(("lift", c))
-        dur[p.seg[k - 1]] = p.slip_reference_step / p.ds[k - 1]
+        if p.slip_reference_step is not None:           # stated per reference step: make this step one
+            dur[p.seg[k - 1]] = p.slip_reference_step / p.ds[k - 1]
 
         def value(height, step, load):
             terms = [dict(e) for e in KT]

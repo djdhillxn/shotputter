@@ -80,7 +80,7 @@ bash run_experiments.sh
 ```
 
 For each setting, [run_experiments.sh](run_experiments.sh) solves the optimization from its three
-starts, replays every start in MuJoCo physics (`--play`), and at the end runs
+starts, replays every start in MuJoCo physics (`--play-candidates`), and at the end runs
 [docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
 (of the starts that the optimizer accepts and that, in physics, release on command within 25 ms of
 plan, never touch the shot again, end standing still on their soles alone and stay legal: the

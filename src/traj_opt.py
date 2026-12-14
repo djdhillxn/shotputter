@@ -81,7 +81,7 @@ measured cradle). The physics playback and the pose-file export of a run are in 
 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
     python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
-    python -m src.traj_opt --play-candidates RUN_DIR       # replay portfolio, promote valid winner
+    python -m src.traj_opt --play-candidates RUN_DIR       # replay all kept plans: the solver's unless it fails
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
     python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/waypoints/MY_POSE.json
@@ -2630,7 +2630,8 @@ def main():
     solving.add_argument("--workers", type=int, help="parallel processes (default: one per start, up to cores - 1)")
     solved =parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
-    solved.add_argument("--play-candidates", metavar="RUN_DIR", help="replay a start portfolio, select the best valid plan (no pictures)")
+    solved.add_argument("--play-candidates", metavar="RUN_DIR", help="replay every plan a start kept: the solver's own stays if it passes "
+                             "in physics, else the best valid backup takes its place (no pictures)")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
     solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
     solved.add_argument("--export", metavar="RUN_DIR", help="write one knot (--knot) as a keyframe pose file (--out)")
