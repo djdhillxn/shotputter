@@ -72,6 +72,7 @@ from .traj_opt import keyframe_files, load_run, load_scene, motor_strength
 from .utils import azimuth_deg, elevation_deg, heading, min_jerk, quat_to_euler, render_frames, world_vertices
 
 BODY = 27                 # actuators 0..26: legs, torso, arms (then the fingers)
+CONTACT_MODEL = "measured force, sole geometry"   # metrics.json: how playback sees each foot's support
 
 
 def playback_settings(config, where):
@@ -123,7 +124,9 @@ def toward(origin, p, normal, limit):
 
 
 class FootSupport(namedtuple("FootSupport", "points force cop loaded established span has_area", defaults=(False,))):
-    """Snapshot of actual floor support (world-frame SI units; span is foot-local xy)."""
+    """One foot's floor support (world frame, SI units). force, cop, loaded and established come from
+    MuJoCo's floor contacts on the foot; points (its sole points touching the floor, world) and span
+    and has_area (of its sole points near the floor, foot-local xy) from the sole model."""
     __slots__ = ()
 
     @property
@@ -132,12 +135,18 @@ class FootSupport(namedtuple("FootSupport", "points force cop loaded established
 
 
 class FootContactEstimator:
-    """Shared measurement for tracking, handover, ankle limits and TSID.
+    """Each foot's floor support, shared by tracking, handover, the ankle limit and TSID.
 
-    Only active floor-foot constraints with positive normal force contribute geometry.
-    Schmitt thresholds and dwell affect decisions, never the availability of a force point.
-    The controller calls mj_forward after every accepted physics substep, so these are the
-    current solved contacts, not a height-only prediction of future contacts.
+    MuJoCo measures the force: the active floor-foot contacts with positive normal force give each
+    foot's total force, its centre of pressure (contact moments included) and, through Schmitt
+    thresholds (enter_load_n, exit_load_n) and a dwell (min_contact_duration_s), whether it is loaded
+    and established. Not the geometry: on the mesh foot MuJoCo keeps one to four contacts, which on a
+    flat loaded sole often lie on a line or in a sliver of a few cm^2 (the sole is about 200 cm^2), so
+    they do not show where the foot can push. The sole model does: while the floor pushes a foot, its
+    sole points (Soles) within touch_height_m of the floor touch it (the TSID's contact points), and
+    those within support_height_m span its support (the ankle directions of _actual_support). The
+    controller calls mj_forward after every accepted physics substep, so these are the current solved
+    contacts.
     """
 
     def __init__(self, model, data, soles, floor_geom, settings):
@@ -147,9 +156,11 @@ class FootContactEstimator:
         self.enter = float(settings["enter_load_n"])
         self.exit = float(settings["exit_load_n"])
         self.dwell = float(settings["min_contact_duration_s"])
-        if (not np.isfinite([self.enter, self.exit, self.dwell]).all()
-                or not 0.0 < self.exit <= self.enter or self.dwell < 0.0):
-            raise ValueError("Invalid playback contact thresholds or dwell")
+        self.touch = float(settings["touch_height_m"])
+        self.near = float(settings["support_height_m"])
+        if (not np.isfinite([self.enter, self.exit, self.dwell, self.touch, self.near]).all()
+                or not 0.0 < self.exit <= self.enter or self.dwell < 0.0 or not 0.0 < self.touch <= self.near):
+            raise ValueError("Invalid playback contact thresholds, dwell or sole heights")
         self.reset()
 
     def reset(self):
@@ -192,54 +203,50 @@ class FootContactEstimator:
             points[side].append(point)
             forces[side] += force
             moments[side] += np.cross(point, force) + sign * (rot @ wrench[3:])
+        sole = self.soles.points_world(d)
+        per = self.soles.per_foot
         out = {}
-        for side in SIDES:
-            P = np.asarray(points[side], dtype=float).reshape(-1, 3)
+        for i, side in enumerate(SIDES):
+            pushed = len(points[side]) > 0
             F = forces[side]
             load = float(F[2])
             since = self.since[side]
             # Liftoff/zero force resets immediately, even inside the dwell window.
-            if not len(P) or load < self.exit:
+            if not pushed or load < self.exit:
                 since = None
             elif since is None and load >= self.enter:
                 since = now
             self.since[side] = since
+            mine = sole[i * per:(i + 1) * per] if pushed else np.zeros((0, 3))
+            near = mine[mine[:, 2] < self.near]
             body = self.soles.body[side]
-            local = (P - d.xpos[body]) @ d.xmat[body].reshape(3, 3)
-            span = np.ptp(local[:, :2], axis=0) if len(P) else np.zeros(2)
-            has_area = bool(len(P) >= 3 and np.linalg.matrix_rank(local[:, :2] - local[0, :2], tol=1e-4) == 2)
+            local = (near - d.xpos[body]) @ d.xmat[body].reshape(3, 3)
+            span = np.ptp(local[:, :2], axis=0) if len(near) else np.zeros(2)
+            has_area = bool(len(near) >= 3 and np.linalg.matrix_rank(local[:, :2] - local[0, :2], tol=1e-4) == 2)
             # Wrench CoP on the scene's horizontal z=0 floor (including contact moments).
             cop = np.array([-moments[side][1], moments[side][0]]) / load if load > 0.0 else None
-            out[side] = FootSupport(P, F, cop, since is not None,
+            out[side] = FootSupport(mine[mine[:, 2] < self.touch], F, cop, since is not None,
                                     since is not None and now - since + 1e-12 >= self.dwell, span, has_area)
         return out
 
 
 def support_boundary(points, margin=0.0):
-    """Convex support vertices in horizontal xy, conservatively inset about their centroid.
-
-    Accept 2D locations or 3D contact points (preserve their measured heights in the latter
-    case). For a point or line, a positive interior margin is impossible; keep only that
-    measured geometry. A tiny polygon's inset may collapse to its centre, never expand it.
-    """
+    """Convex support vertices of horizontal (xy) support points, conservatively inset about their
+    centroid. For a point or line, a positive interior margin is impossible; keep only that
+    geometry. A tiny polygon's inset may collapse to its centre, never expand it."""
     points = np.unique(np.asarray(points, dtype=float), axis=0)
     if len(points) <= 2:
         return points
     try:
-        hull = ConvexHull(points[:, :2])
+        hull = ConvexHull(points)
     except QhullError:
-        if points.shape[1] == 3:  # retain actual contact heights for the torque map
-            return points
         i, j = np.unravel_index(np.argmax(np.sum((points[:, None] - points[None, :])**2, axis=2)),
                                (len(points), len(points)))
         return points[[i, j]]
     poly = points[hull.vertices]
     center = poly.mean(axis=0)
-    # An interior xy point with a distinct measured height can be extreme in torque space.
-    if points.shape[1] == 3:
-        poly = points
     if margin > 0.0:
-        radius = float(np.min(-hull.equations[:, 2] - hull.equations[:, :2] @ center[:2]))
+        radius = float(np.min(-hull.equations[:, 2] - hull.equations[:, :2] @ center))
         scale = max(0.0, 1.0 - margin / radius) if radius > 0.0 else 0.0
         poly = center + scale * (poly - center)
     return poly
@@ -676,6 +683,12 @@ class PlanFollower:
         self.sole_margin = config["pd"]["sole_margin_m"]
         self.tilt_gains = config["pd"]["pelvis_tilt_gains"]
         self.spot = {side: None for side in SIDES}     # where each foot touched the floor (_swing_step_delta)
+        self.sole_edges = {}                           # each sole's outline: outward edge normals and offsets
+        for side in SIDES:
+            poly = self.soles.outline[side][:, :2]     # counter-clockwise, as a 2-D convex hull lists it
+            edge = np.roll(poly, -1, axis=0) - poly
+            normal = np.c_[edge[:, 1], -edge[:, 0]] / np.linalg.norm(edge, axis=1)[:, None]
+            self.sole_edges[side] = (normal, np.einsum("ij,ij->i", normal, poly))
         names = [self.model.joint(int(j)).name for j in kin.act_joint_ids[:BODY]]
         self.hip_yaw = (names.index("left_hip_yaw_joint"), names.index("right_hip_yaw_joint"))
         self.hip_pitch = (names.index("left_hip_pitch_joint"), names.index("right_hip_pitch_joint"))
@@ -806,7 +819,7 @@ class PlanFollower:
                                         contact_estimator=self.contact_estimator)
         self._held = None
         self.finish_report = {"mode": "balance", "from_s": round(float(t), 4), "stance_solved": bool(solved),
-                              "solver": self.finisher.solver, "contact_model": "measured",
+                              "solver": self.finisher.solver, "contact_model": CONTACT_MODEL,
                               "contact_velocity_gain": self.finisher.contact_velocity_gain}
 
     def _plan_references(self, t):
@@ -859,9 +872,11 @@ class PlanFollower:
         return self.support[int(np.clip(np.searchsorted(self.support_t, t) - 1, 0, len(self.support) - 1))]
 
     def _actual_support(self, t, measured=None):
-        """Measured support; during carry preserve planned load shares and intersect directions.
-
-        No planned support may authorize feedback for an unloaded foot after the first step.
+        """What each foot stands on at plan time t: (load, (fore-aft, sideways)). The directions are
+        those along which its ankle may move its centre of pressure: on a loaded foot, those its sole
+        points near the floor span (FootContactEstimator); before release, only those the plan has
+        too, with the plan's load. No planned support may authorize feedback for an unloaded foot
+        after the first step.
         """
         planned = self._plan_support(t)
         if self._sim_steps == 0:
@@ -1097,36 +1112,44 @@ class PlanFollower:
         out[joints] = np.linalg.lstsq(-axes, want, rcond=None)[0]
         return out
 
-    def _foot_forces(self, measured=None):
-        """The measured total world force on each foot (N)."""
-        if measured is None:
-            measured = self.contact_estimator.sample()
-        return {side: measured[side].force for side in SIDES}
-
     def _sole_limit(self, tau, measured=None):
-        """Limit ankle torque pairs to the image of the measured support polygon.
-
-        As before, approximate the foot as quasi-static with its measured net floor force F:
-        tau_j = -(p - o_j) . (F x a_j). Inset the measured support in the horizontal floor
-        plane and project directly onto its torque-space image. This remains well-defined for a toe,
-        edge, small polygon or singular lever matrix. Airborne feet are untouched.
-        """
+        """pd.sole_margin_m: each loaded foot (FootContactEstimator) gets at most the ankle torques its
+        sole can carry with sole_margin_m to spare. On a foot at rest on the floor (its own mass and
+        motion small) the floor's measured force F at the centre of pressure p and the ankle's pitch
+        and roll torques balance about each ankle axis j: tau_j = -(p - o_j) . (F x a_j), o_j and a_j the
+        joint's anchor and axis, p on the sole. Torques that call for p beyond the sole's outline cannot
+        be carried: they tip the foot onto its edge, where it rolls (and the CoM feedback pushes harder).
+        Such a p moves toward the sole's centre until it is sole_margin_m inside the outline, and the
+        ankle gets the torques of that p. The outline, not where MuJoCo's contacts happen to be: a foot
+        on an edge may still turn back flat. Changes tau (the actuators' torques) in place."""
         if measured is None:
             measured = self.contact_estimator.sample()
         d, kin = self.data, self.kin
         for side in SIDES:
-            support = measured[side]
-            if not support.loaded or not len(support.points):
+            if not measured[side].loaded:
                 continue
-            F = support.force
-            joints = list(ANKLES[side])
-            ids = kin.act_joint_ids[joints]
-            arms = np.cross(F, d.xaxis[ids])
-            polygon = support_boundary(support.points, self.sole_margin)
-            # Use the actual 3D points, not a projected nominal flat sole.
-            torques = -np.einsum("pji,ji->pj", polygon[:, None, :] - d.xanchor[ids], arms)
-            tau[joints] = project_support(tau[joints], torques)
+            F = measured[side].force
+            body = self.soles.body[side]
+            rot = d.xmat[body].reshape(3, 3)
+            under = d.xpos[body] + self.soles.center[side][2] * rot[:, 2]   # the sole plane below the ankle
+            joints = ANKLES[side]
+            arms = [np.cross(F, d.xaxis[int(kin.act_joint_ids[j])]) for j in joints]
+            off = np.array([(under - d.xanchor[int(kin.act_joint_ids[j])]) @ arm for j, arm in zip(joints, arms)])
+            lever = np.array([[rot[:, 0] @ arm, rot[:, 1] @ arm] for arm in arms])   # tau = -(lever @ p + off)
+            p = np.linalg.solve(lever, -tau[list(joints)] - off)                    # in the foot frame
+            inside = self._inside_sole(side, p)
+            if inside is not None:
+                tau[list(joints)] = -(lever @ inside + off)
         return tau
+
+    def _inside_sole(self, side, p):
+        """None if the foot-frame point p is at least pd.sole_margin_m inside the side's sole outline;
+        else where the line from the sole's centre to p enters that margin."""
+        normal, offset = self.sole_edges[side]
+        limit = offset - self.sole_margin
+        if (normal @ p <= limit).all():
+            return None
+        return toward(self.soles.center[side][:2], p, normal, limit)
 
     def _start_state(self):
         """The plan's first pose, soles on the floor, the shot at its cradle spot in the hand."""
@@ -1250,7 +1273,7 @@ class PlanFollower:
         self.landing = landing
         rel = self.ctrl.release_state
         out = {"error": error, "release_reason": self.ctrl.release_reason, "motor_strength": self.motor_strength,
-               "contact_model": "measured",
+               "contact_model": CONTACT_MODEL,
                "release_control": {"finger_open_s": self.finger_open_s, "open_lead_s": self.open_lead_s,
                                    "grip_fade_s": self.grip_fade_s,
                                    "command_time_after_start_s": (None if self.ctrl.release_command_time_s is None

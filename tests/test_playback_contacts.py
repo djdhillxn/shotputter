@@ -7,10 +7,10 @@ import numpy as np
 
 from src.playback import (BODY, BalanceFinisher, FootContactEstimator, FootSupport,
                           PlanFollower, contact_acceleration, project_support, support_boundary)
-from src.stance import ANKLES
 
 
-SETTINGS = {"enter_load_n": 25., "exit_load_n": 10., "min_contact_duration_s": .01}
+SETTINGS = {"enter_load_n": 25., "exit_load_n": 10., "min_contact_duration_s": .01,
+            "touch_height_m": .0005, "support_height_m": .008}
 # Contact-frame axes in world coordinates: normal z, tangent x, tangent y.
 FRAME = np.array([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]])
 
@@ -24,7 +24,11 @@ class MeasuredContactTests(TestCase):
     def setUp(self):
         self.d = NS(time=0., ncon=0, contact=[], xpos=np.zeros((2, 3)),
                     xmat=np.tile(np.eye(3).ravel(), (2, 1)))
-        self.soles = NS(body={"left": 0, "right": 1}, geom={"left": 2, "right": 3})
+        # The sole model's points, three per foot (the left foot's first), flat on the floor.
+        self.sole = np.array([[.1, .04, 0.], [.1, -.04, 0.], [-.1, 0., 0.],
+                              [.1, -.26, 0.], [.1, -.34, 0.], [-.1, -.3, 0.]])
+        self.soles = NS(body={"left": 0, "right": 1}, geom={"left": 2, "right": 3}, per_foot=3,
+                        points_world=lambda d: self.sole)
         self.e = FootContactEstimator(object(), self.d, self.soles, 1, SETTINGS)
 
     def sample(self, contacts, t):
@@ -56,12 +60,29 @@ class MeasuredContactTests(TestCase):
         np.testing.assert_allclose(right.force, [2., -3., 40.])
         np.testing.assert_allclose(left.cop, [.1 - 5/30, .2 + 4/30])
         np.testing.assert_allclose(right.cop, [-.1, .2])
-        self.assertEqual(len(left.points), 1)
         self.assertTrue(left.loaded)
         self.assertFalse(left.established)
-        # Snapshot must not alias MuJoCo contact storage.
-        contacts[0][0].pos[:] = 99
-        np.testing.assert_allclose(left.points, [[.1, .2, 0.]])
+        # Its geometry is the sole model's (the foot's sole points on the floor), not MuJoCo's one contact.
+        np.testing.assert_allclose(left.points, self.sole[:3])
+        np.testing.assert_allclose(right.points, self.sole[3:])
+
+    def test_geometry_from_the_sole_points_of_a_pushed_foot(self):
+        """A foot the floor pushes touches it at its sole points within touch_height_m and spans its
+        support with those within support_height_m, however few or many MuJoCo's contacts on it
+        are; a foot the floor does not push has neither, wherever its sole points are."""
+        self.sole[1, 2] = .004                           # 4 mm up: near the floor, not touching it
+        self.sole[2, 2] = .02                            # 2 cm up: neither
+        measured, _ = self.sample([self.contact(position=(.1, .04, 0.))], 0.)
+        left, right = measured['left'], measured['right']
+        np.testing.assert_allclose(left.points, self.sole[:1])
+        np.testing.assert_allclose(left.span, [0., .08])
+        self.assertFalse(left.has_area)
+        self.assertEqual(len(right.points), 0)            # flat on the floor, but nothing pushes it
+        np.testing.assert_array_equal(right.span, 0.)
+        self.sole[2, 2] = 0.
+        left = self.sample([self.contact(position=(.1, .04, 0.))], 0.)[0]['left']
+        np.testing.assert_allclose(left.span, [.2, .08])
+        self.assertTrue(left.has_area)
 
     def test_hysteresis_dwell_and_immediate_liftoff(self):
         def step(load, time):
@@ -85,13 +106,14 @@ class MeasuredContactTests(TestCase):
 
     def test_foot_local_span_not_world_axis_aligned(self):
         self.d.xmat[0] = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]).ravel()
-        measured, _ = self.sample([self.contact(position=(0., .0, 0.)),
-                                  self.contact(position=(.04, .0, 0.))], 0.)
+        self.sole[:3] = [[0., 0., 0.], [.04, 0., 0.], [.02, 0., 0.]]
+        measured, _ = self.sample([self.contact(position=(0., .0, 0.))], 0.)
         np.testing.assert_allclose(measured['left'].span, [0., .04])
 
     def test_invalid_settings(self):
         for change in ({'exit_load_n': 0}, {'exit_load_n': 30},
-                       {'enter_load_n': float('nan')}, {'min_contact_duration_s': -.01}):
+                       {'enter_load_n': float('nan')}, {'min_contact_duration_s': -.01},
+                       {'touch_height_m': 0.}, {'touch_height_m': .01}, {'support_height_m': float('nan')}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 FootContactEstimator(object(), self.d, self.soles, 1, dict(SETTINGS, **change))
 
@@ -134,7 +156,7 @@ class ContactTaskTests(TestCase):
         np.testing.assert_array_equal(contact_acceleration([3., 4., 99.], True, 0., 3.), 0.)
         np.testing.assert_array_equal(contact_acceleration([3., 4., 99.], True, 20., 0.), 0.)
 
-    def test_tsid_rows_use_measured_contacts_and_full_point_velocity(self):
+    def test_tsid_rows_use_the_touching_points_and_full_point_velocity(self):
         n = 6 + BODY
         b = BalanceFinisher.__new__(BalanceFinisher)
         b.m = NS(nv=n+1, opt=NS(gravity=[0.,0.,-9.81]))
@@ -168,7 +190,7 @@ class ContactTaskTests(TestCase):
              mock.patch.object(mujoco,'mj_differentiatePos',create=True):
             b.torques(0., measured)
         _, _, G, A, rhs = b._solve_reduced.call_args.args
-        self.assertEqual(G.shape, (n,4))  # exactly one measured point, not the geometric sole vertices
+        self.assertEqual(G.shape, (n,4))  # one friction pyramid per touching point given, the airborne foot none
         np.testing.assert_allclose(G[:3], b.pyramid)
         np.testing.assert_allclose(j.call_args_list[0].args[4], point)
         np.testing.assert_allclose(rhs[-2], 100*np.array([-1.,-.1,0.]))
@@ -185,7 +207,7 @@ class ContactTaskTests(TestCase):
             b.torques(0., {'left':foot(), 'right':foot()})
         self.assertEqual(b._solve_reduced.call_args.args[2].shape, (n,0))
 
-    def test_degenerate_cop_target_stays_in_measured_region(self):
+    def test_degenerate_cop_target_stays_in_the_support_region(self):
         b = BalanceFinisher.__new__(BalanceFinisher)
         b.m = NS(opt=NS(gravity=[0,0,-9.81]))
         b.d = NS(subtree_com=np.array([[.4,.3,1.]]), subtree_angmom=np.array([[.1,.2,.3]]))
@@ -219,27 +241,6 @@ class SupportProjectionTests(TestCase):
         self.assertTrue(np.isfinite(got).all())
         np.testing.assert_allclose(got, [1.,0.], atol=1e-12)
 
-    def test_ankle_limiter_uses_partial_support_and_no_matrix_inverse(self):
-        f = PlanFollower.__new__(PlanFollower)
-        f.soles = NS(body={'left':0,'right':1},center={'left':np.zeros(3),'right':np.zeros(3)})
-        f.kin = NS(act_joint_ids=np.arange(BODY))
-        f.data = NS(xpos=np.zeros((2,3)), xmat=np.tile(np.eye(3).ravel(),(2,1)),
-                    xaxis=np.zeros((BODY,3)), xanchor=np.zeros((BODY,3)))
-        f.sole_margin = .01
-        joints = list(ANKLES['left'])
-        f.data.xaxis[joints] = [[0,1,0],[1,0,0]]
-        # Toe edge: fixed x, free y. For Fz=100 the admissible torque pair is (10, +/-2).
-        measured = {'left':foot([[.1,-.02,0],[.1,.02,0]], [0,0,100], True, True), 'right':foot()}
-        tau = np.arange(BODY,dtype=float)
-        with mock.patch('numpy.linalg.solve', side_effect=AssertionError('no inverse allowed')):
-            got = f._sole_limit(tau.copy(), measured)
-        np.testing.assert_allclose(got[joints],[10.,2.])
-        np.testing.assert_array_equal(np.delete(got,joints),np.delete(tau,joints))
-        # Coincident axes => singular lever; still find a finite feasible pair.
-        f.data.xaxis[joints] = [[0,1,0],[0,1,0]]
-        np.testing.assert_allclose(f._sole_limit(tau.copy(),measured)[joints],[10.,10.])
-        np.testing.assert_array_equal(f._sole_limit(tau.copy(),{'left':foot(),'right':foot()}),tau)
-
 
 @skipUnless(hasattr(mujoco, 'MjModel'), 'MuJoCo runtime unavailable')
 class MuJoCoMeasuredContactTests(TestCase):
@@ -251,13 +252,18 @@ class MuJoCoMeasuredContactTests(TestCase):
           <body name="right" pos=".2 0 .3"><freejoint/><geom name="right_foot" type="box" size=".1 .05 .05" mass="10"/></body>
         </worldbody></mujoco>''')
         d = mujoco.MjData(m)
-        soles = NS(body={s:m.body(s).id for s in ('left','right')},
-                   geom={s:m.geom(s+'_foot').id for s in ('left','right')})
+        corners = np.array([[x, y, -.05] for x in (-.1, .1) for y in (-.05, .05)])   # each box's sole
+        body = {s: m.body(s).id for s in ('left', 'right')}
+        soles = NS(body=body, geom={s:m.geom(s+'_foot').id for s in ('left','right')}, per_foot=4,
+                   points_world=lambda d: np.vstack([d.xpos[body[s]] + corners @ d.xmat[body[s]].reshape(3, 3).T
+                                                     for s in ('left', 'right')]))
         mujoco.mj_forward(m,d)
         est = FootContactEstimator(m,d,soles,m.geom('floor').id,SETTINGS)
         measured = est.sample()
         self.assertGreater(measured['left'].load,25.)
-        self.assertGreater(len(measured['left'].points),0)
+        self.assertEqual(len(measured['left'].points),4)               # the whole sole, pressed 5 mm in
+        np.testing.assert_allclose(measured['left'].span, [.2, .1])
+        self.assertTrue(measured['left'].has_area)
         self.assertEqual(len(measured['right'].points),0)
         d.qpos[2] += .3
         mujoco.mj_forward(m,d)

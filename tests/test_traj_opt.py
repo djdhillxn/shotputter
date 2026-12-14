@@ -1305,7 +1305,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         self.assertTrue(b.W_COM > 0.0 and b.W_H > 0.0)
         np.testing.assert_array_equal(b.W_TRACK[:6], [0.0, 0.0] + [cfg["weights"]["track_pelvis"]] * 4)
         points = f.soles.points_world(d)
-        points = points[points[:, 2] <= cfg["touch_height_m"]]
+        points = points[points[:, 2] <= f.config["contact"]["touch_height_m"]]
         self.assertEqual(len(points), 2 * f.soles.per_foot)            # both soles flat on the floor
         n, g = 6 + T.BODY, -m.opt.gravity[2]
         mujoco.mj_subtreeVel(m, d)
@@ -1313,8 +1313,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         b.com_target, b.com0, b.vcom0 = c.copy(), c[:2].copy(), np.zeros(2)   # at rest over its target CoM
         rows, rhs = b._centroidal_rows(points, n, b.t0)
         np.testing.assert_array_equal(np.concatenate(rhs), 0.0)
-        b.com_target = c + np.array([0.05, 0.0, 0.0])                   # a stance 5 cm off: eased into,
-        for t, pull in ((b.t0, 6.0 / b.T ** 2), (b.t0 + b.T + 0.1, b.KP_COM)):   # never jumped at
+        b.com_target = c + np.array([0.05, 0.0, 0.0])                   # a stance 5 cm off: eased into from
+        for t, pull in ((b.t0, 0.0), (b.t0 + b.T + 0.1, b.KP_COM)):     # rest (the quintic), never jumped at
             np.testing.assert_allclose(b._centroidal_rows(points, n, t)[1][0] / b.W_COM, [pull * 0.05, 0.0],
                                        atol=1e-12)
         b.com_target = c.copy()
@@ -1347,40 +1347,55 @@ class ThrowOptimizationTests(unittest.TestCase):
                 self.assertAlmostEqual(room, cfg["cop_margin_m"], places=9)
 
     def test_playback_asks_a_loaded_foot_only_for_what_its_sole_can_carry(self):
-        """The ankle torque pair lies in the measured support's inset torque-space image;
-        commands already inside it and airborne feet keep their original torques."""
-        from src.playback import PlanFollower, project_support, support_boundary
+        """pd.sole_margin_m: ankle torques that call for a centre of pressure beyond a loaded sole (40 N m
+        on the left ankle's roll) become those of the point where the line from the sole's centre to it
+        enters the margin: the measured floor force there balances them about both ankle axes. The
+        sole's outline sets that, not where MuJoCo's few contacts on the mesh foot happen to be (on a
+        flat foot pressed into the floor they span a few cm^2 of its 200). Torques the sole can carry,
+        and a foot in the air, keep theirs."""
+        from src.playback import PlanFollower
         from src.stance import ANKLES
         with tempfile.TemporaryDirectory() as run_dir:
             T.save_solution(self.problem, self.z, run_dir)
             f = PlanFollower(run_dir)
         m, d, kin = f.model, f.data, f.kin
-        d.qpos[2] -= 0.002
+        d.qpos[2] -= 0.002                               # the start stance, both soles pressed into the floor
         mujoco.mj_forward(m, d)
         measured = f.contact_estimator.sample()
-        self.assertGreater(measured["left"].load, f.config["contact"]["enter_load_n"])
-        # Use the actual floor wrench and contact geometry (not all nominal sole points).
-        region = {}
-        small = np.zeros(m.nu)
-        for side in ("left", "right"):
-            if not measured[side].loaded:
-                continue
-            joints = list(ANKLES[side])
-            ids = kin.act_joint_ids[joints]
-            P = support_boundary(measured[side].points, f.sole_margin)
-            F = measured[side].force
-            # Independent explicit joint moments at the measured support vertices.
-            region[side] = np.array([[-np.cross(p - d.xanchor[j], F) @ d.xaxis[j]
-                                      for j in ids] for p in P])
-            small[joints] = region[side].mean(axis=0)
-        np.testing.assert_allclose(f._sole_limit(small.copy(), measured), small, atol=1e-10)
+        self.assertTrue(measured["left"].loaded)
+        F = measured["left"].force
         joints = list(ANKLES["left"])
+        rot = d.xmat[f.soles.body["left"]].reshape(3, 3)
+        under = d.xpos[f.soles.body["left"]] + f.soles.center["left"][2] * rot[:, 2]
+
+        def cop(tau):                                    # the point of the sole whose force balances tau
+            rows, rhs = [], []
+            for j in joints:
+                a, o = d.xaxis[kin.act_joint_ids[j]], d.xanchor[kin.act_joint_ids[j]]
+                arm = np.cross(F, a)                     # tau_j + (p - o_j) . (F x a_j) = 0
+                rows.append([rot[:, 0] @ arm, rot[:, 1] @ arm])
+                rhs.append(-tau[j] - (under - o) @ arm)
+            return np.linalg.solve(np.array(rows), np.array(rhs))
+
+        hull = ConvexHull(f.soles.outline["left"][:, :2])
+        inside = lambda p: -np.max(hull.equations[:, :2] @ p + hull.equations[:, 2])   # distance in from the edge
+        small = np.zeros(m.nu)
+        small[joints] = [2.0, -1.0]
+        self.assertGreater(inside(cop(small)), f.sole_margin)
+        np.testing.assert_array_equal(f._sole_limit(small.copy(), measured), small)
         big = small.copy()
-        big[joints] += [200., 300.]
+        big[joints[1]] = 40.0
+        asked = cop(big)
+        self.assertLess(inside(asked), 0.0)              # beyond the sole
         limited = f._sole_limit(big.copy(), measured)
-        np.testing.assert_allclose(limited[joints], project_support(big[joints], region["left"]), atol=1e-10)
-        np.testing.assert_allclose(np.delete(limited, joints), np.delete(big, joints), atol=1e-10)
-        d.qpos[2] += 0.05
+        got = cop(limited)
+        self.assertAlmostEqual(inside(got), f.sole_margin, places=9)
+        center = f.soles.center["left"][:2]
+        (gx, gy), (ax, ay) = got - center, asked - center
+        self.assertAlmostEqual(gx * ay - gy * ax, 0.0, places=12)                  # on that line
+        self.assertGreater((got - center) @ (asked - center), 0.0)
+        np.testing.assert_array_equal(np.delete(limited, joints), np.delete(big, joints))
+        d.qpos[2] += 0.05                                # in the air: nothing to carry, nothing changes
         mujoco.mj_forward(m, d)
         np.testing.assert_array_equal(f._sole_limit(big.copy()), big)
 

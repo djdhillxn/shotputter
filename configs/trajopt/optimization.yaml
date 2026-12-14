@@ -406,9 +406,10 @@ playback:
     step_ik_damping: 0.05            # damped-least-squares regularization of the swing-foot leg IK
     step_reference_filter_s: 0.025   # filter the measured-pose IK offset (seconds)
     step_reference_rate_rad_s: 4.0   # maximum extra reference rate per joint, away from joint margins
-    sole_margin_m: 0.01              # after release, a loaded foot's ankle torques are limited to
-                                     # its measured support inset by this margin (null: no limit).
-                                     # Point/edge contacts keep only their available geometry.
+    sole_margin_m: 0.01              # after release, a loaded foot (contact below) gets at most the ankle
+                                     # torques that keep its centre of pressure this far inside its sole's
+                                     # outline (null: no limit); more only tips the foot onto its edge,
+                                     # and from there it rolls
     pelvis_tilt_gains: [600.0, 60.0] # after release, while one foot carries the robot and the other swings
                                      # or lands: the stance hip's pitch and roll turn the pelvis back toward
                                      # the plan's tilt (N m / rad, N m s / rad; [0.0, 0.0]: off)
@@ -419,11 +420,18 @@ playback:
                                      # front edge gets roll only, on its tip nothing: it would only tip)
 
   contact:
-    # Measured floor-foot force and contact locations are shared by all playback tasks.
-    # Hysteresis only affects support classification; lost contacts never retain force authority.
+    # Each foot's floor support, shared by all playback tasks: MuJoCo's floor contacts measure its
+    # force (load, centre of pressure; hysteresis only affects support classification, lost contacts
+    # never retain force authority), the sole model gives its geometry. MuJoCo keeps one to four
+    # contacts on the mesh foot, often on a line: they do not show where the foot can push.
     enter_load_n: 25.0
     exit_load_n: 10.0
     min_contact_duration_s: 0.01   # sustained load before early handover / tangential damping
+    touch_height_m: 0.0005         # a pushed foot's sole points lower than this touch the floor: the
+                                   # TSID's contact points (at 4 mm a foot hovering above the floor
+                                   # counted as down and was never brought down)
+    support_height_m: 0.008        # a pushed foot's sole points lower than this span its support
+                                   # (pd.min_support_span_m: the directions its ankle has)
 
   tsid:
     # Post-release whole-body balance (BalanceFinisher): at each control step, a bounded least-squares
@@ -443,7 +451,6 @@ playback:
                                      # gives way so the centre of pressure the two ask for stays this far
                                      # inside the touching sole points (null: no limit)
     friction: 0.7                    # friction pyramid of each touching sole point
-    touch_height_m: 0.0005           # legacy config key retained for saved configs; measured contacts replace it
     contact_velocity_gain: 20.0      # 1/s, tangential damping at established contacts (0: off)
     max_contact_correction_m_s2: 3.0 # bound the requested tangential acceleration magnitude
     weights:
