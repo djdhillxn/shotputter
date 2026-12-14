@@ -397,18 +397,24 @@ playback:
                                      # plan has it down stays where it touched, on the floor (no push into
                                      # it, no drag along it) until it lifts again
     step_ik_damping: 0.05            # damped-least-squares regularization of the swing-foot leg IK
-    sole_margin_m: 0.01              # after release, a foot the floor pushes with more than loaded_point_n
-                                     # gets at most the ankle torques that keep its centre of pressure this
-                                     # far inside its sole's outline (null: no limit); more only tips the
-                                     # foot onto its edge, and from there it rolls
+    sole_margin_m: 0.01              # after release, a loaded foot's ankle torques are limited to
+                                     # its measured support inset by this margin (null: no limit).
+                                     # Point/edge contacts keep only their available geometry.
     pelvis_tilt_gains: [600.0, 60.0] # after release, while one foot carries the robot and the other swings
                                      # or lands: the stance hip's pitch and roll turn the pelvis back toward
                                      # the plan's tilt (N m / rad, N m s / rad; [0.0, 0.0]: off)
-    loaded_point_n: 20.0             # a sole point loaded more than this supports its foot
+    loaded_point_n: 20.0             # planned sole-point load threshold (measured loads use contact below)
     min_support_span_m: 0.03         # an ankle moves its foot's centre of pressure only along a direction
                                      # its supporting points span by this much: fore-aft for ankle pitch,
                                      # sideways for ankle roll, both for heading feedback (a foot on its
                                      # front edge gets roll only, on its tip nothing: it would only tip)
+
+  contact:
+    # Measured floor-foot force and contact locations are shared by all playback tasks.
+    # Hysteresis only affects support classification; lost contacts never retain force authority.
+    enter_load_n: 25.0
+    exit_load_n: 10.0
+    min_contact_duration_s: 0.01   # sustained load before early handover / tangential damping
 
   tsid:
     # Post-release whole-body balance (BalanceFinisher): at each control step, a bounded least-squares
@@ -428,11 +434,12 @@ playback:
                                      # gives way so the centre of pressure the two ask for stays this far
                                      # inside the touching sole points (null: no limit)
     friction: 0.7                    # friction pyramid of each touching sole point
-    touch_height_m: 0.0005           # a sole point lower than this touches the floor (at 4 mm a foot
-                                     # hovering above it counted as down and was never brought down)
+    touch_height_m: 0.0005           # legacy config key retained for saved configs; measured contacts replace it
+    contact_velocity_gain: 20.0      # 1/s, tangential damping at established contacts (0: off)
+    max_contact_correction_m_s2: 3.0 # bound the requested tangential acceleration magnitude
     weights:
       base: 1.0e3                    # floating-base dynamics penalty (legacy_bvls only)
-      contact: 1.0e2                 # touching points do not accelerate
+      contact: 1.0e2                 # stabilized contact acceleration task
       track_pelvis: 10.0             # the pelvis task outranks the posture (its height and orientation
                                      # only while track_com > 0: the CoM then leads the horizontal motion)
       track_joints: 1.0
