@@ -616,6 +616,15 @@ class PlanFollower:
                                 else playback_settings(self.plan_config, run_dir / "config.yaml"))
         plan = np.load(run_dir / "plan.npz")
         self.run_dir, self.hold_s, self.open_lead_s = run_dir, config["hold_s"], config["release"]["open_lead_s"]
+        self.finger_open_s = config["release"]["finger_open_s"]
+        self.grip_fade_s = config["release"].get("grip_fade_s", 0.01)
+        for name, value, positive in (("finger_open_s", self.finger_open_s, True),
+                                      ("open_lead_s", self.open_lead_s, False),
+                                      ("grip_fade_s", self.grip_fade_s, False)):
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
+                raise ValueError(f"playback.release.{name}: invalid duration")
+        if self.grip_fade_s > self.finger_open_s:
+            raise ValueError("playback.release.grip_fade_s cannot exceed finger_open_s")
         self.model = load_scene(self.plan_config)
         self.motor_strength = motor_strength(self.plan_config)        # the plan's robot: every body motor at
         self.model.actuator_ctrlrange[:BODY] *= self.motor_strength   # that share of its URDF limit, for the
@@ -726,6 +735,38 @@ class PlanFollower:
             out[motors] += self._jac[:, dofs].T @ push
         return out
 
+    def _release_time(self):
+        """Recovery starts no earlier than both planned release and measured separation."""
+        if not self.ctrl.released:
+            return math.inf
+        state = self.ctrl.release_state
+        return max(self.t_release, state.time_s - self.hold_s) if state is not None else self.t_release
+
+    def _finger_reference(self, t):
+        """Continuous opening reference from the measured cradle pose, with a bounded grip fade.
+
+        The command timestamp is independent of the measured separation. Never push after
+        separation, and never label an already recorded grip loss as a commanded release.
+        """
+        opening_start = self.t_release - self.open_lead_s
+        separated = self.ctrl.released
+        if separated and self.ctrl.release_state is not None:
+            opening_start = min(opening_start, self.ctrl.release_state.time_s - self.hold_s)
+        if t >= self.t_release - self.open_lead_s and not separated and not self.ctrl.release_requested:
+            self.ctrl.release_requested = True
+            self.ctrl.release_command_time_s = float(self.data.time)
+        opening = t - opening_start
+        if opening < 0.0:
+            pose = self.fingers_held if t < 0.0 else self.fingers_touch
+            return pose.copy(), np.zeros_like(pose), float(t >= 0.0 and not separated)
+        blend, slope = min_jerk(opening / self.finger_open_s)
+        rate = slope / self.finger_open_s
+        delta = self.fingers_open - self.fingers_touch
+        weight = (1.0 - min_jerk(opening / self.grip_fade_s)[0]
+                  if self.grip_fade_s > 0.0 else 0.0)
+        # The force plan ends at release; np.interp holds its last value during the short fade.
+        return self.fingers_touch + blend * delta, rate * delta, float(weight if not separated and t >= 0 else 0.)
+
     def _stance_where_the_feet_are(self):
         """The end stance for the feet where they are now (solve_stance, the static model of the plan's
         own end stance): each foot flat at its spot and heading (its toe where it is), weight share
@@ -834,7 +875,7 @@ class PlanFollower:
             can = tuple(bool(foot.loaded and v >= span_min) for v in foot.span)
             if all(can) and not foot.has_area:  # a diagonal edge cannot support independent pitch and roll
                 can = (False, False)
-            if t < self.t_release:
+            if t < self._release_time():
                 load = planned[side][0] if foot.loaded else 0.0
                 can = tuple(a and b for a, b in zip(can, planned[side][1]))
             else:
@@ -843,13 +884,16 @@ class PlanFollower:
         return feet
 
     def _ready_for_balance(self, t, support, measured=None):
-        """Whether whole-body finish balance should take over at plan time t: once the plan ends, or
-        at least finish.after_release_s after release once both feet are flat, loaded (>= 80 N),
+        """Whether whole-body finish balance should take over after measured separation: once the plan ends, or
+        at least finish.after_release_s after the later of planned and measured release once both feet are flat, loaded (>= 80 N),
         with established two-dimensional support, and the horizontal CoM speed is at most
         finish.max_com_speed_m_s."""
+        release = self._release_time()
+        if not math.isfinite(release) or t < release:
+            return False
         if t >= self.t_end:
             return True
-        if self._sim_steps == 0 or t < self.t_release + self.finish["after_release_s"]:
+        if self._sim_steps == 0 or t < release + self.finish["after_release_s"]:
             return False
         if support["left"][0] < 80.0 or support["right"][0] < 80.0:
             return False
@@ -869,14 +913,14 @@ class PlanFollower:
         """After release, while one foot carries the robot (60 N or more) and the other swings or lands
         (less than 120 N): (stance side, swing side, weight), the weight easing in over the first 0.12 s
         after release and out as the swing foot takes up to 120 N. None at other times."""
-        if self._sim_steps == 0 or not (self.t_release < t <= self.t_end):
+        if self._sim_steps == 0 or not (self._release_time() < t <= self.t_end):
             return None
         loads = {s: support[s][0] for s in SIDES}
         if min(loads.values()) >= 120.0 or max(loads.values()) < 60.0:
             return None
         swing = "right" if loads["left"] >= loads["right"] else "left"
         stance = "left" if swing == "right" else "right"
-        alpha = float(np.clip((t - self.t_release) / 0.12, 0.0, 1.0))
+        alpha = float(np.clip((t - self._release_time()) / 0.12, 0.0, 1.0))
         fade = float(np.clip(1.0 - loads[swing] / 120.0, 0.0, 1.0))
         return stance, swing, alpha * fade
 
@@ -890,7 +934,7 @@ class PlanFollower:
         leaves the floor again, it stays where it touched, level, on the floor: no push into the floor,
         no drag along it."""
         out = np.zeros(BODY)
-        if self.step_gain <= 0.0 or self._sim_steps == 0 or not (self.t_release < t <= self.t_end):
+        if self.step_gain <= 0.0 or self._sim_steps == 0 or not (self._release_time() < t <= self.t_end):
             return out
         m, d, kin = self.model, self.data, self.kin
         for side in SIDES:                             # where each foot touched down; forgotten once it lifts
@@ -995,7 +1039,7 @@ class PlanFollower:
         out = ankle_feedback(d, self.soles, com - self.com_ref(t), vel - self.com_ref(t, 1), shares,
                              self.ctrl.control_settings["balance"], np.zeros(BODY),
                              {side: support[side][1] for side in support})
-        if (self.hip_balance > 0.0 and self._sim_steps > 0 and t >= self.t_release
+        if (self.hip_balance > 0.0 and self._sim_steps > 0 and t >= self._release_time()
                 and support["left"][0] >= 40.0 and support["right"][0] >= 40.0):
             omega_body = d.qvel[3:6]               # body-frame angular velocity [wx (roll), wy (pitch), wz (yaw)]
             kd_h = 0.25 * self.hip_balance
@@ -1102,6 +1146,8 @@ class PlanFollower:
         self.ctrl.shot_contact.check(self.ctrl.contact_info)
         self.ctrl.released = self.ctrl.release_requested = False
         self.ctrl.release_state = None
+        self.ctrl.release_command_time_s = None
+        self.ctrl.release_reason = None
         self.ctrl.physics_error = None
         self._sim_steps = 0
         self.contact_estimator.reset()
@@ -1117,7 +1163,7 @@ class PlanFollower:
         t = self.plan_time()
         measured = self.contact_estimator.sample()
         if self.finish_report is None:
-            support = self._actual_support(t, measured) if 0.0 <= t <= self.t_end else self._plan_support(0.0)
+            support = self._actual_support(min(t, self.t_end), measured) if t >= 0.0 else self._plan_support(0.0)
             if self._ready_for_balance(t, support, measured):
                 self._begin_balance(t)
         q, dq = self.kin.get_actuated_q_dq()
@@ -1125,23 +1171,17 @@ class PlanFollower:
         if self.finish_report is None:
             if t < 0.0:                               # the start stance's own torques (with its walls)
                 target[:BODY], ff = self.ref(0.0), self.plan.get("hold_tau", self.tau[0])
+            elif t >= self.t_end:                      # no measured release yet: do not extrapolate the spline
+                target[:BODY], ff = self.ref(self.t_end), self.plan.get("settle_tau", self.tau[-1])
             else:
                 target[:BODY], speed[:BODY] = self._swing_reference(
                     t, support, self.ref(t), self.ref(t, 1), q[:BODY])
                 ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
-        opening = t - (self.t_release - self.open_lead_s)
-        if opening >= 0.0:
-            if not self.ctrl.release_requested:
-                self.ctrl.release_requested = True
-                self.ctrl.release_command_time_s = float(self.data.time)
-            blend, _ = min_jerk(opening / self.config["release"]["finger_open_s"])
-            target[BODY:] = (1 - blend) * self.fingers_held[BODY:] + blend * self.fingers_open[BODY:]
-        pushing = 0.0 <= t and opening < 0.0 and not self.ctrl.released
-        if pushing:                                   # the plan's push, about the angles that touch the shot
-            target[BODY:] = self.fingers_touch[BODY:]
+        finger_pose, finger_speed, grip_weight = self._finger_reference(t)
+        target[BODY:], speed[BODY:] = finger_pose[BODY:], finger_speed[BODY:]
         tau = self.kp * (target - q) + self.kd * (speed - dq)
-        if pushing:
-            tau += self._grip_torques(t)
+        if grip_weight > 0.0:
+            tau += grip_weight * self._grip_torques(t)
         if self.finish_report is not None:
             topology = tuple(len(measured[side].points) for side in SIDES)
             if self._held is None or topology != self._held_contacts or self._steps % self.control_every == 0:
@@ -1159,7 +1199,7 @@ class PlanFollower:
             one = self._one_foot_down(t, support)
             if one is not None:
                 tau[:BODY] += self._tilt_torques(t, one[0], one[2])
-            if self.sole_margin is not None and t > self.t_release and self._sim_steps > 0:
+            if self.sole_margin is not None and t > self._release_time() and self._sim_steps > 0:
                 self._sole_limit(tau, measured)
         return tau
 
@@ -1210,7 +1250,11 @@ class PlanFollower:
         self.landing = landing
         rel = self.ctrl.release_state
         out = {"error": error, "release_reason": self.ctrl.release_reason, "motor_strength": self.motor_strength,
-               "contact_model": "measured"}
+               "contact_model": "measured",
+               "release_control": {"finger_open_s": self.finger_open_s, "open_lead_s": self.open_lead_s,
+                                   "grip_fade_s": self.grip_fade_s,
+                                   "command_time_after_start_s": (None if self.ctrl.release_command_time_s is None
+                                       else self.ctrl.release_command_time_s - self.hold_s)}}
         if rel is not None:
             vel = np.asarray(rel.vel_m_s)
             out["release"] = {

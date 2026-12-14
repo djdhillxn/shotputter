@@ -229,6 +229,8 @@ finish:
   # 0.21-0.32 m apart stood (the rock_solid_finish plans ended 0.28-0.30 m apart without this row).
   # null: off.
   min_stance_width_m: 0.27         # [d_feet]
+  max_pelvis_tilt_deg: 15.0         # terminal body-up angle to world vertical; null: off
+  max_trunk_tilt_deg: 20.0          # terminal torso body-up angle; null: off
 
 objective:
   # What the solve is for, kind (D, the distance past the rim, follows from the release state):
@@ -322,6 +324,7 @@ initial_guess:
   touch_height_m: 0.02             # sole points this close to the floor share the fitted floor force
 
 selection:
+  screen_between_knots: true        # advisory sampled collision/contact/velocity screening
   candidate_count: 6             # include the original nominal winner; 1 disables the portfolio
   candidate_min_separation: 0.25 # RMS motion/torque separation (see _candidate_signature)
   max_violation: 1.0e-2            # a start counts as feasible when its largest constraint violation
@@ -366,7 +369,8 @@ playback:
   max_s: 8.0                         # the simulation stops at this time whatever happens
 
   release:
-    finger_open_s: 0.06              # the right fingers open over this long (quintic blend)
+    finger_open_s: 0.045             # open from measured cradle pose, with analytic velocity reference
+    grip_fade_s: 0.010               # fade plan grip feedforward from opening onset, stop on separation
     open_lead_s: 0.005               # start opening just before the planned release time
 
   finish:

@@ -105,7 +105,8 @@ from scipy.spatial import ConvexHull, QhullError
 
 from .configuration import (candidate_settings, clearance_feasibility_ok, clearance_settings,
                             contact_feasibility_ok, contact_scales, dump_yaml,
-                            load_optimization, load_yaml, repo_path, target_final_rate_scale)
+                            load_optimization, load_yaml, repo_path, target_final_rate_scale,
+                            terminal_tilt_feasibility_ok)
 from .dynamics import KeyframePath, keyframe_poses, urdf_velocity_limits
 from .kinematics import H1Kinematics
 from .shot import SHOT_DIAMETER_M, SHOT_RULES, ballistic_flight
@@ -203,6 +204,12 @@ def check_config(config):
     rest = finish.get("rest_knots", REST_KNOTS)
     if not (whole(rest) and 2 <= rest < follow):
         raise ValueError("finish.rest_knots: at least 2 and fewer than the follow knots")
+    for key in ("max_pelvis_tilt_deg", "max_trunk_tilt_deg"):
+        value = finish.get(key)
+        if value is not None and not (number(value) and math.isfinite(value) and 0 < value < 90):
+            raise ValueError(f"finish.{key}: null or finite degrees in (0, 90)")
+    if type(config.get("selection", {}).get("screen_between_knots", False)) is not bool:
+        raise ValueError("selection.screen_between_knots: boolean required")
     rec, min_share = finish["recovery_knots"], finish.get("min_foot_share")
     if not (whole(rec) and rec <= follow):
         raise ValueError(f"finish.recovery_knots: a whole number from 0 (off) to the follow knots ({follow}), not {rec!r}")
@@ -498,6 +505,10 @@ class ThrowProblem:
         self.sup_rows = ([(b, np.nonzero(np.array(self.sup_body) == b)[0]) for b in dict.fromkeys(self.sup_body)]
                          if self.capture_knots else [])                 # each foot's support vertices
         self.com_knots = set(range(self.capture_knots[0] - 1, N + 1)) if self.capture_knots else set()   # read by the capture rows
+        self.terminal_tilts = [(body, math.cos(math.radians(finish[key])))
+                               for body, key in (("pelvis", "max_pelvis_tilt_deg"),
+                                                 ("torso", "max_trunk_tilt_deg"))
+                               if finish.get(key) is not None]
         self.min_width = finish["min_stance_width_m"]                    # None: no stance-width row
         self.end_left_share = None if finish["end_left_share"] is None else tuple(finish["end_left_share"])
         self.rest_knots = finish.get("rest_knots", REST_KNOTS)
@@ -852,6 +863,10 @@ class ThrowProblem:
             self.width_x = sorted(set(tm.chain_x(tm.corner_body[0])) | set(tm.chain_x(tm.corner_body[self.per_foot])))
             add("stance", N, [self.min_width], [np.inf], self.ix(N)[self.width_x],
                 [(0, i) for i in range(len(self.width_x))])
+        if getattr(self, "terminal_tilts", ()):
+            add("terminal tilt", N, [cosine for _, cosine in self.terminal_tilts],
+                np.full(len(self.terminal_tilts), np.inf), self.ix(N),
+                [(row, i) for row in range(len(self.terminal_tilts)) for i in range(NX)])
         self.cl, self.cu = np.array(self.cl, dtype=float), np.array(self.cu, dtype=float)
         self.m_rows = len(self.cl)
         self.jac_rows, self.jac_cols = np.concatenate(rows), np.concatenate(cols)
@@ -1208,6 +1223,8 @@ class ThrowProblem:
             stance = k == self.N and self.min_width is not None
             if stance:                             # the sole centres, left then right
                 entry["centers"] = np.array([tm.soles.center_world(d, side) for side in ("left", "right")])
+            if k == self.N and getattr(self, "terminal_tilts", ()):
+                entry["tilt"], entry["Jtilt"] = self._terminal_tilt(d, X[k], want_jac)
             if want_jac:
                 E = tm.euler_rates(X[k])
                 JP = np.concatenate([tm.point_jacobians(d, tm.corner_body[f.start], entry["P"][f])
@@ -1472,19 +1489,33 @@ class ThrowProblem:
             jac[:, p] = d_dtl * cl[s] + d_dtr * cr[s]       # each side's step moves with this variable
         return values, jac
 
-    def _cdot_span(self, k, dur):
-        """The time over which capture knot k's CoM velocity is differenced (from the knot before to
-        the knot after it, or the last step at the end), and its coefficients on the durations."""
-        coef = self.C[k - 1] + self.C[k] if k < self.N else self.C[k - 1]
-        return float(coef @ dur), coef
+    def _capture_velocity(self, k, KT, dur):
+        """Uneven-grid three-point derivative; backward at the terminal knot.
+
+        Return velocity, pose weights (previous/current/next), and derivative w.r.t.
+        physical phase durations. The same quantities feed values and sparse Jacobian.
+        """
+        c = KT[k]["com"]
+        cl = self.C[k - 1]
+        a = float(cl @ dur)
+        minus = c - KT[k - 1]["com"]
+        if k == self.N:
+            v = minus / a
+            return v, (-1 / a, 1 / a, 0.), -np.outer(v / a, cl)
+        cr = self.C[k]
+        b = float(cr @ dur)
+        plus = KT[k + 1]["com"] - c
+        span = a + b
+        cm, cp = b / (a * span), a / (b * span)
+        v = cm * minus + cp * plus
+        da = (plus / b - b * minus / a**2 - v) / span
+        db = (minus / a - a * plus / b**2 - v) / span
+        return v, (-cm, cm - cp, cp), np.outer(da, cl) + np.outer(db, cr)
 
     def capture_point(self, k, KT, dur):
-        """(p_cap, t_c, cdot) at capture knot k: the capture point p_cap = c + cdot t_c over the floor,
-        t_c = sqrt(z_c / g), with the CoM velocity cdot by central differences (backward at the last
-        knot). KT: _kinematic_terms (the CoM of knots k - 1 .. k + 1)."""
+        """Capture point at the actual knot time, including nonuniform CoM velocity."""
         c = KT[k]["com"]
-        span, _ = self._cdot_span(k, dur)
-        cdot = (KT[k + 1]["com"] - KT[k - 1]["com"]) / span if k < self.N else (c - KT[k - 1]["com"]) / span
+        cdot, _, _ = self._capture_velocity(k, KT, dur)
         t_c = math.sqrt(c[2] / self.tm.g)
         return c[:2] + cdot[:2] * t_c, t_c, cdot
 
@@ -1500,23 +1531,36 @@ class ThrowProblem:
         _, pos = self._capture_columns(k)
         jac = np.zeros((len(values), pos["b"] + self.ns))
         c, Jc = KT[k]["com"], KT[k]["Jcom"]
-        span, coef = self._cdot_span(k, dur)
+        _, weights, duration_jac = self._capture_velocity(k, KT, dur)
         jac[:2, pos["x"]:pos["x"] + NX] = Jc[:2] + np.outer(cdot[:2], Jc[2]) * 0.5 / math.sqrt(c[2] * tm.g)
-        if k < self.N:
-            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
-            jac[:2, pos["xn"]:pos["xn"] + NX] = KT[k + 1]["Jcom"][:2] * t_c / span
-        else:
-            jac[:2, pos["xp"]:pos["xp"] + NX] = -KT[k - 1]["Jcom"][:2] * t_c / span
-            jac[:2, pos["x"]:pos["x"] + NX] += Jc[:2] * t_c / span
+        for name, knot, weight in zip(("xp", "x", "xn"), (k - 1, k, k + 1), weights):
+            if name in pos:
+                jac[:2, pos[name]:pos[name] + NX] += KT[knot]["Jcom"][:2] * t_c * weight
         jac[:2, pos["x"]:pos["x"] + NX] -= np.einsum("v,vjn->jn", b, KT[k]["JS"][:, :2])
         for p, dur_id in zip(pos["dur"], pos["dur_ids"]):
-            jac[:2, p] = -cdot[:2] * t_c / span * coef[dur_id - self.off["dur"]] * self.time_unit
+            jac[:2, p] = duration_jac[:2, dur_id - self.off["dur"]] * t_c * self.time_unit
         jac[:2, pos["b"]:] = -S[:, :2].T
         jac[2, pos["b"]:] = 1.0
         for v in range(self.ns):
             jac[3 + v, pos["x"]:pos["x"] + NX] = b[v] * KT[k]["JS"][v, 2]
             jac[3 + v, pos["b"] + v] = S[v, 2]
         return values, jac
+
+    def _terminal_tilt(self, d, x, want_jac):
+        """World vertical dot body-up, not independent Euler-angle limits.
+
+        The derivative of the body-up vector is omega cross up, using world angular Jacobians.
+        """
+        tm = self.tm
+        values, rows = [], []
+        for name, _ in self.terminal_tilts:
+            body = getattr(tm, name)
+            up = d.xmat[body].reshape(3, 3)[:, 2]
+            values.append(up[2])
+            if want_jac:
+                _, jr = tm.body_jacobians(d, body)
+                rows.append(tm.to_pose(np.cross(jr.T, up)[:, 2], tm.euler_rates(x)))
+        return np.array(values), np.array(rows) if want_jac else None
 
     @staticmethod
     def stance_width(x, centers):
@@ -1578,6 +1622,8 @@ class ThrowProblem:
                 val, jac = self._put_block(KT, k, want_jac)
             elif kind == "capture":
                 val, jac = self._capture_block(k, dur, z, KT, want_jac)
+            elif kind == "terminal tilt":
+                val, jac = KT[k]["tilt"], KT[k]["Jtilt"]
             else:
                 val, jac = self._stance_block(X, KT, want_jac)
             g[b["start"]:b["start"] + b["size"]] = val
@@ -2072,7 +2118,15 @@ def _candidate_portfolio(problem, nominal, pool, count, separation):
         if not available:
             break
         reason, rank = policies[i] if i < len(policies) else ("diversity", lambda c: c["separation"])
-        best = max(available, key=lambda c: (rank(c), c["score"], c["iteration"]))
+        if reason == "between_knots" and problem.cfg.get("selection", {}).get("screen_between_knots", False):
+            # Limit expensive geometric checks to the three best old discretization scores.
+            # Keep this advisory: even an unfavorable screen cannot disqualify a plan.
+            shortlist = sorted(available, key=lambda c: (c["error"], -c["score"], -c["iteration"]))[:3]
+            best = min(shortlist, key=lambda c: (_screening_rank(sampled_dynamics(problem, c["z"])),
+                                                 c["error"], -c["score"], -c["iteration"]))
+            reason = "between_knots_screened"
+        else:
+            best = max(available, key=lambda c: (rank(c), c["score"], c["iteration"]))
         selected.append(best["signature"])
         result.append((best["z"], int(best["iteration"]), reason))
         available = [c for c in available if c is not best]
@@ -2222,7 +2276,9 @@ def summarize(problem, z):
     d = tm.fk(X[problem.N])
     width = problem.stance_width(X[problem.N], [tm.soles.center_world(d, side) for side in ("left", "right")])
     end = {"left_share": round(float(end_f[:problem.per_foot].sum() / max(end_f.sum(), 1e-9)), 3),
-           "stance_width_m": round(width, 3)}
+           "stance_width_m": round(width, 3),
+           "pelvis_tilt_deg": float(np.degrees(np.arccos(np.clip(d.xmat[tm.pelvis][8], -1., 1.)))),
+           "trunk_tilt_deg": float(np.degrees(np.arccos(np.clip(d.xmat[tm.torso][8], -1., 1.))))}
     capture = None                           # how well the capture point stays on the feet
     if problem.capture_knots:
         KT = problem._kinematic_terms(X, False)
@@ -2305,6 +2361,59 @@ def _tangent_rates(tm, x, dx, ddx):
     return v, a
 
 
+def _screening_rank(report):
+    """Lexicographic advisory geometric risk for the between-knots portfolio slot."""
+    phases = (report.get("screening") or {}).get("phases", {})
+    if not report.get("finite") or not phases or any(p.get("nonfinite") for p in phases.values()):
+        return (math.inf,) * 4
+    def worst(key, transform):
+        return max((transform(p[key]["value"]) for p in phases.values() if key in p), default=math.inf)
+    return (worst("max_clearance_shortfall_m", lambda v: v),
+            worst("min_sole_height_m", lambda v: max(0., -v)),
+            worst("max_circle_excess_m", lambda v: v),
+            worst("max_joint_speed_ratio", lambda v: max(0., v - 1.)))
+
+
+def _screen_sample(problem, v, f, k, ts, report):
+    """Sample the reconstructed nominal motion, not the actual closed-loop trajectory.
+
+    Use existing clearance groups and carry-phase margins; the shot is not carried after r.
+    Load threshold is 2% of reference weight per point (diagnostic only).
+    """
+    tm = problem.tm
+    d = tm.d  # inverse() has already evaluated this sample's position and velocity
+    P = tm.corners(d)
+    groups, margins = problem._clearance_bounds(k)
+    clear, _ = tm.clearances(d, k < problem.r)
+    def record(name, value, *, minimum=False, group=None):
+        value = float(value)
+        if not math.isfinite(value):
+            report["nonfinite"] = True
+            return
+        prev = report.get(name)
+        if prev is None or (value < prev["value"] if minimum else value > prev["value"]):
+            report[name] = {"value": value, "interval": k, "time_s": ts}
+            if group is not None:
+                report[name]["group"] = group
+    for i, margin in zip(groups, margins):
+        name = tm.groups[i][0]
+        record("min_clearance_m", clear[i], minimum=True, group=name)
+        record("max_clearance_shortfall_m", max(0., margin - clear[i]), group=name)
+        if name == "shot-body":
+            record("min_carried_shot_clearance_m", clear[i], minimum=True, group=name)
+    record("min_sole_height_m", P[:, 2].min(), minimum=True)
+    record("max_foot_radius_m", np.linalg.norm(P[:, :2], axis=1).max())
+    record("max_circle_excess_m", max(0., np.linalg.norm(P[:, :2], axis=1).max() - math.sqrt(problem.limit_r2)))
+    record("max_joint_speed_rad_s", np.max(np.abs(v[6:])))
+    record("max_joint_speed_ratio", np.max(np.abs(v[6:]) / tm.v_max))
+    for half, body in ((slice(0, problem.per_foot), tm.corner_body[0]),
+                       (slice(problem.per_foot, problem.nc), tm.corner_body[problem.per_foot])):
+        loaded = f[half, 2] >= 0.02
+        if np.any(loaded):
+            J = tm.point_jacobians(d, body, P[half][loaded])
+            record("max_loaded_point_speed_m_s", np.linalg.norm((J @ v)[:, :2], axis=1).max())
+
+
 def sampled_dynamics(problem, z):
     """Independent, advisory off-knot residual at quarter/mid/three-quarter samples.
 
@@ -2320,6 +2429,8 @@ def sampled_dynamics(problem, z):
     spline = _pose_spline(problem, X, dur)
     errors = {name: {"base": 0., "motors": 0.} for name in SEGMENTS}
     worst = None
+    screen = getattr(problem, "cfg", {}).get("selection", {}).get("screen_between_knots", False)
+    geometry = {name: {} for name in SEGMENTS} if screen else None
     for k in range(problem.N):
         name = SEGMENTS[problem.seg[k]]
         for u in (0.25, 0.5, 0.75):
@@ -2333,15 +2444,20 @@ def sampled_dynamics(problem, z):
             base = tm.inverse(tm.qpos(x), v, a)
             term, _ = tm.contact_terms(f, lam)
             residual = np.abs(tm.scale(base + term, tau))
+            if screen:
+                _screen_sample(problem, v, f, k, ts, geometry[name])
             if not np.all(np.isfinite(residual)):
-                return {"finite": False, "samples_per_interval": 3, "phase_errors": None, "worst": None}
+                return {"finite": False, "samples_per_interval": 3, "phase_errors": None, "worst": None, "screening": None}
             err_b, err_m = float(residual[:6].max()), float(residual[6:].max())
             errors[name]["base"] = max(errors[name]["base"], err_b)
             errors[name]["motors"] = max(errors[name]["motors"], err_m)
             peak = max(err_b, err_m)
             if worst is None or peak > worst["error"]:
                 worst = {"error": peak, "interval": k, "time_s": ts, "phase": name}
-    return {"finite": True, "samples_per_interval": 3, "phase_errors": errors, "worst": worst}
+    report = {"finite": True, "samples_per_interval": 3, "phase_errors": errors, "worst": worst}
+    if screen:
+        report["screening"] = {"advisory": True, "loaded_point_fraction": 0.02, "phases": geometry}
+    return report
 
 
 def save_solution(problem, z, out_dir, extra=None):
@@ -2480,7 +2596,7 @@ def optimize(out_dir, starts=None, config=None, workers=None):
         s = item[1]                  # (for a target distance, the least torque effort)
         ok = (max(s["violations"].values()) < config["selection"]["max_violation"]
               and s["between_knots"]["trusted"] and contact_feasibility_ok(config, s)
-              and clearance_feasibility_ok(config, s))
+              and clearance_feasibility_ok(config, s) and terminal_tilt_feasibility_ok(config, s))
         distance = s["landing"]["distance_past_rim_m"]
         objective = config["objective"]
         if objective["kind"] == "target_distance":

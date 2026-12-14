@@ -92,6 +92,7 @@ class CandidatePortfolioTests(unittest.TestCase):
         p = SimpleNamespace(cfg=T.default_config(), unpack=unpack, r=1,
                             tau_frac=np.ones(27), capture_knots=[],
                             worst_violation=lambda z: z[1])
+        p.cfg["selection"]["screen_between_knots"] = False
         nominal = np.array([0., 0.])
         data = [(100., 1, np.array([0.02, 0.1])),        # infeasible
                 (99., 2, np.array([0.03, 0.])),          # untrusted
@@ -1241,6 +1242,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             self.assertLess(abs(solved_feet[side]["yaw"] - feet[side]["yaw"]), np.radians(0.5))
             self.assertLess(np.arccos(min(1.0, check.xmat[body][8])), np.radians(1.0))      # flat
         f._sim_steps = 1
+        f.ctrl.released = True  # measured separation is required before balance handover
         two_feet = {"left": (300.0, (True, True)), "right": (300.0, (True, True))}
         # Isolate handover's time/velocity check from the measured-contact estimator, whose
         # load, geometry and dwell are tested separately in test_playback_contacts.py.
@@ -1485,8 +1487,9 @@ class ThrowOptimizationTests(unittest.TestCase):
         com = lambda k: tm.fk(X[k], com=True).subtree_com[tm.pelvis].copy()
         c = com(N - 1)
         p_cap, _, _ = p.capture_point(N - 1, KT, dur)
-        span = p.steps(dur)[N - 2] + p.steps(dur)[N - 1]
-        np.testing.assert_allclose(p_cap, c[:2] + (com(N) - com(N - 2))[:2] / span * np.sqrt(c[2] / tm.g), atol=1e-12)
+        a, b = p.steps(dur)[N - 2:N]
+        v = (b * (c - com(N - 2)) / a + a * (com(N) - c) / b) / (a + b)
+        np.testing.assert_allclose(p_cap, c[:2] + v[:2] * np.sqrt(c[2] / tm.g), atol=1e-12)
         d = tm.fk(X[N])
         left, right = (tm.soles.center_world(d, side) for side in ("left", "right"))
         row = next(b for b in p.blocks if b["kind"] == "stance")["start"]
@@ -1497,7 +1500,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         np.add.at(dense, (rows_, cols_), p.jacobian(z))
         checked = np.zeros(p.m_rows, dtype=bool)
         for b in p.blocks:
-            if b["kind"] in ("capture", "stance", "vel", "feet") and b["k"] >= N - 4:
+            if b["kind"] in ("capture", "stance", "vel", "feet", "terminal tilt") and b["k"] >= N - 4:
                 checked[b["start"]:b["start"] + b["size"]] = True
         for col in np.r_[p.ix(N - 4)[[0, 9]], p.ix(N - 3)[[1, 4, 20]], p.ix(N - 1)[[2, 3, 12]],
                          p.ix(N)[[0, 3, 5, 8, 12, 30]], p.idur(2), p.ibeta(N - 3)[[0, 5, 7]], p.ibeta(N)[[2, 11]]]:

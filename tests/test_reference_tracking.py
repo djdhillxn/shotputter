@@ -27,6 +27,7 @@ class ReferenceTrackingTests(TestCase):
         f = self.follower()
         f.step_gain, f.step_damping, f._sim_steps = .45, .05, 1
         f.t_release, f.t_end = 1., 3.
+        f.ctrl = NS(released=True, release_state=None)
         f.model = NS(nv=12)
         f.kin, f.statics = NS(pelvis_id=0), NS(g=9.81)
         f.data = NS(subtree_com=np.array([[0.,0.,.9]]), subtree_linvel=np.zeros((1,3)),
@@ -101,9 +102,10 @@ class ReferenceTrackingTests(TestCase):
         f._ready_for_balance = lambda *args: False
         f.kin = NS(get_actuated_q_dq=lambda: (np.zeros(n), np.zeros(n)))
         f.model = NS(nu=n)
-        f.fingers_held = f.fingers_open = np.zeros(n)
+        f.fingers_held = f.fingers_open = f.fingers_touch = np.zeros(n)
+        f.finger_open_s, f.grip_fade_s = .045, .01
         f.config = {"release":{"finger_open_s":.06}}
-        f.ctrl = NS(release_requested=True, released=True)
+        f.ctrl = NS(release_requested=True, released=True, release_state=None)
         f.ref = lambda *args: np.zeros(BODY)
         f.tau_t, f.tau = [0.,3.], np.zeros((2,BODY))
         f._swing_reference = mock.Mock(return_value=(np.full(BODY,.1),np.full(BODY,.2)))

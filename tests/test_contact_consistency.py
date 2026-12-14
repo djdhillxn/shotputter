@@ -90,7 +90,13 @@ class ContactConsistencyTests(TestCase):
                           ("hold",T.BODY+4),("settle",T.BODY+3),("dur",3),("beta",0)):
             p.off[name] = n
             n += size
+        p.terminal_tilts = [("pelvis", .96), ("torso", .94)]
         p._structure()
+        terminal = next(b for b in p.blocks if b["kind"] == "terminal tilt")
+        self.assertEqual(terminal["k"], p.N)
+        np.testing.assert_allclose(p.cl[terminal["start"]:terminal["start"]+2], [.96,.94])
+        for row in range(terminal["start"],terminal["start"]+2):
+            np.testing.assert_array_equal(p.jac_cols[p.jac_rows==row], p.ix(p.N))
         for b in p.blocks:
             if b["kind"] != "feet":
                 continue

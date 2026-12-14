@@ -98,6 +98,7 @@ class MeasuredContactTests(TestCase):
     def test_tracker_preserves_plan_directions_and_gates_airborne_support(self):
         f = PlanFollower.__new__(PlanFollower)
         f._sim_steps, f.t_release = 1, 1.
+        f.ctrl = NS(released=True, release_state=None)
         f.config = {'pd': {'min_support_span_m': .03}}
         f._plan_support = lambda t: {'left': (100., (True, True)), 'right': (200., (True, True))}
         measured = {'left': foot([[0,0,0], [0,.05,0]], [0,0,90], True, True, [0,.05]), 'right': foot()}
@@ -112,6 +113,7 @@ class MeasuredContactTests(TestCase):
     def test_handover_requires_established_support_but_keeps_endpoint_policy(self):
         f = PlanFollower.__new__(PlanFollower)
         f._sim_steps, f.t_release, f.t_end = 1, 1., 3.
+        f.ctrl = NS(released=True, release_state=None)
         f.finish = {'after_release_s': .25, 'max_com_speed_m_s': .25}
         f.soles = NS(per_foot=2, points_world=lambda d: np.zeros((4,3)))
         f.model, f.data, f.kin = object(), NS(subtree_linvel=np.zeros((1,3))), NS(pelvis_id=0)

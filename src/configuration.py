@@ -407,6 +407,28 @@ def clearance_feasibility_ok(config, summary):
             and 0 <= excess <= tolerance)
 
 
+def terminal_tilt_feasibility_ok(config, summary):
+    """Check terminal body-up bounds at the solver's tolerance, not the loose generic gate.
+
+    The stored end angles are full precision. Older configs with neither bound are unchanged.
+    """
+    finish = config.get("finish", {})
+    tolerance = config.get("solver", {}).get("ipopt", {}).get("constr_viol_tol", 1e-4)
+    end = summary.get("end", {})
+    for bound, measured in (("max_pelvis_tilt_deg", "pelvis_tilt_deg"),
+                            ("max_trunk_tilt_deg", "trunk_tilt_deg")):
+        limit = finish.get(bound)
+        if limit is None:
+            continue
+        angle = end.get(measured) if isinstance(end, dict) else None
+        if not (type(angle) in (int, float) and math.isfinite(angle) and 0 <= angle <= 180
+                and type(limit) in (int, float) and math.isfinite(limit) and 0 < limit < 90
+                and type(tolerance) in (int, float) and math.isfinite(tolerance) and tolerance >= 0
+                and math.cos(math.radians(angle)) >= math.cos(math.radians(limit)) - tolerance):
+            return False
+    return True
+
+
 def target_final_rate_scale(config):
     """E2's final smoothness multiplier; absent in historical configs means pure effort."""
     scale = config.get("objective", {}).get("target_final_rate_scale", 0.0)

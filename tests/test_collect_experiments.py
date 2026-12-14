@@ -83,6 +83,25 @@ class ExperimentCollectorTests(unittest.TestCase):
             self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),
                              ("candidate_01", 2, False))
 
+    def test_portfolio_rejects_terminal_tilt_violation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            start = self._portfolio(folder)
+            for i, angle in enumerate((16., 15., 14.)):
+                c = start / "candidates" / f"candidate_{i:02d}"
+                with (c / "config.yaml").open("a") as f:
+                    f.write("finish: {max_pelvis_tilt_deg: 15, max_trunk_tilt_deg: 20}\n")
+                summary = json.loads((c / "summary.json").read_text())
+                summary["end"] = {"pelvis_tilt_deg":angle,"trunk_tilt_deg":20.}
+                (c / "summary.json").write_text(json.dumps(summary))
+            def play(candidate, config=None, pictures=True):
+                i = int(candidate.name[-2:])
+                (candidate / "metrics.json").write_text(json.dumps(metrics(distance=(6.,5.,4.)[i])))
+                (candidate / "rollout.npz").write_bytes(bytes([i]))
+            replay_start(start, play_fn=play)
+            report = json.loads((start / "candidate_selection.json").read_text())
+            self.assertEqual(report["selected"], "candidate_01")
+            self.assertEqual(report["valid_candidates"], 2)
+
     def test_portfolio_target_effort_and_physics_gate(self):
         with tempfile.TemporaryDirectory() as folder:
             start = self._portfolio(folder, target=4.0)
