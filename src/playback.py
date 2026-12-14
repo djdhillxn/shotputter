@@ -379,8 +379,8 @@ class BalanceFinisher:
 
     @staticmethod
     def _ease_curve(s, T, tau_b, v0, delta):
-        """C^2 path from (0, v0) at s = 0 to (delta, 0) at s = T, exponentially braking initial drift
-        v0 over tau_b instead of coasting along it over the whole ease window T."""
+        """Ease to (delta, 0, 0), exponentially braking initial drift v0 over tau_b.
+        The extension by a constant after T is C^2; the initial acceleration is not prescribed."""
         if s >= T:
             z = np.zeros_like(delta)
             return delta.copy(), z, z
@@ -388,12 +388,15 @@ class BalanceFinisher:
         u = s / T
         om = 1.0 - u
         eb = math.exp(-s / tau_b)
-        f = tau_b * (1.0 - eb) * om ** 2
-        df = eb * om ** 2 - (2.0 * tau_b / T) * (1.0 - eb) * om
-        ddf = -(eb / tau_b) * om ** 2 - (4.0 / T) * eb * om + (2.0 * tau_b / T ** 2) * (1.0 - eb)
-        p = f * v0 + (3.0 * u ** 2 - 2.0 * u ** 3) * delta
-        v = df * v0 + (6.0 * u - 6.0 * u ** 2) * delta / T
-        a = ddf * v0 + (6.0 - 12.0 * u) * delta / T ** 2
+        one_minus_eb = -math.expm1(-s / tau_b)
+        f = tau_b * one_minus_eb * om ** 3
+        df = eb * om ** 3 - 3.0 * tau_b / T * one_minus_eb * om ** 2
+        ddf = (-eb / tau_b * om ** 3 - 6.0 / T * eb * om ** 2
+               + 6.0 * tau_b / T ** 2 * one_minus_eb * om)
+        b = u ** 3 * (10.0 - 15.0 * u + 6.0 * u ** 2)
+        db = 30.0 * u ** 2 * om ** 2 / T
+        ddb = 60.0 * u * om * (1.0 - 2.0 * u) / T ** 2
+        p, v, a = f * v0 + b * delta, df * v0 + db * delta, ddf * v0 + ddb * delta
         return p, v, a
 
     def reference(self, t):
@@ -654,6 +657,13 @@ class PlanFollower:
         self.hip_balance = config["pd"]["hip_balance_gain"]
         self.step_gain = config["pd"]["step_gain"]
         self.step_damping = config["pd"]["step_ik_damping"]
+        self.step_filter_s = config["pd"].get("step_reference_filter_s", 0.025)
+        self.step_rate = config["pd"].get("step_reference_rate_rad_s", 4.0)
+        for name, value in (("step_reference_filter_s", self.step_filter_s),
+                            ("step_reference_rate_rad_s", self.step_rate)):
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"playback.pd.{name}: finite positive number required")
+        self._reset_step_reference()
         self.sole_margin = config["pd"]["sole_margin_m"]
         self.tilt_gains = config["pd"]["pelvis_tilt_gains"]
         self.spot = {side: None for side in SIDES}     # where each foot touched the floor (_swing_step_delta)
@@ -870,7 +880,7 @@ class PlanFollower:
         fade = float(np.clip(1.0 - loads[swing] / 120.0, 0.0, 1.0))
         return stance, swing, alpha * fade
 
-    def _swing_step_delta(self, t, support):
+    def _swing_step_delta(self, t, support, nominal, q):
         """Post-release Cartesian swing-foot grounding and capture-point step adjustment: while one
         foot carries the robot and the other swings or lands (_one_foot_down), shift the landing foot's
         world xy target toward the capture-point error (staying inside the circle and clear of the
@@ -928,10 +938,51 @@ class PlanFollower:
         mujoco.mj_jac(m, d, jp, jr, p_cur, body)
         dofs = self.leg_dofs[swing]
         J = np.vstack([jp[:, dofs], 0.35 * jr[:2, dofs]])
-        err = gain * np.r_[p_des - p_cur, 0.35 * e_rot[:2]]
+        err = np.r_[p_des - p_cur, 0.35 * e_rot[:2]]
         dq = J.T @ np.linalg.solve(J @ J.T + (self.step_damping ** 2) * np.eye(5), err)
-        out[self.leg_slices[swing]] = np.clip(dq, -0.35, 0.35)
+        sl = self.leg_slices[swing]
+        # IK was linearized at the measured pose, not at the nominal reference.
+        # Blend the resulting measured-pose target with the plan, once.
+        out[sl] = self._step_ik_offset(nominal[sl], q[sl], dq, gain)
         return out
+
+    @staticmethod
+    def _step_ik_offset(nominal, actual, dq, gain):
+        q_ik = actual + np.clip(dq, -0.35, 0.35)
+        return gain * np.clip(q_ik - nominal, -0.35, 0.35)
+
+    def _reset_step_reference(self):
+        self._step_time = None
+        self._step_offset = np.zeros(BODY)
+        self._step_offset_velocity = np.zeros(BODY)
+
+    def _swing_reference(self, t, support, nominal, velocity, q):
+        """Track a bounded IK offset with a time-based filter, including its sampled
+        derivative in the velocity reference. Decay the offset on touchdown or when
+        the swing task deactivates; do not jump back to the uncorrected plan."""
+        lo, hi = self.q_lo + 0.02, self.q_hi - 0.02
+        base = np.clip(nominal, lo, hi)
+        base_speed = np.where((nominal < lo) | (nominal > hi), 0.0, velocity)
+        desired = self._swing_step_delta(t, support, base, q)
+        if self._step_time is None or t < self._step_time:
+            self._reset_step_reference()
+            self._step_time = t
+        dt = t - self._step_time
+        if dt > 0.0:
+            old = self._step_offset.copy()
+            blend = -math.expm1(-dt / self.step_filter_s)
+            change = np.clip(blend * (desired - old), -self.step_rate * dt, self.step_rate * dt)
+            # Project the actual applied offset, not an invisible windup state.
+            self._step_offset = np.clip(base + old + change, lo, hi) - base
+            self._step_offset_velocity = (self._step_offset - old) / dt
+            self._step_time = t
+        target = np.clip(base + self._step_offset, lo, hi)
+        speed = base_speed + self._step_offset_velocity
+        # While saturated the projected position is stationary at the margin, not
+        # continuing along the unconstrained spline. Projection can override the
+        # offset rate cap when the moving nominal reference hits a limit.
+        speed = np.where((target <= lo) | (target >= hi), 0.0, speed)
+        return target, speed
 
     def _balance_torques(self, t, support):
         """CoM feedback through the ankles (ankle_feedback, as the stance controller holds a stance),
@@ -1054,6 +1105,8 @@ class PlanFollower:
         self.ctrl.physics_error = None
         self._sim_steps = 0
         self.contact_estimator.reset()
+        self.spot = {side: None for side in SIDES}
+        self._reset_step_reference()
 
     def plan_time(self):
         return float(self.data.time) - self.hold_s
@@ -1073,9 +1126,8 @@ class PlanFollower:
             if t < 0.0:                               # the start stance's own torques (with its walls)
                 target[:BODY], ff = self.ref(0.0), self.plan.get("hold_tau", self.tau[0])
             else:
-                target[:BODY], speed[:BODY] = self.ref(t), self.ref(t, 1)
-                target[:BODY] = np.clip(target[:BODY] + self._swing_step_delta(t, support),
-                                        self.q_lo + 0.02, self.q_hi - 0.02)
+                target[:BODY], speed[:BODY] = self._swing_reference(
+                    t, support, self.ref(t), self.ref(t, 1), q[:BODY])
                 ff = np.array([np.interp(t, self.tau_t, self.tau[:, j]) for j in range(BODY)])
         opening = t - (self.t_release - self.open_lead_s)
         if opening >= 0.0:

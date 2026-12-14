@@ -155,13 +155,15 @@ feet:
                                    # sole is 81 mm wide: the middle 31 mm)
     moving: 0.01                   # [delta_m] at every knot, from every edge but the front one (a
                                    # foot may stand on its tip edge)
+  slip_reference_step_s: 0.020     # slip and lift limits use displacement equivalent at this dt
+                                   # (physical velocity bounds); null: legacy per-interval limits
   lift_to_move:                    # a foot lifts to move and sets down from above: between two knots
-                                   # every sole point moves sideways at most s_0 + k_lift z (z its mean
-                                   # height over the step), whatever it carries. Without it a swinging
+                                   # sideways movement <= (dt / reference_step) (s_0 + k_lift z),
+                                   # z the mean height over the step, whatever it carries. Without it a swinging
                                    # foot skims the floor at no load and lands sliding, which the
                                    # simulator cannot follow: every plan that did so fell. null: off
-    slide_m: 0.003                 # [s_0] per step, on the floor (> 0)
-    per_height: 3.0                # [k_lift] per m of height: 2 cm up, 6 cm a step
+    slide_m: 0.003                 # [s_0] per reference step, on the floor (> 0)
+    per_height: 3.0                # [k_lift] per m of height: 2 cm up, 6 cm per reference step
 
 hand:
   # The shot rides in a cradle of hand surfaces, measured from the start keyframe's physical hold:
@@ -258,7 +260,7 @@ rounds:
   # Continuation: the problem is solved this many times, each round warm-started from the last
   # (solution and multipliers). The keyframes first steer the solve, then let go [w_kf]; the
   # contact conditions tighten: complementarity [eps_c] (force x height, in weight x m) and slip
-  # [eps_s] (the load at both ends of a step x its squared sliding step, in weight x m^2; under
+  # [eps_s] (the load at both ends x squared reference-step displacement, in weight x m^2; under
   # 1e-5, or a loaded foot may slide millimetres a step: the 1e-3, 3e-4, 1e-4 of the evening of
   # 2026-11-27, a load x distance rule, are refused). max_iter and tol go to IPOPT.
   # In E2 the rate multiplier is 1, max(0.1, min(1, 2 * final_scale)), then final_scale
@@ -279,6 +281,7 @@ solver:
     slip: 1.0e5                    # 1e-4 / 1e5 = 1e-9 physical excess
     complementarity: 1.0e2         # 1e-6 physical excess
     capture_complementarity: 1.0e2 # 1e-6 physical excess
+    friction: 1.0e2                # squared normalized force excess <= 1e-6, including hold/settle
   ipopt:                           # IPOPT options, passed as they are (each round adds max_iter, tol)
     hessian_approximation: limited-memory
     limited_memory_max_history: 12
@@ -397,6 +400,8 @@ playback:
                                      # plan has it down stays where it touched, on the floor (no push into
                                      # it, no drag along it) until it lifts again
     step_ik_damping: 0.05            # damped-least-squares regularization of the swing-foot leg IK
+    step_reference_filter_s: 0.025   # filter the measured-pose IK offset (seconds)
+    step_reference_rate_rad_s: 4.0   # maximum extra reference rate per joint, away from joint margins
     sole_margin_m: 0.01              # after release, a loaded foot's ankle torques are limited to
                                      # its measured support inset by this margin (null: no limit).
                                      # Point/edge contacts keep only their available geometry.

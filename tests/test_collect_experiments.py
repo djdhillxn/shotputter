@@ -156,6 +156,32 @@ class ExperimentCollectorTests(unittest.TestCase):
             self.assertEqual(report["selected"], "candidate_01")
             self.assertFalse(report["candidates"][2]["plan_ok"])
 
+    def test_portfolio_never_promotes_friction_or_lift_invalid_alternative(self):
+        for bad in ("friction", "lift"):
+            with self.subTest(group=bad), tempfile.TemporaryDirectory() as folder:
+                start = self._portfolio(folder)
+                for i in range(3):
+                    candidate = start / f"candidates/candidate_{i:02d}"
+                    with (candidate / "config.yaml").open("a") as f:
+                        f.write("solver: {contact_scaling: {friction: 100}}\n"
+                                "feet: {slip_reference_step_s: 0.02}\n")
+                    path = candidate / "summary.json"
+                    summary = json.loads(path.read_text())
+                    summary["contact_feasibility"] = {"valid": True,
+                                                       "friction": {"valid": True},
+                                                       "lift": {"valid": True}}
+                    if i == 2:
+                        summary["contact_feasibility"][bad]["valid"] = False
+                    path.write_text(json.dumps(summary))
+                def play(candidate, config=None, pictures=True):
+                    i = int(candidate.name[-2:])
+                    (candidate / "metrics.json").write_text(json.dumps(metrics(distance=4.+i)))
+                    (candidate / "rollout.npz").write_bytes(bytes([i]))
+                replay_start(start, play_fn=play)
+                report = json.loads((start / "candidate_selection.json").read_text())
+                self.assertEqual(report["selected"], "candidate_01")
+                self.assertFalse(report["candidates"][2]["plan_ok"])
+
     def test_portfolio_never_promotes_clearance_invalid_alternative(self):
         with tempfile.TemporaryDirectory() as folder:
             start = self._portfolio(folder)

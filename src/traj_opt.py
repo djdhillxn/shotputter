@@ -39,9 +39,11 @@ the others as the config lists them.
 
   subject to  M(q) a + c(q, v) - passive + J_s^T F_h - sum_c J_c^T f_c = [0_6; tau]    (mj_inverse)
               m_s (p_s'' - g) = F_h = R_hand sum_i lam_i n_i,  0 <= lam_i <= cap_i (a finger's strength)
-              f_cz >= 0,  |f_cxy| <= mu f_cz,  f_cz z_c <= eps_c,  f_cz |dp_cxy|^2 <= eps_s
-              z_c >= 0 and |dp_cxy| <= s_0 + k_lift zbar_c: a sole point moves sideways between knots
-              only as far as its mean height allows, so a foot lifts to move and sets down from above
+              f_cz >= 0, |f_cxy| <= mu f_cz, f_cz z_c <= eps_c,
+              (f_cz,k-1 + f_cz,k) |dp_cxy dt_ref / dt|^2 <= eps_s (at N only the previous force)
+              z_c >= 0 and |dp_cxy dt_ref / dt| <= s_0 + k_lift zbar_c: a sole point moves sideways
+              only as fast as its mean height allows, so a foot lifts to move and sets down from above
+              (feet.slip_reference_step_s: dt_ref, null uses the old per-interval displacement)
               (z, circle and lift rows at the outline points: tip, the middle of the tip+-y edge, follows)
               floor load inside the support band; each loaded foot's centre of pressure inside the
               outline of its sole points (but for the front edge, so a foot may stand on its tip)
@@ -123,7 +125,8 @@ FD_STEP = 1e-6                                                   # central diffe
 PELVIS_HEIGHT_M = (0.5, 1.3)                                     # the pelvis's height range at every knot
 PELVIS_TILT_RAD = 0.9                                            # and its pitch and roll
 REST_KNOTS = 2                                                   # the plan arrives at rest over its last 2 steps
-# rounds[].slip is the load at both ends of a step times its squared sliding step (weight x m^2), as
+# rounds[].slip is the load at both ends of a step times squared reference-step displacement
+# (weight x m^2), equivalent to the old sliding-step budget when dt == dt_ref, as
 # in every run that stood; from this up (the weight x m values 1e-3, 3e-4, 1e-4 of the evening of
 # 2026-11-27) a loaded foot could slide millimetres a step, and a config with one is refused
 SLIP_CEILING = 1e-5
@@ -221,6 +224,10 @@ def check_config(config):
     neck = config["rules"]["shot_at_neck_m"]
     if not (number(neck) and neck > 0):
         raise ValueError(f"rules.shot_at_neck_m: a distance > 0, not {neck!r}")
+    reference_step = config["feet"].get("slip_reference_step_s")
+    if reference_step is not None and not (number(reference_step) and math.isfinite(reference_step)
+                                           and reference_step > 0):
+        raise ValueError("feet.slip_reference_step_s: finite positive seconds or null (legacy per-step limits)")
     lift = config["feet"]["lift_to_move"]
     if lift is not None and (set(lift) != {"slide_m", "per_height"} or not all(number(v) for v in lift.values())
                              or lift["slide_m"] <= 0 or lift["per_height"] < 0):
@@ -228,7 +235,7 @@ def check_config(config):
     for i, rnd in enumerate(config["rounds"]):
         slip = rnd.get("slip")
         if not (number(slip) and 0 < slip < SLIP_CEILING):
-            raise ValueError(f"rounds[{i}].slip is the load at both ends of a step times its squared sliding step, in "
+            raise ValueError(f"rounds[{i}].slip is the load at both ends times squared reference-step displacement, in "
                              f"weight x m^2 (1e-6, 1e-7, 1e-8 by round, as in every run that stood), under "
                              f"{SLIP_CEILING:g}: not {slip!r}. The 1e-3, 3e-4, 1e-4 of the evening of 2026-11-27 were "
                              f"weight x m and here would let a loaded foot slide millimetres a step")
@@ -496,6 +503,7 @@ class ThrowProblem:
         self.rest_knots = finish.get("rest_knots", REST_KNOTS)
         lift = config["feet"]["lift_to_move"]
         self.lift = None if lift is None else (lift["slide_m"], lift["per_height"])
+        self.slip_reference_step = config["feet"].get("slip_reference_step_s")
         # The sole points whose height, circle and lift rows are stated: all but tip, the middle of the
         # tip+-y edge, whose rows follow from theirs (each rule keeps the midpoint of two points it
         # allows). At x_0 and x_N each sole is flat: three of its points held on the floor.
@@ -778,6 +786,8 @@ class ThrowProblem:
                     pattern.append((row, pos["fp"] + 3 * c + 2))
                     if "f" in pos:
                         pattern.append((row, pos["f"] + 3 * c + 2))
+                    if "dt" in pos:
+                        pattern.append((row, pos["dt"]))
                 elif kind == "support":
                     lo.append(self.cfg["feet"]["support_band"][0]), hi.append(self.cfg["feet"]["support_band"][1])
                     pattern += [(row, pos["f"] + 3 * cc + 2) for cc in range(self.nc)]
@@ -793,6 +803,8 @@ class ThrowProblem:
                     lo.append(-np.inf), hi.append(0.0)
                     pattern += [(row, pos["xp"] + tm.feet_x.index(i)) for i in xs]
                     pattern += [(row, pos["x"] + tm.feet_x.index(i)) for i in xs]
+                    if "dt" in pos:
+                        pattern.append((row, pos["dt"]))
             add("feet", k, lo, hi, lc, pattern)
         for k in range(N + 1):
             groups, margins = self._clearance_bounds(k)
@@ -852,20 +864,26 @@ class ThrowProblem:
         # fixed across continuation rounds so warm-start multipliers stay compatible.
         scales = contact_scales(self.cfg)
         contact_rows = {name: [] for name in scales}
+        if self.cfg["feet"].get("slip_reference_step_s") is not None:
+            contact_rows["lift"] = []  # enforce the velocity-based lift bound at solver tolerance
         for b in self.blocks:
             start = b["start"]
             if b["kind"] == "feet":
                 _, _, spec = self._feet_columns(b["k"])
                 for row, (kind, _) in enumerate(spec):
-                    if kind in ("slip", "comp"):
+                    if (kind in ("slip", "comp") or (kind == "friction" and scales["friction"] != 1.0)
+                            or (kind == "lift" and "lift" in contact_rows)):
                         name = "complementarity" if kind == "comp" else kind
                         contact_rows[name].append(start + row)
+            elif b["kind"] in ("hold", "settle") and scales["friction"] != 1.0:
+                first = start + NX + (3 if b["kind"] == "hold" else 0)
+                contact_rows["friction"].extend(range(first, first + self.nc))
             elif b["kind"] == "capture":
                 contact_rows["capture_complementarity"].extend(range(start + 3, start + b["size"]))
         self.contact_rows = {name: np.asarray(indices, dtype=int) for name, indices in contact_rows.items()}
         self.row_scale = np.ones(self.m_rows)
         for name, indices in self.contact_rows.items():
-            self.row_scale[indices] = scales[name]
+            self.row_scale[indices] = scales.get(name, 1.0)
         self.cl *= self.row_scale
         self.cu *= self.row_scale
         self.jac_scale = self.row_scale[self.jac_rows]
@@ -941,6 +959,9 @@ class ThrowProblem:
         if k < self.N:
             pos["f"] = len(cols)
             cols.extend(self.iforce(k))
+        if k >= 1 and self.slip_reference_step is not None:
+            pos["dt"] = len(cols)
+            cols.append(self.idur(self.seg[k - 1]))
         spec += [("z", c) for c in self.outline] + [("circle", c) for c in self.outline]
         if k < self.N:
             spec += [("friction", c) for c in range(self.nc)] + [("comp", c) for c in range(self.nc)]
@@ -988,7 +1009,8 @@ class ThrowProblem:
             self.rate_scale = 1.0
             self.prior_scale = rnd["keyframe_scale"]
         for name, indices in self.contact_rows.items():
-            budget = rnd["slip" if name == "slip" else "complementarity"]
+            # Friction and lift are zero-bound inequalities, not continuation budgets.
+            budget = 0.0 if name in ("friction", "lift") else rnd["slip" if name == "slip" else "complementarity"]
             self.cu[indices] = self.row_scale[indices] * budget
 
     # -------------------------------------------------------------------- knot dynamics
@@ -1213,12 +1235,21 @@ class ThrowProblem:
             terms.append(entry)
         return terms
 
-    def _feet_block(self, k, KT, F, want_jac):
+    def _feet_block(self, k, KT, F, dur, want_jac):
         tm = self.tm
         cols, pos, spec = self._feet_columns(k)
         values = np.zeros(len(spec))
         jac = np.zeros((len(spec), len(cols))) if want_jac else None
         nfx = len(tm.feet_x)
+        # Express horizontal displacement as the distance travelled at the same speed
+        # over the reference interval. Both slip and lift limits then mean the same
+        # speed at every mesh spacing. dur is in seconds; NLP duration columns are scaled.
+        step_scale2, dlog_dt = 1.0, 0.0
+        if "dt" in pos:
+            phase = self.seg[k - 1]
+            dt = self.ds[k - 1] * dur[phase]
+            step_scale2 = (self.slip_reference_step / dt) ** 2
+            dlog_dt = self.time_unit / dur[phase]
         P = [KT[k - 1]["P"] if k > 0 else None, KT[k]["P"]]
         if want_jac:
             J = [KT[k - 1]["JP"][:, :, tm.feet_x] if k > 0 else None, KT[k]["JP"][:, :, tm.feet_x]]
@@ -1262,23 +1293,28 @@ class ThrowProblem:
             elif kind == "slip":
                 fz = F[k - 1][c, 2] + (F[k][c, 2] if k < self.N else 0.0)
                 step = P[1][c, :2] - P[0][c, :2]
-                s2 = float(step @ step)
+                s2 = float(step @ step) * step_scale2
                 values[row] = fz * s2
                 if want_jac:
-                    jac[row, pos["x"]:pos["x"] + nfx] = fz * 2 * (step @ J[1][c, :2])
-                    jac[row, pos["xp"]:pos["xp"] + nfx] = -fz * 2 * (step @ J[0][c, :2])
+                    jac[row, pos["x"]:pos["x"] + nfx] = fz * 2 * step_scale2 * (step @ J[1][c, :2])
+                    jac[row, pos["xp"]:pos["xp"] + nfx] = -fz * 2 * step_scale2 * (step @ J[0][c, :2])
                     jac[row, pos["fp"] + 3 * c + 2] = s2
                     if k < self.N:
                         jac[row, pos["f"] + 3 * c + 2] = s2
-            elif kind == "lift":               # |step| <= reach = s_0 + k_lift (mean height), stated smooth as
+                    if "dt" in pos:
+                        jac[row, pos["dt"]] = -2 * dlog_dt * values[row]
+            elif kind == "lift":               # |reference step| <= reach = s_0 + k_lift (mean height), stated as
                 slide, per_height = self.lift  # (|step|^2 - max(reach, 0)^2) / (2 s_0) <= 0. Near the floor that
                 step = P[1][c, :2] - P[0][c, :2]   # is |step| - s_0 in m: the solver's 1e-4 tolerance is 0.1 mm (in
                 reach = max(slide + 0.5 * per_height * (P[0][c, 2] + P[1][c, 2]), 0.0)   # m^2 it would be 1 cm).
                 unit = 0.5 / slide             # max(reach, 0) is reach wherever z >= 0 can hold; a point under the
-                values[row] = (float(step @ step) - reach ** 2) * unit   # floor (as in the guesses) may not move, and
+                s2 = float(step @ step) * step_scale2
+                values[row] = (s2 - reach ** 2) * unit   # floor (as in the guesses) may not move, and
                 if want_jac:                   # its rows leave lifting it to the z rows (reach^2 pulled it down)
-                    jac[row, pos["x"]:pos["x"] + nfx] = (2 * (step @ J[1][c, :2]) - reach * per_height * J[1][c, 2]) * unit
-                    jac[row, pos["xp"]:pos["xp"] + nfx] = (-2 * (step @ J[0][c, :2]) - reach * per_height * J[0][c, 2]) * unit
+                    jac[row, pos["x"]:pos["x"] + nfx] = (2 * step_scale2 * (step @ J[1][c, :2]) - reach * per_height * J[1][c, 2]) * unit
+                    jac[row, pos["xp"]:pos["xp"] + nfx] = (-2 * step_scale2 * (step @ J[0][c, :2]) - reach * per_height * J[0][c, 2]) * unit
+                    if "dt" in pos:
+                        jac[row, pos["dt"]] = -2 * dlog_dt * s2 * unit
         return values, jac
 
     def _clearance_bounds(self, k):
@@ -1515,7 +1551,7 @@ class ThrowProblem:
             elif kind == "vel":
                 val, jac = self._vel_block(X, dur, k, want_jac)
             elif kind == "feet":
-                val, jac = self._feet_block(k, KT, F, want_jac)
+                val, jac = self._feet_block(k, KT, F, dur, want_jac)
             elif kind == "clear":
                 val, jac = self._clear_block(KT, k, want_jac)
             elif kind == "hold":                   # still stances: StanceModel.static_rows
@@ -1645,9 +1681,10 @@ class ThrowProblem:
                          np.max(self.lb - z, initial=0.0), np.max(z - self.ub, initial=0.0)))
 
     def contact_feasibility(self, z):
-        """Check the three sensitive row groups at the current continuation round.
+        """Check the sensitive contact row groups at the current continuation round.
 
-        Report physical excess over the budget, without rounding near the acceptance threshold.
+        Report unscaled excess over the budget, without rounding near the acceptance threshold.
+        With a reference interval, slip excess uses reference-interval displacement units.
         Empty groups (e.g. capture disabled) pass. Non-finite rows fail rather than silently pass.
         """
         g = self.constraints(z)
@@ -1656,7 +1693,7 @@ class ThrowProblem:
         report = {}
         valid = True
         for name, indices in self.contact_rows.items():
-            scale = float(scales[name])
+            scale = float(scales.get(name, 1.0))
             finite = bool(np.all(np.isfinite(g[indices])))
             worst = float(np.max(np.maximum(g[indices] - self.cu[indices], 0.0), initial=0.0)) if finite else None
             ok = finite and worst <= tol
@@ -1680,7 +1717,7 @@ class ThrowProblem:
         return {"max_excess_m": worst, "allowed_excess_m": tolerance}
 
     def violations(self, z):
-        """Largest violation in each constraint kind, in the original unscaled units."""
+        """Largest violation in each constraint kind, before explicit row scaling."""
         g = self.constraints(z)
         out = {}
         for b in self.blocks:

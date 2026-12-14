@@ -345,7 +345,7 @@ def load_optimization(path=None):
     return load_yaml(path or OPTIMIZATION_YAML)
 
 
-CONTACT_SCALE_KEYS = ("slip", "complementarity", "capture_complementarity")
+CONTACT_SCALE_KEYS = ("slip", "complementarity", "capture_complementarity", "friction")
 
 
 def contact_scales(config):
@@ -362,11 +362,17 @@ def contact_scales(config):
 
 
 def contact_feasibility_ok(config, summary):
-    """Scaled campaigns require a contact report; historical/unit-scale campaigns keep their gate."""
-    if all(scale == 1.0 for scale in contact_scales(config).values()):
+    """Require the contact report for scaled or velocity-based campaigns; preserve legacy gates."""
+    scales = contact_scales(config)
+    timed_slip = config.get("feet", {}).get("slip_reference_step_s") is not None
+    if not timed_slip and all(scale == 1.0 for scale in scales.values()):
         return True
     report = summary.get("contact_feasibility")
-    return isinstance(report, dict) and report.get("valid") is True
+    if not isinstance(report, dict) or report.get("valid") is not True:
+        return False
+    required = (["friction"] if scales["friction"] != 1.0 else []) + (["lift"] if timed_slip else [])
+    return all(isinstance(report.get(name), dict) and report[name].get("valid") is True
+               for name in required)
 
 
 def clearance_settings(config):

@@ -489,9 +489,19 @@ class ThrowOptimizationTests(unittest.TestCase):
             X, _, F, _, _ = original.unpack(z)
             F[:, :, 2] += 0.05  # exercise loaded contact derivatives
             X[2, 0] += 0.002
+            for b in scaled.blocks:
+                if b["kind"] == "feet" and b["k"] > 0:
+                    k = b["k"]
+                    _, pos, spec = scaled._feet_columns(k)
+                    self.assertEqual(b["cols"][pos["dt"]], scaled.idur(scaled.seg[k - 1]))
+                    for i, (kind_, _) in enumerate(spec):
+                        self.assertEqual(np.count_nonzero((b["pr"] == i) & (b["pc"] == pos["dt"])),
+                                         int(kind_ in ("slip", "lift")))
             for old, new in zip(original.jacobianstructure(), scaled.jacobianstructure()):
                 np.testing.assert_array_equal(old, new)
             fixed_scale = scaled.row_scale.copy()
+            self.assertEqual(len(scaled.contact_rows["friction"]), (scaled.N + 2) * scaled.nc)
+            self.assertEqual(len(scaled.contact_rows["lift"]), scaled.N * len(scaled.outline))
             self.assertEqual(len(scaled.contact_rows["slip"]), scaled.N * scaled.nc)
             self.assertEqual(len(scaled.contact_rows["complementarity"]), scaled.N * scaled.nc)
             self.assertEqual(len(scaled.contact_rows["capture_complementarity"]), 4 * scaled.ns)
@@ -502,7 +512,7 @@ class ThrowOptimizationTests(unittest.TestCase):
                 np.testing.assert_allclose(scaled.cl / fixed_scale, original.cl, rtol=1e-14, atol=0)
                 np.testing.assert_allclose(scaled.cu / fixed_scale, original.cu, rtol=1e-14, atol=0)
                 for name, indices in scaled.contact_rows.items():
-                    budget = rnd["slip" if name == "slip" else "complementarity"]
+                    budget = 0.0 if name in ("friction", "lift") else rnd["slip" if name == "slip" else "complementarity"]
                     np.testing.assert_allclose(scaled.cu[indices] / fixed_scale[indices], budget,
                                                rtol=1e-14, atol=0)
                 np.testing.assert_allclose(scaled.constraints(z), fixed_scale * original.constraints(z))
@@ -519,7 +529,8 @@ class ThrowOptimizationTests(unittest.TestCase):
         p = T.ThrowProblem(self.model, self.problem.cfg)
         p.set_round(p.cfg["rounds"][-1])
         k, c = 2, 1
-        X, _, F, _, _ = p.unpack(self.z)
+        X, _, F, _, dur = p.unpack(self.z)
+        dur[p.seg[k - 1]] = p.slip_reference_step / p.ds[k - 1]  # exactly the reference step
         KT = p._kinematic_terms(X, False)
         before = KT[k - 1]["P"].copy()
         after = before.copy()
@@ -529,7 +540,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         F = F.copy()
         F[k - 1:k + 1, c, 2] = 0.1
         local = p._feet_columns(k)[2].index(("slip", c))
-        value = p._feet_block(k, KT, F, False)[0][local]
+        value = p._feet_block(k, KT, F, dur, False)[0][local]
         self.assertAlmostEqual(value, 8e-7, places=15)
         block = next(b for b in p.blocks if b["kind"] == "feet" and b["k"] == k)
         row = block["start"] + local
@@ -1031,6 +1042,7 @@ class ThrowOptimizationTests(unittest.TestCase):
         KT = p._kinematic_terms(X, False)
         k, c = 2, 1                                     # a point of the left foot, the step into knot 2
         row = p._feet_columns(k)[2].index(("lift", c))
+        dur[p.seg[k - 1]] = p.slip_reference_step / p.ds[k - 1]
 
         def value(height, step, load):
             terms = [dict(e) for e in KT]
@@ -1040,7 +1052,7 @@ class ThrowOptimizationTests(unittest.TestCase):
             terms[k - 1]["P"], terms[k]["P"] = before, after
             forces = F.copy()
             forces[k - 1:k + 1, :p.per_foot, 2] = load / p.per_foot      # the left foot's share at both knots
-            return p._feet_block(k, terms, forces, False)[0][row]
+            return p._feet_block(k, terms, forces, dur, False)[0][row]
 
         self.assertGreater(value(0.0, 0.010, 0.0), 0.0)       # slides 1 cm along the floor: no
         self.assertLess(value(0.0, 0.002, 0.0), 0.0)          # creeps 2 mm: yes
