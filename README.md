@@ -325,7 +325,7 @@ of the physics playback is in [configs/trajopt/optimization.yaml](configs/trajop
 `--play` runs the plan in the full contact simulation with the planned torques plus joint
 feedback, each motor held to `robot.motor_strength` of its URDF limit; nothing holds or launches
 the shot. It writes `metrics.json` (release, landing, tracking, whether the robot stood and whether
-the shot touched it after release), `filmstrip.png`, `plan_filmstrip.png` and `throw.gif`.
+the shot touched it after release), `filmstrip.png`, `plan_filmstrip.png` and `throw.mp4`.
 
 **A run, start to finish.** We give each run its own folder with `--out` (`traj_opt` reuses a
 folder without asking, so a new name for each experiment), then play and watch its best start:
@@ -368,7 +368,7 @@ replays remain diagnostic runs, not validated results. A run folder holds:
 | `start_XX/cradle.json` | the hand's cradle, measured from the pilot's physical hold |
 | `start_XX/ipopt.roundN.txt` | IPOPT's log of round N |
 | `start_XX/metrics.json`, `rollout.npz` | after `--play`: what the physics did (release, landing, tracking, fell or stood, feet in the circle, a touch of the shot after release) and its frames |
-| `start_XX/filmstrip.png`, `plan_filmstrip.png`, `throw.gif` | after `--play`: stills of the physics rollout, stills of the plan itself, the whole rollout |
+| `start_XX/filmstrip.png`, `plan_filmstrip.png`, `throw.mp4` | after `--play`: stills of the physics rollout, stills of the plan itself, the whole rollout |
 
 `--view` replays `rollout.npz` (if `--play` has not made one, it runs the physics first, without
 pictures), so the viewer shows exactly the throw that `metrics.json` measured. The red disk on the

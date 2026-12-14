@@ -36,7 +36,8 @@ variant it was solved with), and each play writes the settings it used back ther
 model (scene, start keyframe, sole points, the hand's cradle) comes from the rest of that file and
 cradle.json.
 
-    python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, filmstrip.png, throw.gif
+    python -m src.traj_opt --play RUN_DIR       # rollout -> metrics.json, throw.mp4, filmstrip.png
+    python -m src.traj_opt --video RUN_DIR ...  # film played runs again (throw.mp4), simulating nothing
     mjpython -m src.traj_opt --view RUN_DIR     # watch the rollout (loops)
     ... --config FILE                           # with FILE's playback section instead
 
@@ -1369,12 +1370,11 @@ class PlanFollower:
 
 # ------------------------------------------------------------------------------ pictures
 def save_pictures(follower, out_dir, label="MuJoCo physics"):
-    """filmstrip.png (still frames with times; the last one from pictures.landing_camera, which
-    takes in the landing mark) and throw.gif (the whole rollout)."""
+    """filmstrip.png: still frames with times, the last one from pictures.landing_camera, which takes
+    in the landing mark (the whole rollout is save_video's throw.mp4)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from PIL import Image
     out_dir = Path(out_dir)
     pics = follower.config["pictures"]
     times, frames = follower.times - follower.hold_s, follower.frames
@@ -1396,12 +1396,117 @@ def save_pictures(follower, out_dir, label="MuJoCo physics"):
     fig.tight_layout()
     fig.savefig(out_dir / "filmstrip.png")
     plt.close(fig)
-    step = max(1, int(round(pics["gif_frame_s"] / (times[1] - times[0])))) if len(times) > 1 else 1
-    sel = list(range(0, len(frames), step))
-    gif = render_frames(follower.model, frames[sel], tuple(pics["gif_size"]), **pics["camera"], before=mark(sel))
-    Image.fromarray(gif[0]).save(out_dir / "throw.gif", save_all=True,
-                                 append_images=[Image.fromarray(g) for g in gif[1:]],
-                                 duration=pics["gif_frame_ms"], loop=0)
+
+
+VIDEO_TRAIL_RGBA = np.array([1.0, 0.85, 0.3, 0.9], np.float32)    # the shot's flight in throw.mp4
+
+
+def film(model, times, frames, out, video, words, t_rel=math.inf, t_land=math.nan, landing_xy=None):
+    """Film recorded qpos frames (at times) into the mp4 out, simulating nothing, with playback.video's
+    camera, size, fps and speed: the shot's flight from t_rel to t_land drawn as a line, the landing
+    mark at landing_xy from t_land on, and words(t) -> (title, status, outcome or None) written on the
+    frames. Needs ffmpeg on the PATH. Returns out."""
+    import shutil
+    import subprocess
+    from PIL import Image, ImageDraw, ImageFont
+    from .utils import camera
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("no ffmpeg on the PATH")
+    out = Path(out)
+    part = out.with_name(out.name + ".part")
+    (w, h), fps = video["size"], video["fps"]
+    model.vis.global_.offwidth = max(w, model.vis.global_.offwidth)
+    model.vis.global_.offheight = max(h, model.vis.global_.offheight)
+    shot = int(model.jnt_qposadr[model.joint("shot_free_joint").id])
+    every = max(1, int(round(0.01 / (times[1] - times[0])))) if len(times) > 1 else 1    # the flight every 10 ms
+    flying = (times >= t_rel) & (times <= (t_land if np.isfinite(t_land) else times[-1]))
+    path_t = times[flying][::every]
+    path = np.ascontiguousarray(frames[flying][::every, shot:shot + 3])
+    big, small = ImageFont.load_default(size=max(12, h // 24)), ImageFont.load_default(size=max(10, h // 34))
+    ink = dict(fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
+    step = video["speed"] / fps
+    clock = np.append(np.arange(times[0], times[-1], step), times[-1])   # it ends on the last recorded state
+    idx = np.minimum(np.searchsorted(times, clock), len(times) - 1)
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+           "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+           "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(part)]
+    data, cam = mujoco.MjData(model), camera(**video["camera"])
+    try:
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc, mujoco.Renderer(model, height=h, width=w) as renderer:
+            renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0    # the floor's faint mirror: a third
+            for t, k in zip(clock, idx):                                     # of the rendering time
+                show_landing_mark(model, landing_xy if t >= t_land else None)
+                data.qpos[:] = frames[k]
+                mujoco.mj_forward(model, data)
+                renderer.update_scene(data, camera=cam)
+                scene, trail = renderer.scene, path[path_t <= t]
+                for p0, p1 in zip(trail[:-1], trail[1:]):
+                    if scene.ngeom >= scene.maxgeom:
+                        break
+                    g = scene.geoms[scene.ngeom]
+                    mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3), np.zeros(9),
+                                        VIDEO_TRAIL_RGBA)
+                    mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_CAPSULE, 0.008, p0, p1)
+                    scene.ngeom += 1
+                img = Image.fromarray(renderer.render())
+                draw = ImageDraw.Draw(img)
+                title, status, outcome = words(t)
+                draw.text((14, 10), title, font=small, **ink)
+                draw.text((14, 18 + h // 34), status, font=big, **ink)
+                if outcome:
+                    draw.text((14, h - 20 - h // 24), outcome, font=big, **ink)
+                enc.stdin.write(img.tobytes())
+            enc.stdin.close()
+            enc.wait()
+        if enc.returncode:
+            raise RuntimeError(f"ffmpeg exited with {enc.returncode}")
+        part.replace(out)
+    finally:
+        part.unlink(missing_ok=True)
+        show_landing_mark(model, None)
+    return out
+
+
+def save_video(run_dir, config=None):
+    """throw.mp4 of a played run, filmed from its rollout.npz (nothing is simulated again) by
+    playback.video's camera, side on: the circle at the left, the sector to the right. On the frames:
+    the task, the motors and the run, the time since the throw's start with its phase, and the outcome.
+    Returns the file."""
+    run_dir = Path(run_dir)
+    plan_config = load_run(run_dir)[0]
+    video = (config or playback_settings(plan_config, run_dir / "config.yaml"))["video"]
+    roll = np.load(run_dir / "rollout.npz")
+    m = json.loads((run_dir / "metrics.json").read_text())
+    summary = json.loads((run_dir / "summary.json").read_text()) if (run_dir / "summary.json").exists() else {}
+    times, hold = roll["times"], float(roll["hold_s"])
+    t_land = float(roll["landing_time"])                          # nan: the shot never landed
+    release = m.get("release") or {}
+    t_rel = hold + release["time_after_start_s"] if release.get("time_after_start_s") is not None else math.inf
+    t_turn = hold + summary["timing"]["turn"]["duration_s"] if "timing" in summary else -math.inf
+    objective = plan_config.get("objective", {})
+    task = (f"target {objective['target_distance_m']:g} m" if objective.get("kind") == "target_distance"
+            else "max distance")
+    name = f"{run_dir.parent.parent.name} {run_dir.name}" if run_dir.parent.name == "candidates" else run_dir.name
+    title = f"{task}, motors at {100 * motor_strength(plan_config):.0f} %  |  {name}"
+    planned = (summary.get("landing") or {}).get("distance_past_rim_m")
+    landed = (m.get("landing") or {}).get("distance_past_rim_m")
+    grip = m.get("release_reason") == "grip_loss"
+    result = ("grip loss: " if grip else "") + (
+        "the shot did not land" if not np.isfinite(t_land) or landed is None
+        else f"{landed:.2f} m past the rim" + ("" if planned is None else f" (plan {planned:.2f} m)"))
+    end = ("the robot fell" if m.get("fell") else "the robot stood" if m.get("stood")
+           else "the robot was not still at the end")
+
+    def words(t):
+        phase = ("start stance" if t < hold else "turn" if t < t_turn else "strike" if t < t_rel
+                 else "landed" if t >= t_land else "grip loss: the shot slipped" if grip else "the shot in flight")
+        last = t >= times[-1] - 1.0                               # the last second: how it ended
+        return (title, f"t = {t - hold:+.2f} s   {phase}",
+                f"{result}  |  {end}" if last else result if t >= t_land else None)
+
+    return film(load_scene(plan_config), times, roll["qpos"], run_dir / "throw.mp4", video, words,
+                t_rel, t_land, roll["landing_xy"])
 
 
 def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
@@ -1447,9 +1552,9 @@ def render_plan(run_dir, out_name="plan_filmstrip.png", config=None):
 
 # ------------------------------------------------------------------------------ entry points
 def play(run_dir, config=None, pictures=True):
-    """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, the pictures, and the
-    playback settings used written into the run's config.yaml (config: those settings; default:
-    the ones already there)."""
+    """Physics rollout of RUN_DIR's plan: metrics.json and rollout.npz, throw.mp4 (playback.video), with
+    pictures also the filmstrips, and the playback settings used written into the run's config.yaml
+    (config: those settings; default: the ones already there)."""
     follower = PlanFollower(run_dir, config)
     config = follower.config
     metrics = follower.run()
@@ -1463,6 +1568,12 @@ def play(run_dir, config=None, pictures=True):
              hold_s=follower.hold_s, landing_xy=follower.landing if landed else np.full(2, np.nan),
              landing_time=follower.landing_time if landed else np.nan)
     dump_yaml(dict(follower.plan_config, playback=config), Path(run_dir) / "config.yaml")
+    (Path(run_dir) / "throw.mp4").unlink(missing_ok=True)      # an earlier replay's
+    if config["video"]:
+        try:
+            save_video(run_dir, config)
+        except Exception as exc:     # a convenience: the replay and its numbers stand without it
+            print(f"no throw.mp4 ({type(exc).__name__}: {exc})", flush=True)
     if pictures:
         save_pictures(follower, run_dir)
         render_plan(run_dir, config=config)

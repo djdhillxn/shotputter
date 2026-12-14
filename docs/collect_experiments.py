@@ -167,6 +167,7 @@ def start_row(folder):
 # --view. The original nominal plan and every alternative stay in the candidate bank.
 PLAN_FILES = ("plan.npz", "summary.json", "config.yaml", "cradle.json")
 REPLAY_FILES = ("metrics.json", "rollout.npz")
+VIDEO = "throw.mp4"                  # playback films each replay when it can (ffmpeg, a renderer)
 
 
 def replay_start(folder, config=None, *, play_fn=None):
@@ -201,14 +202,14 @@ def replay_start(folder, config=None, *, play_fn=None):
     report_path.unlink(missing_ok=True)
     # Invalidate the public replay before a new selection. If every replay raises or
     # the process is interrupted, a previous winner must not masquerade as this run.
-    for filename in REPLAY_FILES:
+    for filename in REPLAY_FILES + (VIDEO,):
         (folder / filename).unlink(missing_ok=True)
     outcomes, replayed, valid = [], [], []
     for entry in entries:
         candidate = bank / entry["id"]
         outcome = dict(entry, valid=False)
         outcomes.append(outcome)
-        for filename in REPLAY_FILES:
+        for filename in REPLAY_FILES + (VIDEO,):
             (candidate / filename).unlink(missing_ok=True)
         # Report the same numerical gate even if the simulator raises an exception.
         try:
@@ -228,7 +229,7 @@ def replay_start(folder, config=None, *, play_fn=None):
             if eligible:
                 valid.append((candidate, row))
         except Exception as exc:
-            for filename in REPLAY_FILES:
+            for filename in REPLAY_FILES + (VIDEO,):
                 (candidate / filename).unlink(missing_ok=True)
             outcome.update(physics_problem=f"replay error: {exc}", replay_error=str(exc))
         print(f"{entry['id']}: valid={outcome['valid']} | D_phys={outcome.get('D_phys')} | "
@@ -244,7 +245,7 @@ def replay_start(folder, config=None, *, play_fn=None):
               "selected": selected.name if selected is not None else None,
               "valid": bool(valid), "candidates": outcomes}
     if selected is not None:
-        for filename in PLAN_FILES + ("rollout.npz", "metrics.json"):
+        for filename in PLAN_FILES + ("rollout.npz", "metrics.json") + ((VIDEO,) if (selected / VIDEO).exists() else ()):
             target = folder / filename
             tmp = target.with_name(target.name + ".tmp")
             shutil.copy2(selected / filename, tmp)

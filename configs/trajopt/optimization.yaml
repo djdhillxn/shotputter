@@ -346,8 +346,9 @@ output:
 #  Physics playback of a solved throw                                         (src/playback.py)
 # ==================================================================================================
 #
-#  python -m src.traj_opt --play RUN_DIR      # -> metrics.json, filmstrip.png, throw.gif,
-#                                             #    plan_filmstrip.png, rollout.npz
+#  python -m src.traj_opt --play RUN_DIR      # -> metrics.json, rollout.npz, throw.mp4,
+#                                             #    filmstrip.png, plan_filmstrip.png
+#  python -m src.traj_opt --video RUN_DIR ... # film played runs again (throw.mp4)
 #  mjpython -m src.traj_opt --view RUN_DIR    # watch the rollout (macOS needs mjpython)
 #
 #  A run plays with the playback section of its own config.yaml, the one it was solved with;
@@ -487,9 +488,15 @@ playback:
     landing_camera: {lookat: [2.4, -0.5, 0.2], distance: 7.0, azimuth: 90.0, elevation: -30.0}
                                      # the last filmstrip frame: wide, to take in the landing mark
     still_size: [480, 400]           # filmstrip.png and plan_filmstrip.png frames, pixels
-    gif_size: [400, 330]             # throw.gif, pixels
-    gif_frame_s: 0.02                # simulated time between gif frames
-    gif_frame_ms: 40                 # display time of each gif frame
+
+  video:                             # throw.mp4 of every replay (--play, --play-candidates), filmed from
+                                     # the saved rollout: nothing is simulated again (needs ffmpeg).
+                                     # null: none. --video RUN_DIR films a played run again
+    camera: {lookat: [3.3, -0.8, 0.85], distance: 6.6, azimuth: 90.0, elevation: -9.0}
+                                     # side on: the circle at the left, the sector to the right
+    size: [960, 540]                 # pixels (even numbers)
+    fps: 30
+    speed: 1.0                       # 1: real time, 0.5: half speed
 
   viewer:
     speed: 0.25                      # slow motion factor of --view

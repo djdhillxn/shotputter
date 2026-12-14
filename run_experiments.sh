@@ -5,7 +5,8 @@
 # parallel), replays in MuJoCo physics every plan each start kept (--play-candidates: the solver's own
 # plan stays whenever it passes, else the best valid backup plan of the same solve takes its place),
 # and at the end collects the results into docs/experiments/ (the paper's results table and the data
-# of its experiment figure). The replays draw no pictures: python -m src.traj_opt --play START does.
+# of its experiment figure). Every replay is filmed (throw.mp4, side on: the circle at the left, the
+# sector to the right); python -m src.traj_opt --play START also draws the filmstrips.
 #
 #   bash run_experiments.sh                  # every setting, one after another
 #   bash run_experiments.sh e1_cap_060       # only the settings named (config file names without .yaml)

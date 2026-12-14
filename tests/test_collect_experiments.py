@@ -73,11 +73,13 @@ class ExperimentCollectorTests(unittest.TestCase):
                 if i == 0: m.update(fell=True, stood=False)
                 (candidate / "metrics.json").write_text(json.dumps(m))
                 (candidate / "rollout.npz").write_bytes(bytes([i]))
+                (candidate / "throw.mp4").write_bytes(bytes([i]))
             replay_start(start, play_fn=play)
             self.assertEqual(seen, [0, 1, 2])
             self.assertEqual(start_row(start)[0]["D_phys"], 4.5)
             self.assertEqual((start / "plan.npz").read_bytes(), b"\x01")
             self.assertEqual((start / "rollout.npz").read_bytes(), b"\x01")
+            self.assertEqual((start / "throw.mp4").read_bytes(), b"\x01")     # the selected plan's film
             self.assertEqual((start / "candidates/candidate_00/plan.npz").read_bytes(), b"\x00")
             report = json.loads((start / "candidate_selection.json").read_text())
             self.assertEqual((report["selected"], report["valid_candidates"], report["nominal_valid"]),

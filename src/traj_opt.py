@@ -82,6 +82,7 @@ measured cradle). The physics playback and the pose-file export of a run are in 
     python -m src.traj_opt [--config FILE]                # solve from the keyframes, several starts
     python -m src.traj_opt --play RUN_DIR [--config FILE] # MuJoCo physics rollout of a plan, pictures
     python -m src.traj_opt --play-candidates RUN_DIR       # replay all kept plans: the solver's unless it fails
+    python -m src.traj_opt --video RUN_DIR [RUN_DIR ...]   # film played runs again (throw.mp4), simulating nothing
     mjpython -m src.traj_opt --view RUN_DIR               # watch that rollout
     python -m src.traj_opt --list RUN_DIR                 # every knot: time, feet, loads
     python -m src.traj_opt --export RUN_DIR --knot 10 --out configs/waypoints/MY_POSE.json
@@ -2631,7 +2632,10 @@ def main():
     solved =parser.add_argument_group("a solved run (src/playback.py)")
     solved.add_argument("--play", metavar="RUN_DIR", help="MuJoCo physics rollout of a solved plan, with pictures")
     solved.add_argument("--play-candidates", metavar="RUN_DIR", help="replay every plan a start kept: the solver's own stays if it passes "
-                             "in physics, else the best valid backup takes its place (no pictures)")
+                             "in physics, else the best valid backup takes its place (no filmstrips; each "
+                             "replay is filmed: throw.mp4)")
+    solved.add_argument("--video", metavar="RUN_DIR", nargs="+",
+                        help="film played runs again from their saved rollouts (throw.mp4), simulating nothing")
     solved.add_argument("--view", metavar="RUN_DIR", help="watch the physics rollout (use mjpython on macOS)")
     solved.add_argument("--list", metavar="RUN_DIR", help="print every knot's time, foot spots and loads")
     solved.add_argument("--export", metavar="RUN_DIR", help="write one knot (--knot) as a keyframe pose file (--out)")
@@ -2646,6 +2650,15 @@ def main():
         from .playback import playback_settings
         settings = playback_settings(load_optimization(args.config), args.config) if args.config else None
         replay_start(Path(args.play_candidates), config=settings)
+        return
+    if args.video:
+        from .playback import playback_settings, save_video
+        settings = playback_settings(load_optimization(args.config), args.config) if args.config else None
+        for run_dir in args.video:
+            try:
+                print(save_video(run_dir, settings))
+            except Exception as exc:
+                print(f"{run_dir}: no video ({type(exc).__name__}: {exc})")
         return
     if args.play or args.view or args.list or args.export:
         from . import playback

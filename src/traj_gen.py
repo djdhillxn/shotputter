@@ -29,7 +29,7 @@ Run from the repository root:
 
 A run folder holds config.yaml (these settings) and base_config.yaml (the optimization.yaml it used),
 preflight.json, status.json, e0.csv, e0_results.png/pdf, e0_torques.png/pdf, and per angle
-angle_XXdeg/: reference.npz, metrics.json, trace.csv, rollout.npz (and filmstrip.png and throw.gif
+angle_XXdeg/: reference.npz, metrics.json, trace.csv, rollout.npz (and filmstrip.png and throw.mp4
 with --pictures).
 """
 
@@ -937,8 +937,8 @@ class Experiment:
         return metrics
 
     def pictures(self, path, out, metrics):
-        """filmstrip.png and throw.gif through the whole-body playback's renderer."""
-        from .playback import save_pictures
+        """filmstrip.png and throw.mp4 (playback.video) through the whole-body playback's renderer."""
+        from .playback import film, save_pictures
         with np.load(out / "rollout.npz") as roll:
             frames, times = roll["qpos"], roll["times"]
         land = metrics["landing"]
@@ -948,7 +948,23 @@ class Experiment:
                                    landing_time=None if land is None else land["time_s"])
         status = ("no release" if metrics["release"] is None else "invalid" if not metrics["valid"]
                   else "valid" + ("" if metrics["direction_matched"] else ", off direction"))
-        save_pictures(follower, out, label=f"E0: {metrics['angle_deg']} deg commanded, right arm only ({status})")
+        label = f"E0: {metrics['angle_deg']} deg commanded, right arm only ({status})"
+        save_pictures(follower, out, label=label)
+        if not self.playback.get("video"):
+            return
+        release = metrics["release"]
+        t_rel = np.inf if release is None else release["time_s"]
+        t_land = np.nan if land is None else land["time_s"]
+        result = ("no release" if release is None else "the shot did not land"
+                  if land is None or land.get("distance_past_rim_m") is None
+                  else f"{land['distance_past_rim_m']:.2f} m past the rim")
+
+        def words(t):
+            phase = "delivery" if t < t_rel else "landed" if t >= t_land else "the shot in flight"
+            return label, f"t = {t:+.2f} s   {phase}", result if t >= t_rel else None   # E0 ends at the landing
+
+        film(self.model, times, frames, out / "throw.mp4", self.playback["video"], words, t_rel, t_land,
+             follower.landing)
 
 
 # --------------------------------------------------------------------------- results
@@ -1057,7 +1073,7 @@ def main(argv=None):
     parser.add_argument("--angle", type=int, help="run only this angle of the config's angles:")
     parser.add_argument("--out", type=Path, help="a new run folder (default: the config's output_dir)")
     parser.add_argument("--preflight-only", action="store_true", help="plan and check every angle, but do not throw")
-    parser.add_argument("--pictures", action="store_true", help="also render filmstrip.png and throw.gif per angle")
+    parser.add_argument("--pictures", action="store_true", help="also render filmstrip.png and throw.mp4 per angle")
     parser.add_argument("--view", metavar="ANGLE_DIR", help="watch a run's angle_XXdeg rollout (mjpython on macOS)")
     args = parser.parse_args(argv)
     if args.view:
