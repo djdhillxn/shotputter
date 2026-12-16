@@ -5,7 +5,7 @@ __pycache__/
 docs/runs/
 # the waypoint explorer's save backups
 *.bak
-
+final_paper/
 
 # LaTeX Auxiliary Files
 *.aux
@@ -20,4 +20,4 @@ docs/runs/
 *.fdb_latexmk
 *.nav
 *.snm
-*.run.xml/final_paper/
+*.run.xml
