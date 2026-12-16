@@ -20,4 +20,4 @@ docs/runs/
 *.fdb_latexmk
 *.nav
 *.snm
-*.run.xml
+*.run.xml/final_paper/
