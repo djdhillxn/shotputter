@@ -1,14 +1,15 @@
 # Shot-Putting Humanoid 
 <!-- Algirht....so what do we got here... -->
 <!-- understand the baseline, then build a glide -->
-We simulate a Unitree H1-2 humanoid robot to put a 7.26 kg shot in MuJoCo. 
+We simulate a Unitree H1-2 humanoid robot to put a 4 kg shot in MuJoCo. 
 
 The robot plans the whole throw by trajectory optimization, starting from four keyframe poses we
 give it as human priors, and MuJoCo's physics then plays the plan back with nothing holding or
-launching the shot. Our best put so far lands 3.93 m past the rim in physics, with the robot
-standing at the end and both feet inside the circle. The method and the results are written up in
-[our final paper](final_paper/cs580_robotics_the_final_one.pdf) and summed up in
-[the lightning talk's slides](final_paper/lightning_presentation.pdf).
+launching the shot. With every motor at full strength the shot lands 6.39 m past the rim in
+physics, but the robot falls after the release; at 80 % strength it lands 5.22 m past the rim,
+with the robot standing at the end and both feet inside the circle ([our results](#our-results)).
+
+<!-- the marquee: the video of the E1 100 % throw goes here (final_submitted_results/e1_cap_100). A README on GitHub plays no MP4 from the repository: drag its throw.mp4 into GitHub's editor, which uploads it and writes the link, or show a GIF made from it -->
 
 <!-- **It is a useful starting point:**  -->
 
@@ -34,36 +35,22 @@ conda create -n shotputter --override-channels -c conda-forge python=3.14.6 cyip
 conda activate shotputter
 pip install -r requirements.txt
 ```
-where `conda create` makes a new conda environment `shotputter` with Python and IPOPT, the solver
-of our trajectory optimization (conda-forge's `cyipopt` comes with IPOPT built; from pip it would
-have to be compiled against an IPOPT installed separately), and `pip` installs the pinned packages
-of `requirements.txt` into it. That environment is what we use to run commands from the project
-root directory.
+where `conda create` makes the environment with Python and IPOPT, the solver of our trajectory
+optimization (conda-forge's `cyipopt` comes with IPOPT built; from pip it would have to be
+compiled), and `pip` installs the pinned packages of `requirements.txt` into it. Every command
+below runs from the project root, with the environment active.
 <!-- `environment.yml` installs the pinned packages from `requirements.txt`.
 All commands below run from this folder with the environment active. -->
 
-With the environment active, a throw from start to finish is three commands, explained in
-[the trajectory optimization section](#maximizing-our-throw-distance-using-trajectory-optimization):
-
-```bash
-python -m src.traj_opt --out docs/runs/my_run               # plan the throw: 3 starts, about 12 minutes
-python -m src.traj_opt --play docs/runs/my_run/start_00     # run start 00's plan in MuJoCo physics
-mjpython -m src.traj_opt --view docs/runs/my_run/start_00   # and watch it
-```
-
-`docs/runs/my_run/best.json` says which start did best (`best_start`); put its number in place of
-`00`. On macOS the MuJoCo viewer needs `mjpython` (it comes with MuJoCo, in the environment);
-everything else runs with plain `python`.
-
 ## Reproducing the experiments
 
-The paper's two experiments (its section "Experimental design") have one config per setting in
+Our two experiments have one config per setting in
 [configs/trajopt/experiments/](configs/trajopt/experiments), each a variant of `optimization.yaml`:
 
 | Experiment | Settings | Config files |
 |---|---|---|
 | E1, maximum distance vs. torque budget | every motor at 100, 80 and 60 % strength, in the plan and in physics | `e1_cap_100.yaml`, `e1_cap_080.yaml`, `e1_cap_060.yaml` |
-| E2, target distance at least effort | land 1.5, 2.0, 2.5, 3.0 and 3.5 m past the rim (to within 5 cm in the plan and 20 cm in physics) with the least torque effort, at the nominal caps | `e2_target_1.5m.yaml` to `e2_target_3.5m.yaml` |
+| E2, target distance at least effort | land 3.5, 4.5 and 5.5 m past the rim (to within 1 cm in the plan and 20 cm in physics) with the least torque effort, at the nominal caps | `e2_target_3.5m.yaml`, `e2_target_4.5m.yaml`, `e2_target_5.5m.yaml` |
 
 A motor's nominal cap is the share of its own URDF torque limit that `optimization.yaml` lets a plan
 use: 85 % for the hips, knees and torso, 80 % for the shoulder pitch and roll, 70 % for the shoulder
@@ -73,30 +60,74 @@ and the physics replay holds every motor to that share of its URDF limit.
 
 E1 and E2 use the 4 kg shot. Its diameter is 110 mm, the same as the 7.26 kg baseline.
 
-With the environment active, one command runs all eight settings, one after another:
+With the environment active, one command runs all six settings, one after another:
 
 ```bash
 bash run_experiments.sh
 ```
 
 For each setting, [run_experiments.sh](run_experiments.sh) solves the optimization from its three
-starts, replays every start in MuJoCo physics (`--play-candidates`), and at the end runs
+starts, replays every plan each start kept in MuJoCo physics (`--play-candidates`: the solver's own
+plan, unless it fails and a backup plan of the same solve passes), and at the end runs
 [docs/collect_experiments.py](docs/collect_experiments.py). That script picks one start per setting
 (of the starts that the optimizer accepts and that, in physics, release on command within 25 ms of
 plan, never touch the shot again, end standing still on their soles alone and stay legal: the
 farthest physical throw, or for E2 the least effort among throws within both target tolerances)
-and writes the paper's results table (`table.tex`) and the data of its experiment figure (`e1.csv`,
-`e2.csv`) to `docs/experiments/`. The eight settings take hours to solve. Runs with the current
-110 mm shot and 60-interval recovery grid go to `docs/runs/experiments/110mm/`.
+and writes the results table (`table.tex`) and its data (`e1.csv`, `e2.csv`) to
+`docs/experiments/`. The six settings take hours to solve; their runs go to
+`docs/runs/experiments/110mm/`.
 
 ```bash
-bash run_experiments.sh e1_cap_080 e2_target_2.5m      # only these settings
+bash run_experiments.sh e1_cap_080 e2_target_4.5m      # only these settings
 python docs/collect_experiments.py                    # collect again, without solving anything
 ```
 
 A setting already solved, or a start already replayed, is skipped when the script runs again, so an
 interrupted run can simply be started again. Move `docs/runs/experiments/110mm/<setting>` aside to
 start a fresh run of that setting.
+
+### Our results
+
+Our run of `bash run_experiments.sh` on a MacBook is in
+[final_submitted_results/](final_submitted_results), apart from the folders the script writes, so a
+new run never mixes with it: each setting's three starts (plans, IPOPT logs, physics rollouts and
+the video of every replay, backup plans included) and the collected `table.tex`, `e1.csv` and
+`e2.csv`. Each setting's reported throw, planned and in MuJoCo physics (E sums each motor's squared
+share of its torque limit over the plan):
+
+| Setting | planned (m) | in physics (m) | release speed (m/s) | release angle (°) | release height (m) | effort E (s) | video |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| E1, motors at 100 % † | 6.76 | 6.39 | 7.00 | 26.3 | 1.85 | 4.63 | [start_00](final_submitted_results/e1_cap_100/start_00/throw.gif) |
+| E1, 80 % | 5.15 | 5.22 | 6.23 | 19.4 | 1.88 | 3.32 | [start_01](final_submitted_results/e1_cap_080/start_01/throw.mp4) |
+| E1, 60 % ‡ | 4.06 | 4.14 | 5.39 | 11.1 | 1.87 | 2.64 | [start_01](final_submitted_results/e1_cap_060/start_01/throw.mp4) |
+| E2, 5.5 m † | – | – | – | – | – | – | [3 attempts](final_submitted_results/e2_target_5.5m) |
+| E2, 4.5 m | 4.49 | 4.54 | 5.54 | 19.1 | 1.69 | 0.44 | [start_01](final_submitted_results/e2_target_4.5m/start_01/throw.mp4) |
+| E2, 3.5 m | 3.49 | 3.50 | 4.69 | 11.9 | 1.61 | 0.32 | [start_00](final_submitted_results/e2_target_3.5m/start_00/throw.mp4) |
+
+† No start passes every check in physics. For E1 100 % the script reused our solve of 2026-12-07,
+from before the latest planner and playback changes (its folder was already there): in its 6.39 m
+throw the robot falls after the release and ends outside the circle. At 5.5 m every robot fell,
+two after losing the shot early. ‡ A backup plan of the same solve, as the solver's own failed in
+physics.
+
+The notebook [shotputter_experiments_final_cs580.ipynb](shotputter_experiments_final_cs580.ipynb)
+runs the same 18 solves (six settings, three starts each) in parallel on Google Colab and films
+every replay; it shows the numbers of our run there, which are close to these.
+
+## A single throw
+
+With the environment active, a throw from start to finish is three commands, explained in
+[the trajectory optimization section](#maximizing-our-throw-distance-using-trajectory-optimization):
+
+```bash
+python -m src.traj_opt --out docs/runs/my_run               # plan the throw: 3 starts, 15-30 minutes
+python -m src.traj_opt --play docs/runs/my_run/start_00     # run start 00's plan in MuJoCo physics
+mjpython -m src.traj_opt --view docs/runs/my_run/start_00   # and watch it
+```
+
+`docs/runs/my_run/best.json` says which start did best (`best_start`); put its number in place of
+`00`. On macOS the MuJoCo viewer needs `mjpython` (it comes with MuJoCo, in the environment);
+everything else runs with plain `python`.
 
 <!-- describing the machine and throwing arena. -->
 ## The Standing Technique
@@ -152,9 +183,7 @@ The trajectory optimization below takes these four files from the `keyframes:` l
 the throw: `the_pilot` at the start, `the_one_after_the_initial_stance` at the end of the turn,
 `the_release_position` at the release, and `the_final_resting_one` at the end, once the robot has
 come to rest. A file with `balance_solve` on (the pilot and the finish) is first settled into the
-nearest pose that stands. `python -m src.stance configs/waypoints/the_pilot.json` reports what
-that solve changes, joint by joint, and with `--write-solved` it also stores the result in the
-file's read-only `solved` records, which the Waypoint Explorer shows.
+nearest pose that stands ([how](configs/README.md#balance_solve-settle-the-start-pose-so-it-can-stand)).
 
 <!-- ## The Prior Inputs -->
 
@@ -196,8 +225,8 @@ positions.
 Source: <https://support.unitree.com/home/en/H1_developer/About_H1-2>
 
 <!-- # Pose file guide -->
-We describe here the way we write the keyframe configuration that we give 
-input as our human prior before we do our trajectory optimization runs.
+<!-- We describe here the way we write the keyframe configuration that we give 
+input as our human prior before we do our trajectory optimization runs. -->
 The keyframes or poses that we develop lie in the `configs/waypoints` folder.
 
 <!-- #### Joint arrays and coordinates -->
@@ -217,13 +246,14 @@ The actuator index of each of the 51 joints and the model's coordinates are in
 ### The shot
 
 <!-- # Shot/hand contact model -->
-The scene uses a **7.26 kg shot with 110 mm diameter** (55 mm radius). World
-Athletics TR33.5 permits outdoor 7.260 kg shots from **110 to 130 mm** diameter;
-there are not just two allowed sizes. The smaller regulation diameter is used
-here. The equivalent uniform-sphere rotational inertia is
-`I = 2/5 m r² = 0.0087846 kg m²` about each axis. Equivalent bulk density is
-approximately 10,417 kg/m³; the gold rendering material is cosmetic, not a claim
+We put the women's **4 kg shot with 110 mm diameter** (55 mm radius). World
+Athletics TR33.5 permits 4.000 kg shots from **95 to 110 mm** diameter; the larger
+regulation diameter is used here. The equivalent uniform-sphere rotational inertia is
+`I = 2/5 m r² = 0.00484 kg m²` about each axis. Equivalent bulk density is
+approximately 5,740 kg/m³; the gold rendering material is cosmetic, not a claim
 that the ball is solid brass. A real layered implement may have different inertia.
+The scene file and `optimization.yaml` default to the men's 7.26 kg shot (110 to 130 mm); the
+experiment configs set `robot.shot_mass_kg: 4.0`.
 Source: [World Athletics technical rules, TR33.4–33.5](https://worldathletics.org/download/download?filename=9bc01db7-f30e-4929-8888-c3db9016f3ed.pdf&urlslug=C1.1+%26+C2.1+-+Competition+Rules+%26+Technical+Rules).
 
 
@@ -236,8 +266,8 @@ by developing the XML file
 [assets/h1_2_description/h1_2.urdf](assets/h1_2_description/h1_2.urdf), is the reference for its
 joint limits and speeds; it does not run in the simulation.
 
-After having seen a demonstration of the standing technique, we want to first provide an overview of the humanoid bot that we use, the Unitree H1-2, so as to 
-then describe the latter techniques that we have tried that require knowledge of the joints and more of the robot.
+<!-- After having seen a demonstration of the standing technique, we want to first provide an overview of the humanoid bot that we use, the Unitree H1-2, so as to 
+then describe the latter techniques that we have tried that require knowledge of the joints and more of the robot. -->
 
 <!-- ```bash
 python -m src.inspect_h1
@@ -325,7 +355,8 @@ of the physics playback is in [configs/trajopt/optimization.yaml](configs/trajop
 `--play` runs the plan in the full contact simulation with the planned torques plus joint
 feedback, each motor held to `robot.motor_strength` of its URDF limit; nothing holds or launches
 the shot. It writes `metrics.json` (release, landing, tracking, whether the robot stood and whether
-the shot touched it after release), `filmstrip.png`, `plan_filmstrip.png` and `throw.mp4`.
+the shot touched it after release), `filmstrip.png`, `plan_filmstrip.png` and, with `ffmpeg` on the
+PATH, `throw.mp4`, the whole throw filmed side on.
 
 **A run, start to finish.** We give each run its own folder with `--out` (`traj_opt` reuses a
 folder without asking, so a new name for each experiment), then play and watch its best start:
@@ -339,10 +370,6 @@ python -m src.traj_opt --list docs/runs/my_run/start_02             # its knots:
 python -m src.traj_opt --export docs/runs/my_run/start_02 --knot 10 --out configs/waypoints/MY_POSE.json
 ```
 
-The default follow-through has 60 intervals with a 35 ms maximum step and finer steps immediately
-after release. The grid permits up to 1.70 s of follow-through, and the follow-through costs no time
-(`objective.recovery_time: 0`), so the robot may take all of it to come to rest.
-
 <!-- removed with --warm (2026-12-13):
 python -m src.traj_opt --warm docs/latest_put --out docs/runs/continued_put
 A `--warm` start
@@ -351,13 +378,15 @@ durations are preserved within the current bounds, and its forces and torques ar
 current model. -->
 
 The three starts of `optimization.yaml` (three guesses at how long each phase lasts; the solver
-then chooses the durations) solve in parallel, one process and one progress bar each.
-IPOPT's log of each round grows as it goes (`tail -f docs/runs/my_run/start_00/ipopt.round1.txt`).
-`best.json` picks, among the starts that meet every constraint and are trusted between knots, the
-one that throws farthest (for a target distance, the one with the least torque effort).
+then chooses the durations) solve in parallel; `tail -f docs/runs/my_run/start_00/ipopt.round1.txt`
+follows one. `best.json` picks, among the starts that meet every constraint and are trusted between
+knots, the one that throws farthest (for a target distance, the one with the least torque effort).
 E2 uses keyframe and input-smoothness guidance in its early continuation rounds, no duration
 penalties, and only integrated squared normalized torque in the final round. Failed target-distance
-replays remain diagnostic runs, not validated results. A run folder holds:
+replays remain diagnostic runs, not validated results.
+
+<details>
+<summary>What a run folder holds</summary>
 
 | File | What it holds |
 | --- | --- |
@@ -369,6 +398,9 @@ replays remain diagnostic runs, not validated results. A run folder holds:
 | `start_XX/ipopt.roundN.txt` | IPOPT's log of round N |
 | `start_XX/metrics.json`, `rollout.npz` | after `--play`: what the physics did (release, landing, tracking, fell or stood, feet in the circle, a touch of the shot after release) and its frames |
 | `start_XX/filmstrip.png`, `plan_filmstrip.png`, `throw.mp4` | after `--play`: stills of the physics rollout, stills of the plan itself, the whole rollout |
+| `start_XX/candidates/`, `candidate_selection.json` | after `--play-candidates`: every plan the start kept, each replayed, and which one the start folder now holds |
+
+</details>
 
 `--view` replays `rollout.npz` (if `--play` has not made one, it runs the physics first, without
 pictures), so the viewer shows exactly the throw that `metrics.json` measured. The red disk on the
@@ -376,22 +408,7 @@ floor marks where the shot first landed, the point the throw is measured from. `
 every knot of the plan, and `--export` writes one knot as a pose file (feet where the plan has
 them, balance solve on), e.g. to start the next solve from where the optimizer put the feet.
 
-**Latest put** ([docs/latest_put](docs/latest_put): the best start of a run solved on 2026-11-26 with
-the default `configs/trajopt/optimization.yaml`, kept in git with its plan, IPOPT logs, physics
-results and pictures; `python -m src.traj_opt --play docs/latest_put` replays it and
-`mjpython -m src.traj_opt --view docs/latest_put` shows it): MuJoCo's flight lands the shot **3.93 m past the rim**, inside the sector (−12.4°), and
-it rolls on 0.54 m. The robot does not fall (its pelvis never drops below 0.75 m): the balance
-finish takes over 0.27 s after the release and brings it to rest on both feet, which stay inside
-the circle (at most 1.051 m from its centre; the rim is at 1.0675 m).
-
-| | plan | MuJoCo physics |
-| --- | ---: | ---: |
-| release time | 1.115 s | 1.119 s |
-| release speed / angle | 5.07 m/s / 9.5° | 5.12 m/s / 9.9° |
-| release height | 1.78 m | 1.80 m |
-| distance past the rim | 3.87 m | **3.93 m** |
-
-<img src="./docs/latest_put/filmstrip.png" width="100%"/>
+<!-- a filmstrip of the reported E1 100 % throw could go here (--play on its start draws one; the replays of run_experiments.sh film only); docs/latest_put/filmstrip.png is the 2026-11-26 put of the 7.26 kg shot (3.93 m) -->
 
 
 
@@ -430,6 +447,8 @@ model are not evidence of contact-valid throws. -->
   shot is more than 1 mm from all right-hand collision surfaces. Separation
   before opening is `grip_loss`.
 
+<details>
+<summary>Numerical tolerance, failure handling, and inspecting a hold</summary>
 
 ### Numerical tolerance and failure handling
 
@@ -482,6 +501,8 @@ and viewer overlays report measured contact status. A pose that loses the shot
 shows it: the physics must expose that failure rather than keeping the ball
 attached artificially.
 
+</details>
+
 
 <!-- we now have finished talking about the shot/hand contact model and everything related to it 
 that was earlier present in the shot_contact.md file -->
@@ -525,6 +546,7 @@ Each file of the code, what to read it for, and when to change it:
 | [shot.py](src/shot.py) | Free-flight equations, landing/angle prediction | Compare releases or improve impact measurement |
 | [traj_opt.py](src/traj_opt.py) | The whole-body trajectory optimization and its CLI | Change the optimization problem |
 | [playback.py](src/playback.py) | Physics playback of a solved throw, its knots, the pose-file export | Change how a plan is followed in physics |
+| [traj_gen.py](src/traj_gen.py) | E0, a put by the right arm alone, the rest of the body held ([how it works](docs/e0_trajectory_generation.md)) | Compare the whole-body throw with an arm-only one |
 | [visualization.py](src/visualization.py) | Viewer, body/hand snapshots, inspection times | Add cameras, overlays, checkpoints |
 | [inspect_h1.py](src/inspect_h1.py) | Model audit, URDF limits | Investigate limits, masses, axes, indexing |
 | [utils.py](src/utils.py) | Rotations and headings, mesh vertices, the min-jerk blend, the camera and offscreen frames | Add a helper more than one file needs |
@@ -535,9 +557,8 @@ The loop is: **choose target → compute torques → clip to limits → advance 
 
 The controller holds a pose with `tau = kp * angle_error + kd * speed_error + feedforward` (the balance solve's static torques), followed by a CoM-based ankle correction. It does not solve a constrained whole-body inverse-dynamics/contact-force optimization; the finish of the physics playback does (src/playback.py).
 
-The tests are in `tests/`, one file per part: `python -m unittest discover -s tests` runs all 69
-(under a minute), and while we change one part we run only its file, e.g.
-`python -m unittest tests.test_traj_opt`.
+The tests are in `tests/`, one file per part: `python -m unittest discover -s tests` runs all 162,
+and while we change one part we run only its file, e.g. `python -m unittest tests.test_traj_opt`.
 
 
 

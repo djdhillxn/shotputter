@@ -40,9 +40,9 @@ We obtain the following details for our scene.
 - `right_hand_site` is a nominal initialization/kinematics reference. Reset fits a nearby collision-free center against every robot surface; impossible poses raise an error. A feasible placement does not guarantee a stable grasp.
 - The scene has no equality constraint: nothing holds the shot (or the pelvis).
 - The physics playback of a planned throw opens the right fingers over 60 ms, starting 5 ms before the planned release. `release_time_s` in results is measured separation; early separation is `grip_loss`, in a hold too.
-- Each physics step is checked against penetration limits of 1 mm into the robot and 10 mm into the floor. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](../README.md#numerical-tolerance-and-failure-handling).
+- Each physics step is checked against penetration limits of 1 mm into the robot and 10 mm into the floor. Difficult impacts retry using smaller physical steps. An unresolved violation pauses/rejects the run without displaying or scoring the failed state. See [contact tolerances](../README.md#the-shot-in-the-hand-the-contact-model).
 - The elbow's ±18 N·m and shoulder-pitch's ±40 N·m are **configured model bounds**. Clipping enforces them. Changing bounds changes the robot under evaluation. URDF velocity limits are audited but not enforced by a velocity-limiting controller.
-- The dynamics and ballistics code reads the shot's mass and radius and gravity from the loaded model. `src/shot.py` rejects a shot that breaks the rules (7.26 kg, 110–130 mm diameter).
+- The dynamics and ballistics code reads the shot's mass and radius and gravity from the loaded model. `src/shot.py` rejects a shot that breaks the rules (7.26 kg with 110–130 mm diameter, or 4 kg with 95–110 mm).
 
 `assets/h1_2_description/*.urdf` describes structure and limits for inspection/interchange; it does not execute this controller. STL meshes supply shapes referenced by the XML. Keep the asset directory with the project.
 
@@ -278,7 +278,7 @@ configs/
 └── trajopt/                       the trajectory optimization and its physics playback (YAML)
     ├── optimization.yaml          every setting of the solve, and of the playback (its playback: section)
     ├── *.yaml                     variants: extends it and states what differs
-    └── experiments/               the paper's experiments, one variant per setting (run_experiments.sh)
+    └── experiments/               E1 and E2, one variant per setting (run_experiments.sh)
 ```
 
 The turned and release keyframes are snapshots of a pose passed through in motion: they have no
