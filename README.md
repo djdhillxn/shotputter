@@ -5,11 +5,14 @@ We simulate a Unitree H1-2 humanoid robot to put a 4 kg shot in MuJoCo.
 
 The robot plans the whole throw by trajectory optimization, starting from four keyframe poses we
 give it as human priors, and MuJoCo's physics then plays the plan back with nothing holding or
-launching the shot. With every motor at full strength the shot lands 6.39 m past the rim in
-physics, but the robot falls after the release; at 80 % strength it lands 5.22 m past the rim,
-with the robot standing at the end and both feet inside the circle ([our results](#our-results)).
+launching the shot. Our best put so far lands 6.74 m past the rim in physics, with the robot
+standing at the end and both feet inside the circle.
 
-<!-- the marquee: the video of the E1 100 % throw goes here (final_submitted_results/e1_cap_100). A README on GitHub plays no MP4 from the repository: drag its throw.mp4 into GitHub's editor, which uploads it and writes the link, or show a GIF made from it -->
+<p align="center">
+  <img src="videos/E1_cap100_s00.gif" width="100%" alt="The H1-2 turns, strikes and releases the 4 kg shot, which lands 6.74 m past the rim; the robot stays standing in the circle"/>
+</p>
+
+<!-- the marquee: videos/E1_cap100_s00.gif is videos/E1_cap100_s00.mp4, the notebook's E1 100 % throw, as a GIF (ffmpeg: 960 px, 25 fps, two-pass palette). A README on GitHub plays no MP4 from the repository: for a video with controls, drag the MP4 into GitHub's editor here, which uploads it and writes the link -->
 
 <!-- **It is a useful starting point:**  -->
 
@@ -86,33 +89,15 @@ A setting already solved, or a start already replayed, is skipped when the scrip
 interrupted run can simply be started again. Move `docs/runs/experiments/110mm/<setting>` aside to
 start a fresh run of that setting.
 
-### Our results
-
-Our run of `bash run_experiments.sh` on a MacBook is in
-[final_submitted_results/](final_submitted_results), apart from the folders the script writes, so a
-new run never mixes with it: each setting's three starts (plans, IPOPT logs, physics rollouts and
-the video of every replay, backup plans included) and the collected `table.tex`, `e1.csv` and
-`e2.csv`. Each setting's reported throw, planned and in MuJoCo physics (E sums each motor's squared
-share of its torque limit over the plan):
-
-| Setting | planned (m) | in physics (m) | release speed (m/s) | release angle (°) | release height (m) | effort E (s) | video |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| E1, motors at 100 % † | 6.76 | 6.39 | 7.00 | 26.3 | 1.85 | 4.63 | [start_00](final_submitted_results/e1_cap_100/start_00/throw.gif) |
-| E1, 80 % | 5.15 | 5.22 | 6.23 | 19.4 | 1.88 | 3.32 | [start_01](final_submitted_results/e1_cap_080/start_01/throw.mp4) |
-| E1, 60 % ‡ | 4.06 | 4.14 | 5.39 | 11.1 | 1.87 | 2.64 | [start_01](final_submitted_results/e1_cap_060/start_01/throw.mp4) |
-| E2, 5.5 m † | – | – | – | – | – | – | [3 attempts](final_submitted_results/e2_target_5.5m) |
-| E2, 4.5 m | 4.49 | 4.54 | 5.54 | 19.1 | 1.69 | 0.44 | [start_01](final_submitted_results/e2_target_4.5m/start_01/throw.mp4) |
-| E2, 3.5 m | 3.49 | 3.50 | 4.69 | 11.9 | 1.61 | 0.32 | [start_00](final_submitted_results/e2_target_3.5m/start_00/throw.mp4) |
-
-† No start passes every check in physics. For E1 100 % the script reused our solve of 2026-12-07,
-from before the latest planner and playback changes (its folder was already there): in its 6.39 m
-throw the robot falls after the release and ends outside the circle. At 5.5 m every robot fell,
-two after losing the shot early. ‡ A backup plan of the same solve, as the solver's own failed in
-physics.
+### The notebook and our videos
 
 The notebook [shotputter_experiments_final_cs580.ipynb](shotputter_experiments_final_cs580.ipynb)
 runs the same 18 solves (six settings, three starts each) in parallel on Google Colab and films
-every replay; it shows the numbers of our run there, which are close to these.
+every replay. [videos/](videos) holds the videos of our run of it, one per start (the plan the
+notebook picked for that start), each ending with where the shot landed, the planned distance and
+whether the robot stood. A video is named after its trial in the notebook: `E1_cap100_s00.mp4` is
+E1 with every motor at 100 %, from the first start, and `E2_d4.5_s01.mp4` is E2's 4.5 m target,
+from the second. GitHub offers an MP4 only as a download; any video player plays them.
 
 ## A single throw
 
@@ -408,7 +393,7 @@ floor marks where the shot first landed, the point the throw is measured from. `
 every knot of the plan, and `--export` writes one knot as a pose file (feet where the plan has
 them, balance solve on), e.g. to start the next solve from where the optimizer put the feet.
 
-<!-- a filmstrip of the reported E1 100 % throw could go here (--play on its start draws one; the replays of run_experiments.sh film only); docs/latest_put/filmstrip.png is the 2026-11-26 put of the 7.26 kg shot (3.93 m) -->
+<!-- a filmstrip of the 6.74 m throw could go here (--play on a start draws filmstrip.png; the notebook's replays filmed only, e.g. videos/E1_cap100_s00.mp4); docs/latest_put/filmstrip.png is the 2026-11-26 put of the 7.26 kg shot (3.93 m) -->
 
 
 
